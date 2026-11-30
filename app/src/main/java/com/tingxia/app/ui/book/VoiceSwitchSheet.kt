@@ -22,6 +22,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -44,6 +46,9 @@ fun VoiceSwitchSheet(
     onPick: (FqTtsTone) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val previewOwner = "voice:${state.novelBookId}"
+    val preview = com.tingxia.app.ui.components.rememberVoicePreview(previewOwner)
+    val previewState by preview.state.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -65,6 +70,7 @@ fun VoiceSwitchSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (previewState.owner == previewOwner) previewState.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Spacer(Modifier.size(14.dp))
             when {
                 state.loading -> Row(
@@ -81,80 +87,69 @@ fun VoiceSwitchSheet(
                 )
                 else -> LazyColumn(
                     modifier = Modifier.heightIn(max = 420.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(state.voices!!.ttsTones, key = { it.toneId }) { tone ->
                         val selected = tone.toneId.toString() == state.currentToneId
                         val isRecommended = tone.toneId == state.voices.recommendToneId
-                        Surface(
-                            onClick = { if (!selected) onPick(tone) },
-                            shape = MaterialTheme.shapes.medium,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                            border = BorderStroke(
-                                width = 0.5.dp,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                },
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                        Column {
+                            androidx.compose.material3.HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            Surface(
+                                onClick = { if (!selected) { preview.stop(previewOwner); onPick(tone) } },
+                                color = androidx.compose.ui.graphics.Color.Transparent,
                             ) {
-                                RadioButton(
-                                    selected = selected,
-                                    onClick = null,
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                )
-                                Column(
+                                Row(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    RadioButton(
+                                        selected = selected,
+                                        onClick = null,
+                                        modifier = Modifier.padding(end = 10.dp),
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
-                                        Text(
-                                            tone.title,
-                                            style = MaterialTheme.typography.bodyLarge.copy(
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            ),
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                        )
-                                        if (isRecommended) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
-                                            ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                tone.title,
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            if (isRecommended) {
                                                 Text(
-                                                    stringResource(R.string.online_tts_recommended),
+                                                    "· ${stringResource(R.string.online_tts_recommended)}",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.tertiary,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
                                         }
+                                        val description = tone.description?.takeIf { it.isNotBlank() }
+                                        if (description != null) {
+                                            Text(
+                                                description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
-                                    val description = tone.description?.takeIf { it.isNotBlank() }
-                                    if (description != null) {
-                                        Text(
-                                            description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    state.novelBookId?.let { novelId ->
+                                        com.tingxia.app.ui.components.VoicePreviewButton(
+                                            previewOwner,
+                                            com.tingxia.app.data.remote.FqVoiceChoice.Tts(novelId, tone),
+                                            preview,
                                         )
                                     }
                                 }

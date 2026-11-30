@@ -7,13 +7,14 @@ import com.tingxia.app.data.repo.PreferencesSnapshot
 import com.tingxia.app.data.repo.ThemeMode
 
 object BackupCodec {
-    const val CURRENT_FORMAT_VERSION = 2
+    const val CURRENT_FORMAT_VERSION = 3
 
     fun encode(document: BackupDocument): String = Writer().apply {
         obj {
             field("formatVersion", document.formatVersion)
             field("exportedAt", document.exportedAt)
             field("settings") { settings(document.settings) }
+            if (document.formatVersion >= 3) field("music") { music(document.music.validate()) }
             field("books") {
                 array(document.books) { book(it) }
             }
@@ -28,9 +29,60 @@ object BackupCodec {
             formatVersion = version,
             exportedAt = root.long("exportedAt"),
             settings = settings(root.obj("settings")),
+            music = if (version >= 3 && root["music"] != null) music(root.obj("music")) else BackupMusic(),
             books = root.array("books").map { book(it.asObject()).let { book -> if (version == 1) upgradePositions(book) else book } },
         )
     }
+
+    private fun Writer.music(music: BackupMusic) = obj {
+        field("tracks") { array(music.tracks) { track -> obj {
+            field("id", track.id); field("platform", track.platform); field("videoId", track.videoId); field("partId", track.partId)
+            field("aid", track.aid); field("title", track.title); field("artist", track.artist); field("creatorId", track.creatorId)
+            field("cover", track.cover); field("durationMs", track.durationMs); field("partIndex", track.partIndex)
+            field("customTitle", track.customTitle); field("customArtist", track.customArtist); field("customCover", track.customCover)
+            field("matchedCover", track.matchedCover); field("coverSource", track.coverSource?.takeIf { Regex("deezer:[1-9][0-9]{0,18}").matches(it) })
+            val lyricSource = track.lyricSource?.takeIf { it == "local" || Regex("lrclib:[1-9][0-9]{0,18}").matches(it) }
+            field("lyricSource", lyricSource)
+            field("lyrics", track.lyrics?.takeIf { lyricSource == "local" && track.manualLyrics })
+            field("manualLyrics", track.manualLyrics); field("lyricOffsetMs", track.lyricOffsetMs)
+            field("autoMatchEnabled", track.autoMatchEnabled); field("sourceRevision", track.sourceRevision)
+            field("metadataRevision", track.metadataRevision); field("lastPlayedAt", track.lastPlayedAt)
+        } } }
+        field("playlists") { array(music.playlists) { playlist -> obj {
+            field("name", playlist.name); field("createdAt", playlist.createdAt); field("favorite", playlist.favorite)
+            field("trackIds") { array(playlist.trackIds) { writeValue(it) } }
+        } } }
+        field("listening") { array(music.listening) { row -> obj {
+            field("trackId", row.trackId); field("dayStartMs", row.dayStartMs); field("listenedMs", row.listenedMs)
+        } } }
+    }
+
+    private fun music(map: Map<String, Value>): BackupMusic = BackupMusic(
+        tracks = map.array("tracks").map { row -> row.asObject().let { t ->
+            com.tingxia.app.music.data.MusicTrackEntity(
+                id = t.string("id"), platform = t.string("platform"), videoId = t.string("videoId"), partId = t.string("partId"),
+                aid = t.longOrDefault("aid", 0), title = t.string("title"), artist = t.stringOrDefault("artist", ""),
+                creatorId = t.stringOrDefault("creatorId", ""), cover = t.stringOrDefault("cover", "").takeIf(::safeMusicCoverUrl).orEmpty(),
+                durationMs = t.longOrDefault("durationMs", 0), partIndex = t.intOrDefault("partIndex", 1),
+                customTitle = t.stringOrNull("customTitle"), customArtist = t.stringOrNull("customArtist"),
+                customCover = t.stringOrNull("customCover")?.takeIf(::safeMusicCoverUrl),
+                matchedCover = t.stringOrNull("matchedCover")?.takeIf(::safeMusicCoverUrl),
+                coverSource = t.stringOrNull("coverSource")?.takeIf { Regex("deezer:[1-9][0-9]{0,18}").matches(it) },
+                lyricSource = t.stringOrNull("lyricSource")?.takeIf { it == "local" || Regex("lrclib:[1-9][0-9]{0,18}").matches(it) },
+                lyrics = t.stringOrNull("lyrics")?.takeIf { t.stringOrNull("lyricSource") == "local" && t.booleanOrDefault("manualLyrics", false) },
+                manualLyrics = t.booleanOrDefault("manualLyrics", false), lyricOffsetMs = t.longOrDefault("lyricOffsetMs", 0),
+                autoMatchEnabled = t.booleanOrDefault("autoMatchEnabled", true), sourceRevision = t.longOrDefault("sourceRevision", 0),
+                metadataRevision = t.longOrDefault("metadataRevision", 0), lastPlayedAt = t.longOrDefault("lastPlayedAt", 0),
+            )
+        } },
+        playlists = map.array("playlists").map { row -> row.asObject().let { p ->
+            BackupMusicPlaylist(p.string("name"), p.long("createdAt"), p.booleanOrDefault("favorite", false),
+                p.array("trackIds").map { (it as? Value.Str)?.value ?: error("歌单成员格式错误") })
+        } },
+        listening = (map["listening"] as? Value.Arr)?.value.orEmpty().map { row -> row.asObject().let { r ->
+            com.tingxia.app.music.data.MusicListenDaily(r.string("trackId"), r.long("dayStartMs"), r.long("listenedMs"))
+        } },
+    ).validate()
 
     // Version 1 stored positions relative to the effective clip window.
     private fun upgradePositions(book: BackupBook): BackupBook {
@@ -56,6 +108,9 @@ object BackupCodec {
         field("shelfListView", settings.shelfListView)
         field("readingFontSize", settings.readingFontSize)
         field("updateCheckEnabled", settings.updateCheckEnabled)
+        settings.downloadWifiOnly?.let { field("downloadWifiOnly", it) }
+        settings.downloadSaveText?.let { field("downloadSaveText", it) }
+        settings.musicLyricFontSize?.let { field("musicLyricFontSize", it) }
     }
 
     private fun settings(map: Map<String, Value>) = PreferencesSnapshot(
@@ -67,6 +122,9 @@ object BackupCodec {
         shelfListView = map.booleanOrDefault("shelfListView", false),
         readingFontSize = (map.numberOrNull("readingFontSize")?.toFloat() ?: 17f).coerceIn(12f, 26f),
         updateCheckEnabled = map.booleanOrDefault("updateCheckEnabled", true),
+        downloadWifiOnly = map.booleanOrNull("downloadWifiOnly"),
+        downloadSaveText = map.booleanOrNull("downloadSaveText"),
+        musicLyricFontSize = map.numberOrNull("musicLyricFontSize")?.coerceIn(18.0, 28.0)?.toInt(),
     )
 
     private fun Writer.book(book: BackupBook) = obj {
@@ -85,6 +143,7 @@ object BackupCodec {
         field("skipIntroMs", book.skipIntroMs)
         field("skipOutroMs", book.skipOutroMs)
         field("coverUri", book.coverUri)
+        field("coverData", book.coverData)
         field("sourceType", book.sourceType)
         field("remoteBookId", book.remoteBookId)
         field("remoteAudioBookId", book.remoteAudioBookId)
@@ -106,45 +165,64 @@ object BackupCodec {
         field("bookmarks") { array(book.bookmarks) { bookmark(it) } }
     }
 
-    private fun book(map: Map<String, Value>): BackupBook = BackupBook(
-        title = map.string("title").takeIf { it.isNotBlank() } ?: "未命名书籍",
-        author = map.stringOrNull("author"),
-        rootUri = map.string("rootUri"),
-        totalDurationMs = map.long("totalDurationMs").coerceAtLeast(0L),
-        lastPlayedAt = map.long("lastPlayedAt").coerceAtLeast(0L),
-        currentChapterKey = map.stringOrNull("currentChapterKey"),
-        currentPositionMs = map.long("currentPositionMs").coerceAtLeast(0L),
-        listenedDurationMs = map.long("listenedDurationMs").coerceAtLeast(0L),
-        createdAt = map.long("createdAt").coerceAtLeast(0L),
-        playbackSpeed = map.numberOrNull("playbackSpeed")?.toFloat()?.coerceIn(0.25f, 4f),
-        autoPlayNext = map.booleanOrDefault("autoPlayNext", true),
-        lastScannedAt = map.longOrDefault("lastScannedAt", 0L).coerceAtLeast(0L),
-        skipIntroMs = map.longOrDefault("skipIntroMs", 0L).coerceIn(0L, 300_000L),
-        skipOutroMs = map.longOrDefault("skipOutroMs", 0L).coerceIn(0L, 300_000L),
-        coverUri = map.stringOrNull("coverUri")?.takeIf { it.startsWith("content:") || it.startsWith("http") },
-        sourceType = map.stringOrDefault("sourceType", "LOCAL"),
-        remoteBookId = map.stringOrNull("remoteBookId"),
-        remoteAudioBookId = map.stringOrNull("remoteAudioBookId"),
-        remoteToneId = map.stringOrNull("remoteToneId"),
-        description = map.stringOrNull("description"),
-        category = map.stringOrNull("category"),
-        wordCount = map.longOrDefault("wordCount", 0L).coerceAtLeast(0L),
-        metaSyncSourceId = map.stringOrNull("metaSyncSourceId"),
-        metaSyncedAt = map.longOrDefault("metaSyncedAt", 0L).coerceAtLeast(0L),
-        metaSyncBackup = map.stringOrNull("metaSyncBackup"),
-        remoteScore = map.stringOrNull("remoteScore"),
-        remoteListenCount = map.longOrDefault("remoteListenCount", 0L).coerceAtLeast(0L),
-        remoteFinished = (map["remoteFinished"] as? Value.Bool)?.value,
-        remoteLastChapterTitle = map.stringOrNull("remoteLastChapterTitle"),
-        remoteUpdateCheckedAt = map.longOrDefault("remoteUpdateCheckedAt", 0L).coerceAtLeast(0L),
-        remoteNewChapterCount = map.intOrDefault("remoteNewChapterCount", 0).coerceAtLeast(0),
-        listening = (map["listening"] as? Value.Arr)?.value.orEmpty().map { row ->
-            val values = row.asObject()
-            BackupListening(values.long("dayStartMs").coerceAtLeast(0L), values.long("listenedMs").coerceAtLeast(0L))
-        },
-        chapters = map.array("chapters").map { chapter(it.asObject()) },
-        bookmarks = map.array("bookmarks").map { bookmark(it.asObject()) },
-    )
+    private fun safeMusicCoverUrl(value: String): Boolean =
+        com.tingxia.app.music.provider.MusicMetadataProvider.safeCoverUrl(value)
+
+    private val SAFE_REMOTE_ID = Regex("^[0-9A-Za-z_-]{1,64}$")
+    private fun validateRemoteId(value: String?, field: String): String? =
+        value?.takeIf { it.isNotBlank() }?.also {
+            require(SAFE_REMOTE_ID.matches(it)) { "备份字段格式无效：$field" }
+        }
+
+    private fun book(map: Map<String, Value>): BackupBook {
+        val sourceType = map.stringOrDefault("sourceType", "LOCAL")
+        require(sourceType == "LOCAL" || sourceType == "FQNOVEL") { "不支持的书籍来源：$sourceType" }
+        val rootUri = map.string("rootUri")
+        require(!rootUri.startsWith("file:", ignoreCase = true) && !rootUri.startsWith("/")) { "无效的书籍目录地址" }
+        return BackupBook(
+            title = map.string("title").takeIf { it.isNotBlank() } ?: "未命名书籍",
+            author = map.stringOrNull("author"),
+            rootUri = rootUri,
+            totalDurationMs = map.long("totalDurationMs").coerceAtLeast(0L),
+            lastPlayedAt = map.long("lastPlayedAt").coerceAtLeast(0L),
+            currentChapterKey = map.stringOrNull("currentChapterKey"),
+            currentPositionMs = map.long("currentPositionMs").coerceAtLeast(0L),
+            listenedDurationMs = map.long("listenedDurationMs").coerceAtLeast(0L),
+            createdAt = map.long("createdAt").coerceAtLeast(0L),
+            playbackSpeed = map.numberOrNull("playbackSpeed")?.toFloat()?.coerceIn(0.25f, 4f),
+            autoPlayNext = map.booleanOrDefault("autoPlayNext", true),
+            lastScannedAt = map.longOrDefault("lastScannedAt", 0L).coerceAtLeast(0L),
+            skipIntroMs = map.longOrDefault("skipIntroMs", 0L).coerceIn(0L, 300_000L),
+            skipOutroMs = map.longOrDefault("skipOutroMs", 0L).coerceIn(0L, 300_000L),
+            coverUri = map.stringOrNull("coverUri")?.takeIf { it.startsWith("content:") || safeMusicCoverUrl(it) },
+            coverData = map.stringOrNull("coverData")?.also { require(it.length <= 349528) { "备份封面过大" } },
+            sourceType = sourceType,
+            remoteBookId = validateRemoteId(map.stringOrNull("remoteBookId"), "remoteBookId"),
+            remoteAudioBookId = validateRemoteId(map.stringOrNull("remoteAudioBookId"), "remoteAudioBookId"),
+            remoteToneId = validateRemoteId(map.stringOrNull("remoteToneId"), "remoteToneId"),
+            description = map.stringOrNull("description"),
+            category = map.stringOrNull("category"),
+            wordCount = map.longOrDefault("wordCount", 0L).coerceAtLeast(0L),
+            metaSyncSourceId = map.stringOrNull("metaSyncSourceId"),
+            metaSyncedAt = map.longOrDefault("metaSyncedAt", 0L).coerceAtLeast(0L),
+            metaSyncBackup = map.stringOrNull("metaSyncBackup"),
+            remoteScore = map.stringOrNull("remoteScore"),
+            remoteListenCount = map.longOrDefault("remoteListenCount", 0L).coerceAtLeast(0L),
+            remoteFinished = (map["remoteFinished"] as? Value.Bool)?.value,
+            remoteLastChapterTitle = map.stringOrNull("remoteLastChapterTitle"),
+            remoteUpdateCheckedAt = map.longOrDefault("remoteUpdateCheckedAt", 0L).coerceAtLeast(0L),
+            remoteNewChapterCount = map.intOrDefault("remoteNewChapterCount", 0).coerceAtLeast(0),
+            listening = (map["listening"] as? Value.Arr)?.value.orEmpty().map { row ->
+                val values = row.asObject()
+                BackupListening(
+                    values.long("dayStartMs").coerceAtLeast(0L),
+                    values.long("listenedMs").coerceIn(0L, 86_400_000L * 366L),
+                )
+            },
+            chapters = map.array("chapters").map { chapter(it.asObject()) },
+            bookmarks = map.array("bookmarks").map { bookmark(it.asObject()) },
+        )
+    }
 
     private fun Writer.chapter(chapter: BackupChapter) = obj {
         field("key", chapter.key)
@@ -165,24 +243,28 @@ object BackupCodec {
         field("clipEndMs", chapter.clipEndMs)
     }
 
-    private fun chapter(map: Map<String, Value>) = BackupChapter(
-        key = map.string("key"),
-        title = map.string("title"),
-        uri = map.string("uri"),
-        relativePath = map.string("relativePath"),
-        fileName = map.string("fileName"),
-        fileSize = map.long("fileSize").coerceAtLeast(0L),
-        documentId = map.stringOrNull("documentId"),
-        mimeType = map.stringOrNull("mimeType"),
-        durationMs = map.long("durationMs").coerceAtLeast(0L),
-        index = map.int("index").coerceAtLeast(0),
-        customTitle = map.stringOrNull("customTitle"),
-        completionState = map.intOrDefault("completionState", 0).coerceIn(0, 2),
-        completedAt = map.longOrNull("completedAt"),
-        remoteItemId = map.stringOrNull("remoteItemId"),
-        clipStartMs = map.longOrNull("clipStartMs"),
-        clipEndMs = map.longOrNull("clipEndMs"),
-    )
+    private fun chapter(map: Map<String, Value>): BackupChapter {
+        val uri = map.string("uri")
+        require(!uri.startsWith("file:", ignoreCase = true) && !uri.startsWith("/")) { "无效的章节地址" }
+        return BackupChapter(
+            key = map.string("key"),
+            title = map.string("title"),
+            uri = uri,
+            relativePath = map.string("relativePath"),
+            fileName = map.string("fileName"),
+            fileSize = map.long("fileSize").coerceAtLeast(0L),
+            documentId = map.stringOrNull("documentId"),
+            mimeType = map.stringOrNull("mimeType"),
+            durationMs = map.long("durationMs").coerceAtLeast(0L),
+            index = map.int("index").coerceAtLeast(0),
+            customTitle = map.stringOrNull("customTitle"),
+            completionState = map.intOrDefault("completionState", 0).coerceIn(0, 2),
+            completedAt = map.longOrNull("completedAt")?.coerceAtLeast(0L),
+            remoteItemId = validateRemoteId(map.stringOrNull("remoteItemId"), "remoteItemId"),
+            clipStartMs = map.longOrNull("clipStartMs")?.coerceAtLeast(0L),
+            clipEndMs = map.longOrNull("clipEndMs")?.coerceAtLeast(0L),
+        )
+    }
 
     private fun Writer.bookmark(bookmark: BackupBookmark) = obj {
         field("chapterKey", bookmark.chapterKey)
@@ -231,6 +313,11 @@ object BackupCodec {
     private fun Map<String, Value>.longOrDefault(key: String, fallback: Long): Long = longOrNull(key) ?: fallback
     private fun Map<String, Value>.int(key: String): Int = long(key).toInt()
     private fun Map<String, Value>.intOrDefault(key: String, fallback: Int): Int = longOrNull(key)?.toInt() ?: fallback
+    private fun Map<String, Value>.booleanOrNull(key: String): Boolean? = when (val item = get(key)) {
+        is Value.Bool -> item.value
+        null, Value.Null -> null
+        else -> error("字段类型错误：$key")
+    }
     private fun Map<String, Value>.booleanOrDefault(key: String, fallback: Boolean): Boolean = when (val item = get(key)) {
         is Value.Bool -> item.value
         null, Value.Null -> fallback
@@ -277,7 +364,7 @@ object BackupCodec {
             block()
         }
 
-        private fun writeValue(value: Any?) = when (value) {
+        fun writeValue(value: Any?) = when (value) {
             null -> output.append("null")
             is String -> string(value)
             is Boolean -> output.append(value)
@@ -307,6 +394,7 @@ object BackupCodec {
     private class Parser(private val text: String) {
         private var index = 0
         private var depth = 0
+        private var nodes = 0
 
         fun parse(): Value {
             val value = value()
@@ -318,6 +406,7 @@ object BackupCodec {
         private fun value(): Value {
             whitespace()
             require(index < text.length) { "备份 JSON 意外结束" }
+            require(++nodes <= MAX_JSON_NODES) { "备份 JSON 结构过于复杂" }
             require(++depth <= 128) { "备份 JSON 嵌套过深" }
             try { return when (text[index]) {
                 '{' -> objectValue()
@@ -406,7 +495,13 @@ object BackupCodec {
                 if (index < text.length && (text[index] == '+' || text[index] == '-')) index++
                 while (index < text.length && text[index].isDigit()) index++
             }
-            return Value.Num(text.substring(start, index).toDoubleOrNull() ?: error("备份 JSON 数字无效"))
+            val parsed = text.substring(start, index).toDoubleOrNull() ?: error("备份 JSON 数字无效")
+            require(parsed.isFinite()) { "备份 JSON 数字超出范围" }
+            return Value.Num(parsed)
+        }
+
+        private companion object {
+            const val MAX_JSON_NODES = 500_000
         }
 
         private fun literal(expected: String, value: Value): Value {

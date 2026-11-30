@@ -151,6 +151,8 @@ class ShelfViewModel @Inject constructor(
                 bookRepository.importFolder(uri) { progress ->
                     _importProgress.value = progress
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = e.message ?: "导入失败"
             } finally {
@@ -169,6 +171,8 @@ class ShelfViewModel @Inject constructor(
                 bookRepository.importFiles(uris) { progress ->
                     _importProgress.value = progress
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = e.message ?: "导入失败"
             } finally {
@@ -335,6 +339,8 @@ class ShelfViewModel @Inject constructor(
                 val id = bookRepository.importFqNovelBook(book, choice, chapters, meta)
                 onDone(id)
                 clearFqSelection()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = e.message ?: "加入书架失败"
             } finally {

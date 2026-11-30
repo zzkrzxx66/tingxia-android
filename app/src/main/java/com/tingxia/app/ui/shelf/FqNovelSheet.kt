@@ -1,5 +1,7 @@
 package com.tingxia.app.ui.shelf
 
+import com.tingxia.app.ui.components.AppIcons
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -8,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
@@ -131,6 +135,7 @@ fun FqNovelCatalogScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                modifier = Modifier.padding(horizontal = 8.dp),
                 scrollBehavior = topBarScrollBehavior,
                 navigationIcon = {
                     if (fqSelectedBook != null) {
@@ -152,17 +157,10 @@ fun FqNovelCatalogScreen(
                             style = MaterialTheme.typography.titleLarge,
                         )
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                stringResource(R.string.nav_online),
-                                style = MaterialTheme.typography.headlineSmall,
-                            )
-                            Text(
-                                stringResource(R.string.online_catalog_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            stringResource(R.string.nav_online),
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -266,11 +264,11 @@ fun FqNovelCatalog(
                     searchEnabled = query.isNotBlank() && !loading,
                     clearContentDescription = stringResource(R.string.online_search_clear),
                     searchContentDescription = stringResource(R.string.online_search_submit),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(10.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                        .padding(horizontal = 24.dp, vertical = 6.dp),
                 )
 
                 // Fixed-height slot so appearing progress never nudges the list down.
@@ -294,7 +292,7 @@ fun FqNovelCatalog(
                     hasSearched && searchResults.isEmpty() && !loading -> OnlineEmpty(query)
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+                        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         item {
@@ -363,7 +361,7 @@ private fun OnlineWelcome(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 96.dp),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -395,14 +393,14 @@ private fun OnlineWelcome(
     ) {
         if (history.isNotEmpty()) {
             item {
-                Box(Modifier.padding(horizontal = 20.dp)) {
+                Box(Modifier.padding(horizontal = 24.dp)) {
                     SearchHistoryRow(history, onSearch, onClearHistory)
                 }
             }
         }
         if (sections.isEmpty()) {
             item {
-                Column(Modifier.padding(horizontal = 20.dp)) {
+                Column(Modifier.padding(horizontal = 24.dp)) {
                     Text(stringResource(R.string.online_hot_books), style = MaterialTheme.typography.titleMedium)
                 }
             }
@@ -413,7 +411,7 @@ private fun OnlineWelcome(
             items(sections, key = { it.title }) { section ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(section.title, style = MaterialTheme.typography.titleMedium)
@@ -431,7 +429,7 @@ private fun OnlineWelcome(
                 stringResource(R.string.online_shelf_summary),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.padding(horizontal = 24.dp),
             )
         }
     }
@@ -440,7 +438,7 @@ private fun OnlineWelcome(
 @Composable
 private fun DiscoverRow(books: List<FqSearchBook>, onSelectBook: (FqSearchBook) -> Unit) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
+        contentPadding = PaddingValues(horizontal = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         items(books, key = { it.bookId }) { book ->
@@ -452,7 +450,7 @@ private fun DiscoverRow(books: List<FqSearchBook>, onSelectBook: (FqSearchBook) 
                         ?: stringResource(R.string.unknown_author),
                     subtitleTag = if (book.hasRealAudio) stringResource(R.string.online_tag_human) else null,
                     titleStyle = BookType.title.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                    coverElevation = 2.dp,
+                    coverElevation = 0.dp,
                     onClick = { onSelectBook(book) },
                     framed = true,
                 )
@@ -481,11 +479,19 @@ private fun SearchHistoryRow(
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(history, key = { it }) { term ->
-                TxChip(
-                    label = term,
-                    selected = false,
+                Surface(
                     onClick = { onSearch(term) },
-                )
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Text(
+                        text = term,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
     }
@@ -505,10 +511,11 @@ private fun OnlineEmpty(query: String) {
 private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
     SectionCard(
         onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Transparent,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
             BookCover(
                 title = book.title,
                 coverPath = book.displayCoverUrl,
@@ -647,11 +654,15 @@ private fun FqVoicePicker(
     importing: Boolean,
     onImport: (FqSearchBook, FqVoiceChoice) -> Unit,
 ) {
+    val previewOwner = "catalog:${book.bookId}"
+    val preview = com.tingxia.app.ui.components.rememberVoicePreview(previewOwner)
+    val previewState by preview.state.collectAsStateWithLifecycle()
     val audioBooks = voices?.audioBooks.orEmpty()
     val ttsTones = voices?.ttsTones.orEmpty()
     val recommended = voices?.recommendToneId
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (previewState.owner == previewOwner) previewState.message?.let { Text(it, Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall) }
         Box(modifier = Modifier.fillMaxWidth().height(3.dp)) {
             if (loading || importing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
@@ -659,12 +670,12 @@ private fun FqVoicePicker(
         }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                SectionCard(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
+                SectionCard(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.Top) {
                         BookCover(
                             title = book.title,
                             coverPath = book.displayCoverUrl ?: voices?.coverUrl,
@@ -743,7 +754,8 @@ private fun FqVoicePicker(
                     badge = null,
                     importing = importing,
                     enabled = !loading,
-                    onImport = { onImport(book, FqVoiceChoice.Real(tone)) },
+                    onImport = { preview.stop(previewOwner); onImport(book, FqVoiceChoice.Real(tone)) },
+                    preview = { com.tingxia.app.ui.components.VoicePreviewButton(previewOwner, FqVoiceChoice.Real(tone), preview, !importing) },
                 )
             }
 
@@ -766,7 +778,8 @@ private fun FqVoicePicker(
                         badge = if (tone.toneId == recommended) stringResource(R.string.online_tts_recommended) else null,
                         importing = importing,
                         enabled = !loading,
-                        onImport = { onImport(book, FqVoiceChoice.Tts(book.bookId, tone)) },
+                        onImport = { preview.stop(previewOwner); onImport(book, FqVoiceChoice.Tts(book.bookId, tone)) },
+                        preview = { com.tingxia.app.ui.components.VoicePreviewButton(previewOwner, FqVoiceChoice.Tts(book.bookId, tone), preview, !importing) },
                     )
                 }
             }
@@ -793,6 +806,7 @@ private fun VoiceRow(
     importing: Boolean,
     enabled: Boolean,
     onImport: () -> Unit,
+    preview: @Composable () -> Unit,
 ) {
     SectionCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -850,6 +864,7 @@ private fun VoiceRow(
                 )
             }
             Spacer(Modifier.width(10.dp))
+            preview()
             if (importing) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),

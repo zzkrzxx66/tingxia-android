@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hmac
+import ipaddress
 import json
 import logging
 import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -176,10 +179,39 @@ def probe_codec(source: pathlib.Path, aes_key_hex: str) -> str:
     return result.stdout.decode("ascii", "ignore").strip().splitlines()[0].strip() if result.stdout.strip() else "aac"
 
 
+MAX_DOWNLOAD_BYTES = int(os.environ.get("MAX_DOWNLOAD_BYTES", str(512 * 1024 * 1024)))
+ORPHAN_TMP_AGE_SECONDS = 7200
+
+
+def validate_download_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("unsupported download url scheme")
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost",) or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError("disallowed download host")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified):
+        raise ValueError("disallowed download ip")
+    return url
+
+
 def download(url: str, target: pathlib.Path) -> None:
+    validate_download_url(url)
     request = urllib.request.Request(url, headers={"User-Agent": "fqnovel-stream/1.0"})
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response, target.open("wb") as output:
-        shutil.copyfileobj(response, output, length=1024 * 1024)
+        written = 0
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > MAX_DOWNLOAD_BYTES:
+                raise RuntimeError("upstream audio exceeds download size limit")
+            output.write(chunk)
 
 
 def enforce_cache_budget(keep: pathlib.Path | None = None) -> None:
@@ -198,7 +230,15 @@ def _enforce_cache_budget(keep: pathlib.Path | None) -> None:
         active_stems = {"_".join(key.split("/")) for key in locks}
         entries = []
         total = 0
+        now = time.time()
         for path in CACHE_DIR.iterdir():
+            if path.is_dir() and path.name.startswith("fq-audio-"):
+                try:
+                    if now - path.stat().st_mtime > ORPHAN_TMP_AGE_SECONDS:
+                        shutil.rmtree(path, ignore_errors=True)
+                except OSError:
+                    pass
+                continue
             if not path.is_file() or path.suffix not in CONTENT_TYPES:
                 continue
             info = path.stat()
@@ -249,7 +289,7 @@ def prepare_chapter(audio_book_id: str, item_id: str, tone_id: str) -> pathlib.P
                 encrypted = pathlib.Path(tmp) / "encrypted"
                 try:
                     download(source_url, encrypted)
-                except urllib.error.HTTPError:
+                except (urllib.error.URLError, OSError):
                     backup = data.get("backup_url")
                     if not backup or backup == source_url:
                         raise
@@ -346,8 +386,13 @@ def parse_range(header: str | None, size: int) -> tuple[int, int]:
 class Handler(BaseHTTPRequestHandler):
     server_version = "fqnovel-stream/0.2"
 
+    def setup(self) -> None:
+        self.request.settimeout(TIMEOUT)
+        super().setup()
+
     def log_message(self, fmt: str, *args: object) -> None:
-        logging.info("%s - %s", self.address_string(), fmt % args)
+        rendered = re.sub(r"([?&]token=)[^&\s]+", r"\1[REDACTED]", fmt % args)
+        logging.info("%s - %s", self.address_string(), rendered)
 
     def send_json(self, status: HTTPStatus, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode()
@@ -365,7 +410,7 @@ class Handler(BaseHTTPRequestHandler):
         if not API_TOKEN:
             return True
         supplied = self.headers.get("X-Api-Key") or query.get("token", [""])[0]
-        return supplied == API_TOKEN
+        return hmac.compare_digest(supplied, API_TOKEN)
 
     def do_HEAD(self) -> None:
         self.route(send_body=False)
@@ -402,6 +447,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         stream_match = STREAM_PATH_RE.fullmatch(split.path)
         if stream_match:
+            if self.command == "POST":
+                self.send_json_error(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
+                return
             self.handle_audio(*stream_match.groups(), query, send_body)
             return
         self.send_json_error(HTTPStatus.NOT_FOUND, "not found")
@@ -430,11 +478,12 @@ class Handler(BaseHTTPRequestHandler):
         if tone_id is None:
             self.send_json_error(HTTPStatus.BAD_REQUEST, "invalid toneId")
             return
+        self._headers_sent = False
         try:
             with chapter_lease(f"{audio_book_id}/{tone_id}/{item_id}"):
                 path = prepare_chapter(audio_book_id, item_id, tone_id)
                 self.serve_file(path, send_body)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
             # Media players routinely cancel probe/range requests after learning
             # enough metadata. The response may already have started, so do not
             # attempt to write a second JSON response to the closed socket.
@@ -442,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError, ValueError, urllib.error.URLError, subprocess.SubprocessError) as exc:
             bump("failures")
             logging.warning("audio preparation failed for %s/%s: %s", audio_book_id, item_id, exc)
+            if getattr(self, "_headers_sent", False):
+                return
             message = "audio upstream unavailable" if "ILLEGAL_ACCESS" in str(exc) else "audio preparation failed"
             try:
                 self.send_json_error(HTTPStatus.BAD_GATEWAY, message)
@@ -460,6 +511,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Range", f"bytes */{size}")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                self._headers_sent = True
                 return
             length = end - start + 1
             self.send_response(HTTPStatus.PARTIAL_CONTENT if range_header else HTTPStatus.OK)
@@ -468,8 +520,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(length))
             if range_header:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Cache-Control", "private, max-age=86400" if API_TOKEN else "public, max-age=86400")
             self.end_headers()
+            self._headers_sent = True
             if send_body:
                 source.seek(start)
                 remaining = length
@@ -479,9 +532,13 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     try:
                         self.wfile.write(chunk)
-                    except (BrokenPipeError, ConnectionResetError):
+                    except (BrokenPipeError, ConnectionResetError, socket.timeout):
                         return
                     remaining -= len(chunk)
+
+
+class StreamHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
 
 
 def housekeeping_loop() -> None:
@@ -499,7 +556,7 @@ def main() -> None:
         "serving %s on %s:%s (cache limit %.1f GiB, auth %s)",
         UPSTREAM, HOST, PORT, MAX_CACHE_BYTES / 1024**3, "on" if API_TOKEN else "off",
     )
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    StreamHTTPServer((HOST, PORT), Handler).serve_forever()
 
 
 if __name__ == "__main__":

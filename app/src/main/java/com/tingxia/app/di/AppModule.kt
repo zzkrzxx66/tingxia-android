@@ -24,6 +24,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
+import com.tingxia.app.music.data.MIGRATION_12_13
+import com.tingxia.app.music.data.MIGRATION_13_14
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -36,9 +38,15 @@ object AppModule {
             .addMigrations(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                 MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-                MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
+                MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, com.tingxia.app.download.MIGRATION_14_15,
             )
             .build()
+
+    @Provides
+    fun provideDownloadDao(db: TingXiaDatabase): com.tingxia.app.download.DownloadDao = db.downloadDao()
+
+    @Provides
+    fun provideMusicDao(db: TingXiaDatabase): com.tingxia.app.music.data.MusicDao = db.musicDao()
 
     @Provides
     fun provideBookDao(db: TingXiaDatabase): BookDao = db.bookDao()

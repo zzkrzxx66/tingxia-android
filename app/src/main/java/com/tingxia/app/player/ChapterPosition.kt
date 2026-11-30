@@ -22,12 +22,25 @@ fun Chapter.playableDurationMs(book: Book): Long? {
 
 /** Null means the remaining catalogue has unknown durations; do not display a confident zero. */
 fun remainingPlaybackMs(book: Book, chapters: List<Chapter>, chapterId: Long?, positionMs: Long): Long? {
-    val ordered = chapters.filter { it.bookId == book.id }.sortedBy { it.index }
-    val current = ordered.indexOfFirst { it.id == chapterId }.takeIf { it >= 0 } ?: 0
-    if (ordered.isEmpty()) return null
-    val remaining = ordered.drop(current)
-    if (remaining.any { it.playableDurationMs(book) == null }) return null
-    val chapter = remaining.first()
-    val consumed = chapter.toPlaybackPosition(book, positionMs)
-    return (remaining.sumOf { it.playableDurationMs(book)!! } - consumed).coerceAtLeast(0L)
+    return RemainingPlaybackIndex(book, chapters).remaining(chapterId, positionMs)
+}
+
+/** Built only when the catalogue or clip settings change; position updates are O(1). */
+class RemainingPlaybackIndex(private val book: Book, chapters: List<Chapter>) {
+    private val ordered = chapters.filter { it.bookId == book.id }.sortedBy { it.index }
+    private val indices = ordered.mapIndexed { index, chapter -> chapter.id to index }.toMap()
+    private val totals = arrayOfNulls<Long>(ordered.size + 1).apply {
+        this[ordered.size] = 0L
+        for (i in ordered.indices.reversed()) {
+            val duration = ordered[i].playableDurationMs(book)
+            val next = this[i + 1]
+            this[i] = if (duration == null || next == null) null else duration + next
+        }
+    }
+    fun remaining(chapterId: Long?, positionMs: Long): Long? {
+        if (ordered.isEmpty()) return null
+        val index = indices[chapterId] ?: 0
+        val total = totals[index] ?: return null
+        return (total - ordered[index].toPlaybackPosition(book, positionMs)).coerceAtLeast(0L)
+    }
 }

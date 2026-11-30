@@ -1,10 +1,18 @@
 package com.tingxia.app.ui.player
 
+import androidx.compose.ui.text.font.FontFamily
+
+import android.app.Activity
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -70,6 +78,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.tingxia.app.ui.components.playbackProgressSemantics
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -99,6 +108,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.offset
@@ -164,7 +174,11 @@ fun FullPlayerScreen(
     val scope = rememberCoroutineScope()
     // Load the text the first time the page is reached, not on every player open.
     LaunchedEffect(pagerState.currentPage, textAvailable, state.bookId, state.chapterId, state.toneId) {
-        if (textAvailable && pagerState.currentPage == PAGE_TEXT) onEnsureTimeline()
+        if (!textAvailable && pagerState.currentPage != PAGE_COVER) {
+            pagerState.scrollToPage(PAGE_COVER)
+        } else if (textAvailable && pagerState.currentPage == PAGE_TEXT) {
+            onEnsureTimeline()
+        }
     }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
@@ -191,6 +205,20 @@ fun FullPlayerScreen(
 
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+        val lightStatus = bars?.isAppearanceLightStatusBars ?: false
+        val lightNavigation = bars?.isAppearanceLightNavigationBars ?: false
+        bars?.isAppearanceLightStatusBars = false
+        bars?.isAppearanceLightNavigationBars = false
+        onDispose {
+            bars?.isAppearanceLightStatusBars = lightStatus
+            bars?.isAppearanceLightNavigationBars = lightNavigation
+        }
+    }
+
     val density = androidx.compose.ui.platform.LocalDensity.current
     var toolBarHeight by remember { mutableFloatStateOf(70f) }
     var hudBanner by remember { mutableStateOf<PlayerHudBanner?>(null) }
@@ -208,7 +236,7 @@ fun FullPlayerScreen(
             AmbientBackground(
                 coverPath = state.coverPath,
                 title = state.bookTitle.orEmpty(),
-                scrim = playerScrim,
+                scrim = Color.Black.copy(alpha = 0.24f),
                 modifier = Modifier.fillMaxSize(),
             )
             // Extra darkening concentrated behind the controls: bright covers otherwise
@@ -219,8 +247,8 @@ fun FullPlayerScreen(
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
-                            0.45f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.32f),
+                            0.48f to Color.Black.copy(alpha = 0.08f),
+                            1f to Color.Black.copy(alpha = 0.42f),
                         ),
                     ),
             )
@@ -252,8 +280,8 @@ fun FullPlayerScreen(
                                 R.string.now_playing
                             },
                         ),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.75f),
                     )
                     Spacer(Modifier.weight(1f))
                     // Shortcut to the other page; swiping does the same thing.
@@ -306,7 +334,7 @@ fun FullPlayerScreen(
                     userScrollEnabled = textAvailable,
                     // The text page owns a vertical list; letting the pager win only on
                     // clearly horizontal drags keeps both gestures usable.
-                    beyondViewportPageCount = 1,
+                    beyondViewportPageCount = if (textAvailable) 1 else 0,
                 ) { page ->
                     if (page == PAGE_TEXT) {
                         PlayerTextPage(
@@ -353,29 +381,33 @@ fun FullPlayerScreen(
                                         maxHeight * 0.75f * 0.94f,
                                         240.dp,
                                     ).coerceAtLeast(0.dp)
-                                    // A slow, barely-there swell keeps the artwork alive while playing.
-                                    val breathing = rememberInfiniteTransition(label = "coverBreath")
-                                    val breathScale by breathing.animateFloat(
-                                        initialValue = 1f,
-                                        targetValue = 1.02f,
-                                        animationSpec = infiniteRepeatable(
-                                            tween(2600, easing = FastOutSlowInEasing),
-                                            RepeatMode.Reverse,
-                                        ),
-                                        label = "coverScale",
-                                    )
-                                    // Ease back to rest on pause instead of snapping from mid-breath. Loading
-                                    // keeps breathing: a frozen cover is what made a stall feel like a crash.
+                                    val coverActive = state.isPlaying || loading
                                     val coverScale by animateFloatAsState(
-                                        targetValue = if (state.isPlaying || loading) breathScale else 1f,
-                                        animationSpec = tween(450, easing = FastOutSlowInEasing),
+                                        targetValue = if (coverActive) 1f else 0.92f,
+                                        animationSpec = spring(dampingRatio = 0.74f, stiffness = 320f),
                                         label = "coverSettle",
                                     )
+                                    val coverShadow by animateDpAsState(
+                                        targetValue = if (coverActive) 18.dp else 5.dp,
+                                        animationSpec = tween(320, easing = FastOutSlowInEasing),
+                                        label = "coverShadow",
+                                    )
+                                    var dismissDrag by remember { mutableFloatStateOf(0f) }
                                     Surface(
-                                        shape = MaterialTheme.shapes.large,
-                                        shadowElevation = 20.dp,
+                                        shape = RoundedCornerShape(CoverCorner.Hero),
+                                        shadowElevation = coverShadow,
                                         modifier = Modifier
-                                            .scale(coverScale),
+                                            .scale(coverScale)
+                                            .pointerInput(Unit) {
+                                                detectVerticalDragGestures(
+                                                    onDragStart = { dismissDrag = 0f },
+                                                    onVerticalDrag = { _, dragAmount -> dismissDrag += dragAmount },
+                                                    onDragEnd = {
+                                                        if (dismissDrag > 52.dp.toPx()) onBack()
+                                                        dismissDrag = 0f
+                                                    },
+                                                )
+                                            },
                                     ) {
                                         BookCover(
                                             title = state.bookTitle.orEmpty(),
@@ -391,7 +423,7 @@ fun FullPlayerScreen(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = state.bookTitle.orEmpty(),
-                                style = BookType.title.copy(fontSize = 14.sp, shadow = onArtworkTextShadow),
+                                style = BookType.titleLarge.copy(fontSize = 24.sp, lineHeight = 32.sp, shadow = onArtworkTextShadow),
                                 color = Color.White.copy(alpha = 0.80f),
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -412,9 +444,9 @@ fun FullPlayerScreen(
                             ) { title ->
                                 Text(
                                     text = title,
-                                    style = MaterialTheme.typography.titleLarge.copy(shadow = onArtworkTextShadow),
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.bodyLarge.copy(shadow = onArtworkTextShadow),
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontWeight = FontWeight.Normal,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -466,7 +498,7 @@ fun FullPlayerScreen(
                                         Text(
                                             text = formatDuration(scrubValue.toLong()),
                                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = Color(0xFF242522),
                                             textAlign = TextAlign.Center,
                                             modifier = Modifier.padding(vertical = 5.dp),
                                         )
@@ -493,7 +525,8 @@ fun FullPlayerScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(44.dp)
+                                        .height(48.dp)
+                                        .playbackProgressSemantics(position.toLong(), duration.toLong(), onSeek)
                                         .pointerInput(duration) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -699,14 +732,14 @@ fun FullPlayerScreen(
                                         val ms = state.sleepRemainingMs
                                         val m = (ms / 60_000).toInt()
                                         val s = ((ms % 60_000) / 1000).toInt()
-                                        "%d:%02d".format(m, s)
+                                        "%d:%02d".format(java.util.Locale.ROOT, m, s)
                                     }
                                     state.sleepMode is com.tingxia.app.player.SleepTimerMode.EndOfChapter ->
                                         stringResource(R.string.end_of_chapter)
                                     else -> stringResource(R.string.sleep)
                                 }
                                 PlayerToolButton(
-                                    onClick = {
+                                    onLongClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         val msgRes = if (!sleepActive) {
                                             onSleep(10)
@@ -740,7 +773,7 @@ fun FullPlayerScreen(
                                             },
                                         )
                                     },
-                                    onLongClick = {
+                                    onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         hudBanner = null
                                         sleepSheetOpen = true
@@ -880,21 +913,21 @@ private fun PlayerPrimaryButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.93f else 1f,
+        targetValue = if (pressed) 0.97f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 900f),
         label = "primaryPress",
     )
     val glyphTint by animateColorAsState(
         targetValue = if (loading) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            Color(0xFF242522).copy(alpha = 0.55f)
         } else {
-            MaterialTheme.colorScheme.primary
+            Color(0xFF242522)
         },
         animationSpec = tween(220),
         label = "primaryGlyphTint",
     )
     Box(
-        modifier = modifier.size(90.dp),
+        modifier = modifier.size(80.dp),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedVisibility(
@@ -902,17 +935,17 @@ private fun PlayerPrimaryButton(
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(220)),
         ) {
-            LoadingRing(modifier = Modifier.size(90.dp), strokeWidth = 3.dp)
+            LoadingRing(modifier = Modifier.size(80.dp), strokeWidth = 3.dp)
         }
         Surface(
             onClick = onClick,
             interactionSource = interaction,
             modifier = Modifier
-                .size(76.dp)
+                .size(68.dp)
                 .scale(pressScale),
             shape = CircleShape,
             color = Color.White,
-            shadowElevation = 10.dp,
+            shadowElevation = 2.dp,
         ) {
             Box(contentAlignment = Alignment.Center) {
                 PlayPauseGlyph(isPlaying = isPlaying, tint = glyphTint, size = 40.dp)
@@ -975,7 +1008,7 @@ private fun PlayerToolButton(
             label,
             style = MaterialTheme.typography.labelSmall,
             color = tint,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
@@ -995,10 +1028,10 @@ private fun PlayerHudPill(
 ) {
     Surface(
         shape = CircleShape,
-        color = Color(0xEB1B1E1B),
+        color = Color(0xEB18181D),
         contentColor = Color.White,
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-        shadowElevation = 10.dp,
+        shadowElevation = 2.dp,
     ) {
         Row(
             modifier = Modifier.padding(
@@ -1025,7 +1058,7 @@ private fun PlayerHudPill(
                         text = stringResource(R.string.player_hud_more),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFA6CDB8),
+                        color = Color.White,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }

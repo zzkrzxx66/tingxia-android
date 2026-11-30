@@ -18,7 +18,7 @@ class PinnedCacheEvictor(private val maxBytes: Long, private val isPinned: (Stri
     }
     override fun onSpanAdded(cache: Cache, span: CacheSpan) {
         spans.add(span)
-        evict(cache, 0L)
+        if (!isPinned(span.key)) evict(cache, 0L)
     }
     override fun onSpanRemoved(cache: Cache, span: CacheSpan) { spans.remove(span) }
     override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
@@ -26,7 +26,10 @@ class PinnedCacheEvictor(private val maxBytes: Long, private val isPinned: (Stri
         spans.add(newSpan)
     }
     private fun evict(cache: Cache, incoming: Long) {
-        var temporaryBytes = spans.filter { !isPinned(it.key) }.sumOf { it.length }
+        var temporaryBytes = 0L
+        for (span in spans) {
+            if (!isPinned(span.key)) temporaryBytes += span.length
+        }
         while (temporaryBytes + incoming > maxBytes) {
             val oldest = spans.firstOrNull { !isPinned(it.key) } ?: break
             cache.removeSpan(oldest)

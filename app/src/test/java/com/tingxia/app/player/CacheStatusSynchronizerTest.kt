@@ -14,6 +14,21 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CacheStatusSynchronizerTest {
+    @Test fun completeTemporaryPlaybackCacheDoesNotClaimToBeADownload() = runTest {
+        var entry = ChapterCacheEntry(1, "100", "200", "0", true)
+        var protected = false
+        val synchronizer = CacheStatusSynchronizer(
+            entries = { listOf(entry) }, isFullyCached = { true },
+            update = { _, downloaded -> entry = entry.copy(isCached = downloaded) },
+            isProtected = { protected },
+        )
+        synchronizer.refresh()
+        assertFalse(entry.isCached)
+        protected = true
+        synchronizer.refresh()
+        assertTrue(entry.isCached)
+    }
+
     @Test
     fun clearingOrEvictingBytesRemovesPersistedOfflineBadge() = runTest {
         var entry = ChapterCacheEntry(1, "100", "200", "0", true)

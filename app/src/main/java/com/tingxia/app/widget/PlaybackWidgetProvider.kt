@@ -118,8 +118,22 @@ private object WidgetSessionHolder {
         handler.removeCallbacks(releaseRunnable)
         val pending = future?.takeIf { it.isReusable() }
         val connecting = pending ?: newConnection(context)
+        var settled = false
+        val connectTimeout = Runnable {
+            if (settled) return@Runnable
+            settled = true
+            Log.w(TAG, "Widget tap timed out connecting to playback session")
+            if (future === connecting && !connecting.isDone) release()
+            finish(context, controller = null, pendingResult = pendingResult)
+        }
+        handler.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS)
         connecting.addListener(
-            { onConnected(context, connecting, command, pendingResult) },
+            {
+                if (settled) return@addListener
+                settled = true
+                handler.removeCallbacks(connectTimeout)
+                onConnected(context, connecting, command, pendingResult)
+            },
             ContextCompat.getMainExecutor(context),
         )
     }
@@ -156,13 +170,36 @@ private object WidgetSessionHolder {
     }
 
     private fun apply(controller: MediaController, command: WidgetCommand) {
+        if (com.tingxia.app.player.isMusicMediaId(controller.currentMediaItem?.mediaId)) {
+            val action = when (command) { WidgetCommand.Previous -> "previous"; WidgetCommand.Next -> "next"; WidgetCommand.Toggle -> null }
+            if (action == null) controller.sendCustomCommand(androidx.media3.session.SessionCommand(
+                com.tingxia.app.player.CustomCommands.TOGGLE_MUSIC, android.os.Bundle.EMPTY), android.os.Bundle.EMPTY)
+            else controller.sendCustomCommand(androidx.media3.session.SessionCommand(
+                com.tingxia.app.player.CustomCommands.MUSIC_QUEUE, android.os.Bundle.EMPTY), android.os.Bundle().apply { putString("action", action) })
+            return
+        }
         when (command) {
             WidgetCommand.Previous -> when (widgetPreviousAction(controller.currentPosition)) {
                 WidgetPreviousAction.RestartChapter -> controller.seekTo(0L)
                 WidgetPreviousAction.PreviousChapter -> controller.seekToPreviousMediaItem()
             }
-            WidgetCommand.Toggle ->
-                if (controller.playWhenReady) controller.pause() else controller.play()
+            WidgetCommand.Toggle -> {
+                if (controller.playWhenReady &&
+                    controller.playbackState != Player.STATE_ENDED &&
+                    controller.playbackState != Player.STATE_IDLE &&
+                    controller.playerError == null
+                ) {
+                    controller.pause()
+                } else {
+                    if (controller.playbackState == Player.STATE_ENDED) {
+                        controller.seekTo(0L)
+                    }
+                    if (controller.playbackState == Player.STATE_IDLE || controller.playerError != null) {
+                        controller.prepare()
+                    }
+                    controller.play()
+                }
+            }
             WidgetCommand.Next -> controller.seekToNextMediaItem()
         }
     }
@@ -224,6 +261,7 @@ private object WidgetSessionHolder {
     }
 
     private const val TAG = "TingXiaWidget"
-    private const val RESUME_TIMEOUT_MS = 5_000L
+    private const val CONNECT_TIMEOUT_MS = 4_000L
+    private const val RESUME_TIMEOUT_MS = 4_000L
     private const val KEEP_ALIVE_MS = 15_000L
 }

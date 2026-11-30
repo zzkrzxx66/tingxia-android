@@ -35,17 +35,25 @@ data class PreferencesSnapshot(
     val shelfListView: Boolean = false,
     val readingFontSize: Float = 17f,
     val updateCheckEnabled: Boolean = true,
+    val downloadWifiOnly: Boolean? = null,
+    val downloadSaveText: Boolean? = null,
+    val musicLyricFontSize: Int? = null,
 )
 
 @Singleton
 class UserPreferencesRepository @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val mediaPreferences: MediaPreferencesRepository,
 ) {
     private val preferencesFlow = context.dataStore.data.catch { error ->
         if (error is IOException) emit(emptyPreferences()) else throw error
     }
 
+    val lastBackupAt: Flow<Long> = preferencesFlow.map { it[Keys.LAST_BACKUP_AT] ?: 0L }
+    suspend fun setLastBackupAt(at: Long) { context.dataStore.edit { it[Keys.LAST_BACKUP_AT] = at } }
+
     private object Keys {
+        val LAST_BACKUP_AT = androidx.datastore.preferences.core.longPreferencesKey("last_backup_at")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
@@ -192,6 +200,9 @@ class UserPreferencesRepository @Inject constructor(
             shelfListView = prefs[Keys.SHELF_LIST_VIEW] ?: false,
             readingFontSize = (prefs[Keys.READING_FONT_SIZE] ?: 17f).coerceIn(12f, 26f),
             updateCheckEnabled = prefs[Keys.UPDATE_CHECK_ENABLED] ?: true,
+            downloadWifiOnly = mediaPreferences.wifiOnly.value,
+            downloadSaveText = mediaPreferences.saveText.value,
+            musicLyricFontSize = mediaPreferences.lyricFontSize.value,
         )
     }
 
@@ -207,5 +218,6 @@ class UserPreferencesRepository @Inject constructor(
             it[Keys.UPDATE_CHECK_ENABLED] = snapshot.updateCheckEnabled
             it.remove(Keys.DARK_THEME)
         }
+        mediaPreferences.restore(snapshot)
     }
 }

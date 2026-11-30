@@ -2,6 +2,7 @@ package com.tingxia.app.widget
 
 data class PlaybackWidgetSnapshot(
     val hasMedia: Boolean = false,
+    val isMusic: Boolean = false,
     val bookTitle: String = "",
     val chapterTitle: String = "",
     val artworkUri: String = "",

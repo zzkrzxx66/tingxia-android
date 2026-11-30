@@ -24,12 +24,19 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.tingxia.app.MainActivity
+import com.tingxia.app.BuildConfig
 import com.tingxia.app.R
 import com.tingxia.app.TingXiaApp
 import com.tingxia.app.data.repo.BookRepository
 import com.tingxia.app.data.repo.StatsRepository
 import com.tingxia.app.data.repo.UserPreferencesRepository
 import com.tingxia.app.widget.PlaybackWidgetUpdater
+import com.tingxia.app.music.playback.MusicMediaItems
+import com.tingxia.app.music.playback.MusicMediaSourceFactory
+import com.tingxia.app.music.playback.MusicPlaybackCoordinator
+import com.tingxia.app.music.playback.MusicPlaybackStore
+import com.tingxia.app.music.playback.MusicResumeRepository
+import com.tingxia.app.music.provider.BiliMusicProvider
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,8 +62,14 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var preferences: UserPreferencesRepository
     @Inject lateinit var statsRepository: StatsRepository
     @Inject lateinit var cacheManager: CacheManager
+    @Inject lateinit var biliMusic: dagger.Lazy<BiliMusicProvider>
+    @Inject lateinit var musicStore: MusicPlaybackStore
+    @Inject lateinit var musicDao: com.tingxia.app.music.data.MusicDao
+    @Inject lateinit var musicResume: MusicResumeRepository
+    @Inject lateinit var musicLibrary: com.tingxia.app.music.data.MusicLibraryRepository
 
     private var mediaSession: MediaSession? = null
+    private lateinit var music: MusicPlaybackCoordinator
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var sleepJob: Job? = null
@@ -88,10 +101,13 @@ class PlaybackService : MediaSessionService() {
             statsScope.cancel()
         }
         setMediaNotificationProvider(
-            DefaultMediaNotificationProvider.Builder(this)
-                .setChannelId(TingXiaApp.PLAYBACK_CHANNEL_ID)
-                .setChannelName(R.string.notification_channel_playback)
-                .build(),
+            CoverColorMediaNotificationProvider(
+                this,
+                DefaultMediaNotificationProvider.Builder(this)
+                    .setChannelId(TingXiaApp.PLAYBACK_CHANNEL_ID)
+                    .setChannelName(R.string.notification_channel_playback)
+                    .build(),
+            ),
         )
         progressWriter = ProgressWriter(
             scope = progressScope,
@@ -123,13 +139,21 @@ class PlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(this)
+                MusicMediaSourceFactory(DefaultMediaSourceFactory(this)
                     .setDataSourceFactory(
                         androidx.media3.datasource.DefaultDataSource.Factory(
                             this,
                             cacheManager.cacheDataSourceFactory(),
                         ),
-                    ),
+                    ), musicStore) { item ->
+                        when (item.platform) {
+                            com.tingxia.app.music.model.MusicPlatform.BILIBILI -> biliMusic.get().resolve(item)
+                            com.tingxia.app.music.model.MusicPlatform.YOUTUBE -> throw com.tingxia.app.music.model.MusicException(
+                                com.tingxia.app.music.model.MusicFailure.UNAVAILABLE,
+                                "当前版本仅支持 B 站音频",
+                            )
+                        }
+                    },
             )
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -139,8 +163,20 @@ class PlaybackService : MediaSessionService() {
                 /* handleAudioFocus = */ true,
             )
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+
+        music = MusicPlaybackCoordinator(player, serviceScope, biliMusic, musicResume, musicStore, musicDao) {
+            val ids = parseIds(player.currentMediaItem)
+            val position = player.currentMediaItem?.chapterPosition(player.currentPosition) ?: 0L
+            val wasPlaying = player.isPlaying
+            player.pause()
+            val saved = if (ids != null) progressWriter?.flushWithCurrent(ids.first, ids.second, position) == true
+                else progressWriter?.flushPending() != false
+            if (!saved && wasPlaying) player.play()
+            if (saved) flushStats()
+            saved
+        }
 
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -174,6 +210,12 @@ class PlaybackService : MediaSessionService() {
                         add(SessionCommand(CustomCommands.SET_BOOK_SPEED, Bundle.EMPTY))
                         add(SessionCommand(CustomCommands.SET_AUTO_PLAY_NEXT, Bundle.EMPTY))
                         add(SessionCommand(CustomCommands.PREPARE_LIBRARY_MUTATION, Bundle.EMPTY))
+                        add(SessionCommand(CustomCommands.PLAY_MUSIC, Bundle.EMPTY))
+                        add(SessionCommand(CustomCommands.MUSIC_QUEUE, Bundle.EMPTY))
+                        add(SessionCommand(CustomCommands.STOP_MUSIC, Bundle.EMPTY))
+                        add(SessionCommand(CustomCommands.REFRESH_MUSIC, Bundle.EMPTY))
+                        add(SessionCommand(CustomCommands.TOGGLE_MUSIC, Bundle.EMPTY))
+                        add(SessionCommand(CustomCommands.SEEK_MUSIC_FORWARD, Bundle.EMPTY))
                     }
                 }.build()
                 val playerCommands = if (isOwnApp) {
@@ -186,6 +228,8 @@ class PlaybackService : MediaSessionService() {
                         .add(Player.COMMAND_PREPARE)
                         .add(Player.COMMAND_STOP)
                         .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                        .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                        .add(Player.COMMAND_SEEK_TO_NEXT)
                         .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                         .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                         .add(Player.COMMAND_SEEK_BACK)
@@ -213,7 +257,47 @@ class PlaybackService : MediaSessionService() {
                     )
                 }
                 val p = session.player
+                if (music.isLibraryMutationInProgress && customCommand.customAction in
+                    setOf(CustomCommands.MUSIC_QUEUE, CustomCommands.PLAY_MUSIC)) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                }
                 when (customCommand.customAction) {
+                    CustomCommands.PLAY_MUSIC -> music.start(args.getString("link").orEmpty())
+                    CustomCommands.STOP_MUSIC -> music.stop()
+                    CustomCommands.REFRESH_MUSIC -> music.refresh()
+                    CustomCommands.TOGGLE_MUSIC -> music.toggle()
+                    CustomCommands.MUSIC_QUEUE -> when (args.getString("action")) {
+                        "play" -> music.playTracks(
+                            args.getStringArrayList("ids").orEmpty(),
+                            args.getInt("index"),
+                            args.getLong("position"),
+                            args.getBoolean("shuffle", false),
+                        )
+                        "resume" -> music.continueQueue()
+                        "enqueue" -> music.enqueue(args.getString("id").orEmpty(), args.getBoolean("next"))
+                        "select" -> music.select(args.getString("id").orEmpty())
+                        "remove" -> music.remove(args.getString("id").orEmpty())
+                        "delete" -> {
+                            val future = SettableFuture.create<SessionResult>()
+                            serviceScope.launch {
+                                try {
+                                    val id = args.getString("id").orEmpty()
+                                    music.removeFromLibrary(id) { musicLibrary.deleteTrack(id) }.await()
+                                    future.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                                } catch (error: Exception) {
+                                    Log.w(TAG, "Could not remove music from library", error)
+                                    future.set(SessionResult(SessionError.ERROR_UNKNOWN))
+                                }
+                            }
+                            return future
+                        }
+                        "move" -> music.move(args.getString("id").orEmpty(), args.getInt("delta"))
+                        "next" -> music.skip(true)
+                        "previous" -> music.skip(false)
+                        "modes" -> music.setModes(args.getInt("repeat"), args.getBoolean("shuffle"))
+                        "seek" -> if (isMusicMediaId(p.currentMediaItem?.mediaId)) p.seekTo(args.getLong("position").coerceAtLeast(0))
+                    }
+                    CustomCommands.SEEK_MUSIC_FORWARD -> if (isMusicMediaId(p.currentMediaItem?.mediaId)) seekFwd(p, 30_000)
                     CustomCommands.SEEK_BACK_15 ->
                         p.seekTo((p.currentPosition - SeekOffsets.SHORT_MS).coerceAtLeast(0))
                     CustomCommands.SEEK_FWD_15 -> seekFwd(p, SeekOffsets.SHORT_MS)
@@ -222,7 +306,7 @@ class PlaybackService : MediaSessionService() {
                     CustomCommands.SEEK_FWD_30 -> seekFwd(p, SeekOffsets.LONG_MS)
                     CustomCommands.SET_BOOK_SPEED -> {
                         val speed = args.getFloat("speed", 1f)
-                        if (speed in PlaybackSpeeds.ALL) p.setPlaybackSpeed(speed)
+                        if (!isMusicMediaId(p.currentMediaItem?.mediaId) && speed in PlaybackSpeeds.ALL) p.setPlaybackSpeed(speed)
                     }
                     CustomCommands.SET_AUTO_PLAY_NEXT -> {
                         val requestedBookId = args.getLong("bookId", -1L)
@@ -240,13 +324,55 @@ class PlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
 
+            override fun onSetMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
+                mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                music.cancelPending()
+                val wasMusic = isMusicMediaId(session.player.currentMediaItem?.mediaId)
+                if (!wasMusic) {
+                    return Futures.immediateFuture(
+                        MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs),
+                    )
+                }
+                val wasPlaying = session.player.isPlaying
+                session.player.pause()
+                music.persist()
+                val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                serviceScope.launch {
+                    try {
+                        musicResume.flush()
+                        result.set(MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs))
+                    } catch (error: Exception) {
+                        if (wasPlaying) session.player.play()
+                        result.setException(java.io.IOException("未能保存音乐队列，请稍后重试"))
+                    }
+                }
+                return result
+            }
+
+            override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
+                mediaItems: List<MediaItem>,
+            ): ListenableFuture<List<MediaItem>> {
+                music.persist()
+                music.cancelPending()
+                return Futures.immediateFuture(mediaItems)
+            }
+
             override fun onPlaybackResumption(
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-                serviceScope.launch {
+                val requestVersion = music.requestGeneration
+                val job = serviceScope.launch {
                     try {
+                        val musicSnapshot = musicResume.queueSnapshot()?.takeIf { it.active }
+                        if (requestVersion != music.requestGeneration) throw kotlinx.coroutines.CancellationException("Playback request replaced")
+                        if (musicSnapshot != null) {
+                            val items = music.prepareResume(musicSnapshot)
+                            future.set(MediaSession.MediaItemsWithStartPosition(items, musicSnapshot.index, musicSnapshot.positionMs))
+                            return@launch
+                        }
                         val resume = withContext(Dispatchers.IO) {
                             val book = bookRepository.getRecentBook()
                                 ?: error("没有可恢复的播放记录")
@@ -261,6 +387,7 @@ class PlaybackService : MediaSessionService() {
                             ) ?: error("最近播放书籍没有可用章节")
                             Triple(book, chapters, plan)
                         }
+                        if (requestVersion != music.requestGeneration) throw kotlinx.coroutines.CancellationException("Playback request replaced")
                         val (book, chapters, plan) = resume
                         lastBookId = book.id
                         lastChapterId = chapters[plan.startIndex].id
@@ -279,6 +406,7 @@ class PlaybackService : MediaSessionService() {
                         future.setException(error)
                     }
                 }
+                future.addListener({ if (future.isCancelled) job.cancel() }, com.google.common.util.concurrent.MoreExecutors.directExecutor())
                 return future
             }
         }
@@ -302,6 +430,15 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun startProgressPersistence(player: Player) {
+        player.addListener(ChapterCompletionListener(player, { parseIds(it)?.second }) { chapterId ->
+            serviceScope.launch(Dispatchers.IO) {
+                try {
+                    bookRepository.setChapterCompleted(chapterId, true)
+                } catch (error: Exception) {
+                    Log.w(TAG, "Failed to mark chapter completed: $chapterId", error)
+                }
+            }
+        })
         tickerJob?.cancel()
         tickerJob = serviceScope.launch {
             while (isActive) {
@@ -311,6 +448,9 @@ class PlaybackService : MediaSessionService() {
             }
         }
         player.addListener(object : Player.Listener {
+            override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) {
+                if (player.currentMediaItem != null) PlaybackWidgetUpdater.update(this@PlaybackService, player)
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 trackListening(player)
                 if (!isPlaying) {
@@ -325,16 +465,23 @@ class PlaybackService : MediaSessionService() {
                 } else {
                     PlaybackWidgetUpdater.update(this@PlaybackService, player)
                 }
-                val completedChapterId = lastChapterId
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && completedChapterId != null) {
-                    serviceScope.launch(Dispatchers.IO) {
-                        bookRepository.setChapterCompleted(completedChapterId, true)
-                    }
+                val isMusic = isMusicMediaId(mediaItem?.mediaId)
+                if (isMusic) {
+                    lastBookId = null; lastChapterId = null; lastPositionMs = 0
+                    player.setPlaybackSpeed(1f)
                 }
+                player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                    .setContentType(if (isMusic) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
+                val intent = Intent(this@PlaybackService, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra("open_music", isMusic)
+                }
+                mediaSession?.setSessionActivity(PendingIntent.getActivity(this@PlaybackService, if (isMusic) 1 else 0,
+                    intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 currentAutoPlayNext = autoPlayNext(mediaItem)
                 updatePauseAtEnd(player)
                 if (sleepMode is SleepTimerMode.EndOfChapter) {
-                    sleepTargetChapterId = parseIds(mediaItem)?.second ?: sleepTargetChapterId
+                    sleepTargetChapterId = parseIds(mediaItem)?.second
                     publishRuntimeState()
                 }
                 serviceScope.launch { handleEnter(player, mediaItem) }
@@ -354,11 +501,6 @@ class PlaybackService : MediaSessionService() {
                 if (!playWhenReady &&
                     reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
                 ) {
-                    lastChapterId?.let { completedChapterId ->
-                        serviceScope.launch(Dispatchers.IO) {
-                            bookRepository.setChapterCompleted(completedChapterId, true)
-                        }
-                    }
                     if (sleepMode is SleepTimerMode.EndOfChapter) clearSleep(restoreVolume = true)
                 }
             }
@@ -368,11 +510,6 @@ class PlaybackService : MediaSessionService() {
                     PlaybackWidgetUpdater.update(this@PlaybackService, player)
                 }
                 if (playbackState == Player.STATE_ENDED) {
-                    lastChapterId?.let { completedChapterId ->
-                        serviceScope.launch(Dispatchers.IO) {
-                            bookRepository.setChapterCompleted(completedChapterId, true)
-                        }
-                    }
                     if (sleepMode is SleepTimerMode.EndOfChapter) clearSleep(restoreVolume = true)
                 }
                 // Media3 Player must only be queried on its application thread.
@@ -404,7 +541,9 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val bookId = lastBookId
+                if (isMusicMediaId(player.currentMediaItem?.mediaId)) return
+                val failedItem = player.currentMediaItem
+                val bookId = parseIds(failedItem)?.first
                 val isPermission = error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION || error.cause is SecurityException
                 if (isPermission && bookId != null && bookId > 0L) {
                     serviceScope.launch(Dispatchers.IO) {
@@ -418,6 +557,7 @@ class PlaybackService : MediaSessionService() {
                     val policy = withContext(Dispatchers.IO) {
                         preferences.playbackErrorPolicy.first()
                     }
+                    if (player.currentMediaItem != failedItem) return@launch
                     if (
                         shouldSkipPlaybackError(
                             policy = policy,
@@ -463,6 +603,7 @@ class PlaybackService : MediaSessionService() {
 
     private suspend fun captureAndEnqueueCurrent(player: Player) {
         val snap = withContext(Dispatchers.Main.immediate) {
+            PlaybackWidgetUpdater.update(this@PlaybackService, player)
             val ids = parseIds(player.currentMediaItem)
             val pos = player.currentMediaItem?.chapterPosition(player.currentPosition) ?: 0L
             if (ids != null) {
@@ -472,7 +613,6 @@ class PlaybackService : MediaSessionService() {
             }
             ids?.let { Triple(it.first, it.second, pos) }
         } ?: return
-        PlaybackWidgetUpdater.update(this, player)
         progressWriter?.enqueue(snap.first, snap.second, snap.third)
     }
 
@@ -507,19 +647,30 @@ class PlaybackService : MediaSessionService() {
             clearSleep(restoreVolume = true)
             return
         }
+        val endAt = SystemClock.elapsedRealtime() + durationMs
         sleepMode = SleepTimerMode.AfterDuration(durationMs)
         sleepTargetChapterId = null
-        sleepEndElapsedMs = SystemClock.elapsedRealtime() + durationMs
+        sleepEndElapsedMs = endAt
         updatePauseAtEnd(player)
         publishRuntimeState()
-        val fadeStart = (durationMs - 30_000L).coerceAtLeast(0L)
+        val fadeWindowMs = minOf(30_000L, durationMs)
+        val fadeStartAt = endAt - fadeWindowMs
         sleepJob = serviceScope.launch {
-            if (fadeStart > 0) delay(fadeStart)
-            if (!isActive) return@launch
-            if (sleepMode !is SleepTimerMode.AfterDuration) return@launch
-            startFadeOut(player)
-            val remainingFade = minOf(30_000L, durationMs)
-            delay(remainingFade)
+            while (isActive && sleepMode is SleepTimerMode.AfterDuration) {
+                val untilFade = fadeStartAt - SystemClock.elapsedRealtime()
+                if (untilFade <= 0L) break
+                delay(minOf(untilFade, 5_000L))
+            }
+            if (!isActive || sleepMode !is SleepTimerMode.AfterDuration) return@launch
+            val remainingBeforeFade = (endAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (remainingBeforeFade > 0L) {
+                startFadeOut(player, remainingBeforeFade)
+                while (isActive && sleepMode is SleepTimerMode.AfterDuration) {
+                    val left = endAt - SystemClock.elapsedRealtime()
+                    if (left <= 0L) break
+                    delay(minOf(left, 1_000L))
+                }
+            }
             if (isActive && sleepMode is SleepTimerMode.AfterDuration) {
                 player.pause()
                 clearSleep(restoreVolume = true)
@@ -527,19 +678,20 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun startFadeOut(player: Player) {
+    private fun startFadeOut(player: Player, durationMs: Long = 30_000L) {
         fadeJob?.cancel()
         if (originalVolume == null) {
             originalVolume = player.volume
         }
         val startVol = originalVolume ?: player.volume
+        val steps = (durationMs / 1_000L).toInt().coerceIn(1, 30)
+        val stepDelay = (durationMs / steps).coerceAtLeast(100L)
         fadeJob = serviceScope.launch {
-            val steps = 30
             repeat(steps) { i ->
                 if (!isActive) return@launch
                 val fraction = 1f - ((i + 1).toFloat() / steps)
                 player.volume = (startVol * fraction).coerceAtLeast(0f)
-                delay(1_000)
+                delay(stepDelay)
             }
         }
     }
@@ -602,15 +754,18 @@ class PlaybackService : MediaSessionService() {
         val wasPlaying = wasActive && player.isPlaying
         val chapterId = if (wasActive) ids?.second else null
         val positionMs = if (wasActive) player.currentMediaItem?.chapterPosition(player.currentPosition) ?: 0L else 0L
-        if (wasActive) player.pause()
+        val musicActive = requestedBookId <= 0L && isMusicMediaId(player.currentMediaItem?.mediaId)
+        if (wasActive || musicActive) player.pause()
+        if (musicActive) { music.cancelPending(); music.persist() }
         serviceScope.launch {
+            val musicSaved = !musicActive || runCatching { musicResume.flush() }.isSuccess
             flushStats()
             val saved = if (wasActive) {
                 progressWriter?.flushWithCurrent(activeBookId, chapterId, positionMs) ?: false
             } else {
                 progressWriter?.flushPending() ?: true
-            }
-            if (saved && wasActive && clearPlaylist) {
+            } && musicSaved
+            if (saved && musicSaved && (wasActive || musicActive) && clearPlaylist) {
                 player.clearMediaItems()
                 lastBookId = null
                 lastChapterId = null
@@ -642,13 +797,9 @@ class PlaybackService : MediaSessionService() {
     private fun parseIds(item: MediaItem?): Pair<Long, Long>? {
         if (item == null) return null
         val extras = item.mediaMetadata.extras
-        val bookId = extras?.getLong(PlayerController.KEY_BOOK_ID)
-            ?: item.mediaId.substringBefore('_').toLongOrNull()
-            ?: return null
-        val chapterId = extras?.getLong(PlayerController.KEY_CHAPTER_ID)
-            ?: item.mediaId.substringAfter('_').toLongOrNull()
-            ?: return null
-        return bookId to chapterId
+        return bookMediaIds(item.mediaId,
+            extras?.takeIf { it.containsKey(PlayerController.KEY_BOOK_ID) }?.getLong(PlayerController.KEY_BOOK_ID),
+            extras?.takeIf { it.containsKey(PlayerController.KEY_CHAPTER_ID) }?.getLong(PlayerController.KEY_CHAPTER_ID))
     }
 
     private fun autoPlayNext(item: MediaItem?): Boolean =
@@ -659,14 +810,34 @@ class PlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
-            closeWriterWithFinal(player)
+        val inactive = player == null ||
+            !player.playWhenReady ||
+            player.mediaItemCount == 0 ||
+            player.playbackState == Player.STATE_ENDED ||
+            player.playbackState == Player.STATE_IDLE
+        if (inactive) {
+            // Flush latest progress without tearing down progressWriter/progressScope here:
+            // bound clients (singleton PlayerController / widget) can keep the service alive
+            // past stopSelf(). Actual scope teardown belongs strictly in onDestroy().
+            if (player != null) {
+                trackListening(player, stopping = true)
+                val ids = parseIds(player.currentMediaItem)
+                val pos = player.currentMediaItem?.chapterPosition(player.currentPosition) ?: lastPositionMs
+                if (ids != null) {
+                    lastBookId = ids.first
+                    lastChapterId = ids.second
+                    lastPositionMs = pos
+                    progressWriter?.enqueue(ids.first, ids.second, pos)
+                }
+            }
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        if (::music.isInitialized) music.release()
         mediaSession?.player?.let { trackListening(it, stopping = true) }
+        PlaybackWidgetUpdater.markPaused(this)
         statsWrites.close()
         tickerJob?.cancel()
         sleepJob?.cancel()
@@ -679,10 +850,6 @@ class PlaybackService : MediaSessionService() {
         }
         mediaSession = null
         super.onDestroy()
-    }
-
-    private fun closeWriterWithFinal(player: Player?) {
-        closeWriterWithFinalAsync(player)
     }
 
     private fun closeWriterWithFinalAsync(player: Player?) {

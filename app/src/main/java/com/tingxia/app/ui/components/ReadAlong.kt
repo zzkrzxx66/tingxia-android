@@ -174,8 +174,8 @@ private fun ReadAlongParagraph(
         style = baseStyle,
         color = when {
             onColor == Color.Unspecified -> Color.Unspecified
-            dimInactive && !hasActive -> onColor.copy(alpha = 0.40f)
-            dimInactive && hasActive -> onColor.copy(alpha = 0.56f)
+            dimInactive && !hasActive -> onColor.copy(alpha = 0.64f)
+            dimInactive && hasActive -> onColor.copy(alpha = 0.76f)
             else -> onColor
         },
         onTextLayout = { layout = it },

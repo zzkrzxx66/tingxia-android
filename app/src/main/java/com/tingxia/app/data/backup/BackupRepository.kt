@@ -1,5 +1,6 @@
 package com.tingxia.app.data.backup
 
+import com.tingxia.app.music.data.*
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
@@ -34,9 +35,12 @@ class BackupRepository @Inject constructor(
     private val preferences: UserPreferencesRepository,
     private val playerController: com.tingxia.app.player.PlayerController,
     private val bookRepository: com.tingxia.app.data.repo.BookRepository,
+    private val coverStore: BackupCoverStore,
+    private val downloads: com.tingxia.app.download.DownloadRepository,
+    private val cacheManager: com.tingxia.app.player.CacheManager,
     private val listenSessionDao: com.tingxia.app.data.db.ListenSessionDao,
 ) {
-    suspend fun exportTo(uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun exportTo(uri: Uri, includeCovers: Boolean = false) = withContext(Dispatchers.IO) {
         val document = database.withTransaction {
             val books = bookDao.getAll()
             val chaptersByBook = books.associate { it.id to chapterDao.getForBook(it.id) }
@@ -45,6 +49,7 @@ class BackupRepository @Inject constructor(
                 formatVersion = BackupCodec.CURRENT_FORMAT_VERSION,
                 exportedAt = System.currentTimeMillis(),
                 settings = preferences.snapshot(),
+                music = exportMusic(),
                 books = books.map { book ->
                     val chapters = chaptersByBook[book.id].orEmpty()
                     val chapterById = chapters.associateBy { it.id }
@@ -80,6 +85,7 @@ class BackupRepository @Inject constructor(
                         remoteUpdateCheckedAt = book.remoteUpdateCheckedAt,
                         remoteNewChapterCount = book.remoteNewChapterCount,
                         listening = listenSessionDao.getForBook(book.id).map { BackupListening(it.dayStartMs, it.listenedMs) },
+                        coverData = if (includeCovers) coverStore.export(book.coverPath) else null,
                         coverUri = book.coverPath?.takeIf { it.startsWith("content:") || it.startsWith("http") },
                         chapters = chapters.map { ch ->
                             BackupChapter(
@@ -115,11 +121,12 @@ class BackupRepository @Inject constructor(
                 },
             )
         }
-        val encoded = BackupCodec.encode(document)
-        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) { "备份文件过大" }
-        val output = context.contentResolver.openOutputStream(uri)
+        val bytes = BackupCodec.encode(document).toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_BACKUP_BYTES) { "备份文件过大" }
+        val output = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: context.contentResolver.openOutputStream(uri)
             ?: throw IOException("无法打开备份目标")
-        output.bufferedWriter(Charsets.UTF_8).use { it.write(encoded) }
+        output.use { it.write(bytes) }
     }
 
     suspend fun readFrom(uri: Uri): BackupDocument = withContext(Dispatchers.IO) {
@@ -129,6 +136,7 @@ class BackupRepository @Inject constructor(
         BackupCodec.decode(json).also { document ->
             require(document.books.map { it.rootUri }.distinct().size == document.books.size) { "备份包含重复书籍" }
             document.books.forEach { book ->
+                book.coverData?.let(coverStore::validate)
                 require(book.chapters.map { it.key }.distinct().size == book.chapters.size) { "备份包含重复章节" }
                 require(book.chapters.map { it.index }.distinct().size == book.chapters.size) { "备份章节顺序重复" }
             }
@@ -140,42 +148,116 @@ class BackupRepository @Inject constructor(
     private val restoreMutex = kotlinx.coroutines.sync.Mutex()
 
     suspend fun restore(document: BackupDocument): BackupRestoreResult = restoreMutex.withLock {
+        document.music.validate()
         withContext(Dispatchers.IO) {
             val snapshot = withContext(Dispatchers.Main.immediate) {
                 playerController.prepareLibraryMutation(-1L, clearPlaylist = true)
             }
             val activeBookId = snapshot.bookId.takeIf { snapshot.wasActive }
-            try {
-                val result = database.withTransaction {
+            val outcome = downloads.withLibraryMutation { runRestoreStages(writeData = {
+                val staged = mutableListOf<java.io.File>()
+                val replacedCovers = mutableListOf<String>()
+                try {
+                val restoredCovers = document.books.map { it.coverData?.let { data -> coverStore.restore(data, staged) } }
+                database.withTransaction {
                     var restoredBooks = 0
                     var createdReauthBooks = 0
                     var restoredChapters = 0
                     var restoredBookmarks = 0
-                    document.books.forEach { backup ->
+                    document.books.forEachIndexed { index, original ->
+                        val backup = original.copy(coverUri = restoredCovers[index] ?: original.coverUri)
                         val existing = bookDao.getBookByRootUri(backup.rootUri)
                         val restored = if (existing == null) {
                             createdReauthBooks++
                             restoreMissingBook(backup)
                         } else {
                             restoredBooks++
+                            if (backup.coverUri != null && existing.coverPath != null && backup.coverUri != existing.coverPath) {
+                                replacedCovers += existing.coverPath
+                            }
                             restoreExistingBook(existing, backup)
                         }
                         restoredChapters += restored.first
                         restoredBookmarks += restored.second
                     }
-                    BackupRestoreResult(restoredBooks, createdReauthBooks, restoredChapters, restoredBookmarks, 0)
+                    restoreMusic(document.music)
+                    BackupRestoreResult(restoredBooks, createdReauthBooks, restoredChapters, restoredBookmarks, 0,
+                        document.music.tracks.size, document.music.playlists.size)
+                }.also {
+                    if (replacedCovers.isNotEmpty()) {
+                        val referenced = bookDao.getAll().mapNotNullTo(mutableSetOf()) { it.coverPath }
+                        val coverDir = java.io.File(context.filesDir, "covers").canonicalFile.toPath()
+                        replacedCovers.distinct().filterNot(referenced::contains).forEach { path ->
+                            runCatching {
+                                val file = java.io.File(path.removePrefix("file://")).canonicalFile
+                                if (file.toPath().startsWith(coverDir)) file.delete()
+                            }
+                        }
+                    }
                 }
-                preferences.restore(document.settings)
-                result
-            } finally {
+                } catch (error: Throwable) {
+                    staged.forEach { runCatching { it.delete() } }
+                    throw error
+                }
+            }, writeSettings = { preferences.restore(document.settings) }, refreshPlayer = {
                 bookRepository.invalidateAllOffsetIndices()
+                runCatching { cacheManager.synchronizeCacheStatus() }
                 if (activeBookId != null) withContext(NonCancellable + Dispatchers.Main.immediate) {
                     val restored = bookRepository.getBook(activeBookId)
                     if (restored != null) playerController.refreshPlaylistAfterRescan(
                         activeBookId, restored.currentChapterId, restored.currentPositionMs, wasPlaying = false,
                     )
                 }
+            }) }
+            val networkApplied = if (outcome.settingsRestored) {
+                withContext(NonCancellable) {
+                    try { downloads.syncNetworkPolicy(); true }
+                    catch (_: Exception) { false }
+                }
+            } else false
+            outcome.data.copy(settingsRestored = outcome.settingsRestored && networkApplied,
+                warnings = outcome.warnings + if (outcome.settingsRestored && !networkApplied)
+                    listOf("设置已保存，下载网络调度未更新，可单独重试设置。") else emptyList())
+        }
+    }
+
+    private suspend fun exportMusic(): BackupMusic {
+        val dao = database.musicDao()
+        val tracks = dao.allTracks()
+        val ids = tracks.map { it.id }.toSet()
+        return BackupMusic(tracks, dao.playlists().map { playlist ->
+            BackupMusicPlaylist(playlist.name, playlist.createdAt, playlist.id == MusicLibraryRepository.LIKES_ID,
+                dao.entries(playlist.id).filterNot { it.hidden }.map { it.trackId })
+        }, dao.listening().filter { it.trackId in ids })
+    }
+
+    /** Merge by source identity and playlist origin; repeated restore does not duplicate entries. */
+    private suspend fun restoreMusic(music: BackupMusic) {
+        val dao = database.musicDao()
+        music.tracks.forEach { track ->
+            val existing = dao.track(track.id)
+            if (existing == null) dao.insertTrack(track)
+            else dao.updateTrack(existing.copy(customTitle = track.customTitle, customArtist = track.customArtist,
+                customCover = track.customCover, matchedCover = track.matchedCover, coverSource = track.coverSource,
+                lyrics = track.lyrics, lyricSource = track.lyricSource, lyricOffsetMs = track.lyricOffsetMs, manualLyrics = track.manualLyrics,
+                autoMatchEnabled = track.autoMatchEnabled, sourceRevision = maxOf(existing.sourceRevision, track.sourceRevision) + 1,
+                metadataRevision = maxOf(existing.metadataRevision, track.metadataRevision) + 1,
+                lastPlayedAt = maxOf(existing.lastPlayedAt, track.lastPlayedAt)))
+        }
+        music.playlists.forEach { playlist ->
+            val existing = if (playlist.favorite) dao.playlist(MusicLibraryRepository.LIKES_ID)
+                else dao.playlists().firstOrNull { it.id != MusicLibraryRepository.LIKES_ID && it.syncMode == "LOCAL" && it.name == playlist.name && it.createdAt == playlist.createdAt }
+            val id = existing?.id ?: dao.insertPlaylist(MusicPlaylistEntity(
+                id = if (playlist.favorite) MusicLibraryRepository.LIKES_ID else 0,
+                name = if (playlist.favorite) "我喜欢" else playlist.name, createdAt = playlist.createdAt))
+            val members = dao.entries(id)
+            var position = (members.maxOfOrNull { it.position } ?: -1) + 1
+            playlist.trackIds.filterNot { track -> members.any { it.trackId == track } }.forEach { track ->
+                dao.insertEntry(MusicPlaylistEntry(id, track, position++))
             }
+        }
+        music.listening.forEach { row ->
+            dao.insertListening(row); dao.mergeListening(row.trackId, row.dayStartMs, row.listenedMs)
         }
     }
 
@@ -192,7 +274,7 @@ class BackupRepository @Inject constructor(
                 currentPositionMs = backup.currentPositionMs,
                 listenedDurationMs = backup.listenedDurationMs,
                 createdAt = backup.createdAt,
-                needsReauth = backup.sourceType == "LOCAL",
+                needsReauth = backup.sourceType != "FQNOVEL",
                 playbackSpeed = backup.playbackSpeed,
                 autoPlayNext = backup.autoPlayNext,
                 lastScannedAt = backup.lastScannedAt,
@@ -251,7 +333,7 @@ class BackupRepository @Inject constructor(
                 chapterDao.update(
                     target.copy(
                         title = backupChapter.title,
-                        durationMs = if (backup.sourceType == "FQNOVEL") backupChapter.durationMs else target.durationMs,
+                        durationMs = if (existing.sourceType == "FQNOVEL" && backupChapter.durationMs > 0L) backupChapter.durationMs else target.durationMs,
                         customTitle = backupChapter.customTitle,
                         completionState = backupChapter.completionState,
                         completedAt = backupChapter.completedAt,
@@ -259,7 +341,7 @@ class BackupRepository @Inject constructor(
                 )
                 keyToCurrentId[backupChapter.key] = target.id
                 restoredChapters++
-            } else if (backup.sourceType == "FQNOVEL") {
+            } else if (existing.sourceType == "FQNOVEL") {
                 val id = chapterDao.insertAll(listOf(backupChapter.toEntity(existing.id).copy(index = nextIndex++))).single()
                 keyToCurrentId[backupChapter.key] = id
                 restoredChapters++
@@ -275,7 +357,7 @@ class BackupRepository @Inject constructor(
                 title = backup.title,
                 author = backup.author,
                 coverPath = backup.coverUri ?: existing.coverPath,
-                totalDurationMs = backup.totalDurationMs,
+                totalDurationMs = if (backup.totalDurationMs > 0L) backup.totalDurationMs else existing.totalDurationMs,
                 lastPlayedAt = backup.lastPlayedAt,
                 currentChapterId = currentChapterId,
                 currentPositionMs = position,
@@ -286,7 +368,7 @@ class BackupRepository @Inject constructor(
                 lastScannedAt = backup.lastScannedAt,
                 skipIntroMs = backup.skipIntroMs,
                 skipOutroMs = backup.skipOutroMs,
-                sourceType = backup.sourceType,
+                sourceType = existing.sourceType,
                 remoteBookId = backup.remoteBookId,
                 remoteAudioBookId = backup.remoteAudioBookId,
                 remoteToneId = backup.remoteToneId,
@@ -322,7 +404,11 @@ class BackupRepository @Inject constructor(
         // Repeated imports are idempotent and do not erase newer local listening time.
         val local = listenSessionDao.getForBook(bookId).associate { it.dayStartMs to it.listenedMs }.toMutableMap()
         backup.listening.groupBy { it.dayStartMs }.forEach { (day, rows) ->
-            val delta = rows.sumOf { it.listenedMs } - (local[day] ?: 0L)
+            val total = rows.fold(0L) { acc, row ->
+                val next = acc + row.listenedMs.coerceAtLeast(0L)
+                if (next < acc) Long.MAX_VALUE else next
+            }
+            val delta = total - (local[day] ?: 0L)
             if (delta > 0L) listenSessionDao.accumulate(com.tingxia.app.data.db.ListenSessionEntity(bookId = bookId, dayStartMs = day, listenedMs = delta))
         }
     }

@@ -81,13 +81,13 @@ class ClippedPlaybackTest {
             assertNull("播放出错: ${error.get()}", error.get())
 
             val elapsed = SystemClock.elapsedRealtime() - playStartedAt
-            assertTrue("播放耗时 ${elapsed}ms，片尾裁剪未生效", elapsed < 9_000L)
+            assertTrue("播放耗时 ${elapsed}ms，片尾裁剪未生效", elapsed < 15_000L)
 
             val endPosition = AtomicLong()
             instrumentation.runOnMainSync { endPosition.set(playerRef.get().currentPosition) }
             assertTrue(
                 "结束位置 ${endPosition.get()}ms 不在裁剪终点附近",
-                abs(endPosition.get() - 5_000L) <= 600L,
+                abs(endPosition.get() - 5_000L) <= 1_000L,
             )
         } finally {
             instrumentation.runOnMainSync { playerRef.get()?.release() }

@@ -14,11 +14,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,18 +59,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -79,13 +83,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.tingxia.app.R
 import com.tingxia.app.ui.theme.BookType
 import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
 import com.tingxia.app.ui.theme.CoverCorner
 import com.tingxia.app.ui.theme.CoverPalette
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.rememberCoverAccent
 import java.io.File
 
 /**
@@ -94,8 +98,7 @@ import java.io.File
  * @param size fixed width. Height follows [ratio]; omit to fill the available width instead.
  * @param ratio width / height. 1f is a square thumbnail, [com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT]
  *   is the 3:4 shape real book covers are authored at — cropping those to a square cuts off faces.
- * @param realistic when true, paperback light/shadow overlays (spine crease, page edges, a drop
- *   shadow) sit on top of the artwork so tiles read as physical books on the shelf.
+ * @param framed draw a subtle edge around artwork.
  */
 @Composable
 fun BookCover(
@@ -125,6 +128,7 @@ fun BookCover(
                 coverPath.startsWith("http") -> coverPath
             else -> File(coverPath)
         }
+        FallbackCover(title = title, compact = compact, modifier = Modifier.fillMaxSize())
         if (model != null) {
             AsyncImage(
                 model = model,
@@ -132,213 +136,78 @@ fun BookCover(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
-        } else {
-            FallbackCover(title = title, compact = compact)
         }
         if (framed) CoverFinish()
     }
 }
 
-/**
- * The whole finish: a tactile book-spine crease on the left, an inner hairline frame,
- * a page-edge sheen on the right, and a gentle vignette at the foot.
- *
- * This gives covers authentic hardcover/paperback physical object presence.
- */
+/** A single fine edge keeps pale artwork visible without covering it with effects. */
 @Composable
 private fun CoverFinish(modifier: Modifier = Modifier) {
-    val darkTheme = LocalAppDarkTheme.current
-    val edge = if (darkTheme) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-    Box(
-        modifier
-            .fillMaxSize()
-            .drawBehind {
-                val w = size.width
-                val h = size.height
-                val spineWidth = (w * 0.07f).coerceIn(4.dp.toPx(), 9.dp.toPx())
-
-                // 1. Left spine lighting: highlight ridge + crease shadow (精装书脊微凸与折痕)
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0f to Color.White.copy(alpha = if (darkTheme) 0.16f else 0.20f),
-                        0.35f to Color.Black.copy(alpha = if (darkTheme) 0.24f else 0.16f),
-                        0.75f to Color.Black.copy(alpha = if (darkTheme) 0.10f else 0.06f),
-                        1f to Color.Transparent,
-                        startX = 0f,
-                        endX = spineWidth,
-                    ),
-                    topLeft = Offset.Zero,
-                    size = androidx.compose.ui.geometry.Size(spineWidth, h),
-                )
-
-                // 2. Right page edge sheen (书页开合切口微光)
-                val rightSheenWidth = 2.dp.toPx()
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        1f to Color.White.copy(alpha = if (darkTheme) 0.08f else 0.14f),
-                        startX = w - rightSheenWidth,
-                        endX = w,
-                    ),
-                    topLeft = Offset(w - rightSheenWidth, 0f),
-                    size = androidx.compose.ui.geometry.Size(rightSheenWidth, h),
-                )
-
-                // 3. Bottom vignette wash (底角柔和阴影)
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.72f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.18f),
-                    ),
-                )
-
-                // 4. Subtle inner hairline frame (细腻装订内边框)
-                val stroke = 1.dp.toPx()
-                drawRect(
-                    color = edge,
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = androidx.compose.ui.geometry.Size(
-                        w - stroke,
-                        h - stroke,
-                    ),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-                )
-            },
-    )
+    val edge = if (LocalAppDarkTheme.current) Color.White.copy(alpha = 0.12f)
+        else Color.Black.copy(alpha = 0.10f)
+    Box(modifier.fillMaxSize().drawBehind {
+        val stroke = 0.5.dp.toPx()
+        drawRect(edge, Offset(stroke / 2, stroke / 2),
+            androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+    })
 }
 
-/**
- * Extracts the first letter or digit from a book title, skipping leading punctuation
- * such as guillemets (`《三体》` -> `"三"`). Returns `null` when no alphanumeric/CJK character exists.
- */
 internal fun extractCoverInitial(title: String): String? =
     title.trim().firstOrNull { it.isLetterOrDigit() }?.toString()
 
 @Composable
 private fun FallbackCover(title: String, compact: Boolean, modifier: Modifier = Modifier) {
-    val base = CoverPalette[kotlin.math.abs(title.hashCode()) % CoverPalette.size]
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            // A rich cloth-like gradient wash reads as fine linen board stock
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        base.lighten(0.14f),
-                        base,
-                        base.darken(0.16f),
-                    ),
-                ),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Spine strip
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .width(if (compact) 6.dp else 10.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.18f),
-                            Color.Black.copy(alpha = 0.22f),
-                        ),
-                    ),
-                ),
-        )
-        // Double debossed hot-stamp frame (双重烫印微凹细边框)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawBehind {
-                    val outerInset = if (compact) 4.dp.toPx() else 7.dp.toPx()
-                    val innerInset = outerInset + (if (compact) 2.dp.toPx() else 3.dp.toPx())
-                    val frameColor = Color.White.copy(alpha = 0.26f)
-                    val frameInnerColor = Color.White.copy(alpha = 0.14f)
-                    val stroke = 1.dp.toPx()
-
-                    // Outer border
-                    drawRect(
-                        color = frameColor,
-                        topLeft = Offset(outerInset, outerInset),
-                        size = androidx.compose.ui.geometry.Size(
-                            size.width - outerInset * 2,
-                            size.height - outerInset * 2,
-                        ),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-                    )
-
-                    // Inner fine accent border
-                    if (!compact) {
-                        drawRect(
-                            color = frameInnerColor,
-                            topLeft = Offset(innerInset, innerInset),
-                            size = androidx.compose.ui.geometry.Size(
-                                size.width - innerInset * 2,
-                                size.height - innerInset * 2,
-                            ),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.75.dp.toPx()),
-                        )
-                    }
-                },
-        )
-        val glyph = extractCoverInitial(title)
-            ?: stringResource(R.string.cover_fallback_character)
-        Text(
-            text = glyph,
-            color = Color.White.copy(alpha = 0.96f),
-            fontSize = if (compact) 22.sp else 36.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Serif,
-            style = TextStyle(
-                shadow = Shadow(
-                    color = Color.Black.copy(alpha = 0.35f),
-                    offset = Offset(0f, 2f),
-                    blurRadius = 4f,
-                ),
-            ),
-            letterSpacing = 0.sp,
-        )
+    val base = CoverPalette[(title.hashCode() and Int.MAX_VALUE) % CoverPalette.size]
+    Box(modifier.background(base), contentAlignment = Alignment.Center) {
+        Column(Modifier.fillMaxWidth().padding(if (compact) 10.dp else 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = if (compact) extractCoverInitial(title)
+                    ?: stringResource(R.string.cover_fallback_character) else title,
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = if (compact) 22.sp else 18.sp,
+                lineHeight = if (compact) 26.sp else 26.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.Serif,
+                textAlign = TextAlign.Center,
+                maxLines = if (compact) 1 else 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!compact) {
+                Spacer(Modifier.height(18.dp))
+                HorizontalDivider(Modifier.width(24.dp), color = Color.White.copy(alpha = 0.35f))
+            }
+        }
     }
 }
 
-/** Full-bleed blurred artwork backdrop with a scrim, for immersive headers and the player. */
+/** Quiet filmic tonal backdrop derived from the cover's dominant hue, with steady contrast for white controls. */
 @Composable
 fun AmbientBackground(
     coverPath: String?,
     title: String,
     modifier: Modifier = Modifier,
-    scrim: Color = Color.Black.copy(alpha = 0.45f),
-    blurRadius: Dp = 28.dp,
+    scrim: Color = Color.Black.copy(alpha = 0.34f),
 ) {
-    val base = CoverPalette[kotlin.math.abs(title.hashCode()) % CoverPalette.size]
+    val fallback = CoverPalette[(title.hashCode() and Int.MAX_VALUE) % CoverPalette.size]
+    val accent by animateColorAsState(
+        targetValue = rememberCoverAccent(coverPath, fallback = fallback),
+        animationSpec = tween(550),
+        label = "playerCoverAccent",
+    )
+    val base = Color(0xFF141715)
     Box(
-        modifier = modifier.background(
-            Brush.verticalGradient(listOf(base.darken(0.35f), base.darken(0.55f))),
+        modifier.background(
+            Brush.verticalGradient(
+                0f to lerp(base, accent, 0.44f),
+                0.52f to lerp(base, accent, 0.24f),
+                1f to lerp(base, accent, 0.08f),
+            ),
         ),
     ) {
-        val model: Any? = when {
-            coverPath.isNullOrBlank() -> null
-            coverPath.startsWith("content:") || coverPath.startsWith("file:") ||
-                coverPath.startsWith("http") -> coverPath
-            else -> File(coverPath)
-        }
-        if (model != null) {
-            Image(
-                painter = coil.compose.rememberAsyncImagePainter(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(model)
-                        .size(96) // tiny source: it is only a colour field once blurred
-                        .build(),
-                ),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(blurRadius),
-            )
-        }
-        Box(modifier = Modifier.fillMaxSize().background(scrim))
+        Box(Modifier.fillMaxSize().background(scrim))
     }
 }
 
@@ -351,9 +220,7 @@ fun SectionCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     shape: Shape = MaterialTheme.shapes.medium,
-    // surfaceContainer, not …Low: against the warm paper background the Low step differs by one
-    // value out of 255, which left cards with no visible edge once the shadows came off.
-    color: Color = MaterialTheme.colorScheme.surfaceContainer,
+    color: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     /** Only things that genuinely float (sheets, the mini player, snack-like overlays) cast one. */
     floating: Boolean = false,
     content: @Composable () -> Unit,
@@ -367,6 +234,7 @@ fun SectionCard(
             modifier = modifier,
             shape = shape,
             color = color,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             shadowElevation = shadow,
             content = content,
         )
@@ -375,17 +243,14 @@ fun SectionCard(
             modifier = modifier,
             shape = shape,
             color = color,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             shadowElevation = shadow,
             content = content,
         )
     }
 }
 
-/**
- * Compact filter chip: 28dp tall, badge-radius corners, selected state a 12% wash of the primary
- * with primary text. Material's default chip is a 32dp pill with a border, which at four or five
- * across a row dominates whatever it is filtering.
- */
+/** Text filters share the same understated selection mark as page tabs. */
 @Composable
 fun TxChip(
     label: String,
@@ -393,33 +258,19 @@ fun TxChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val background = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    } else {
-        Color.Transparent
-    }
-    val content = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
     Surface(
         onClick = onClick,
         shape = MaterialTheme.shapes.extraSmall,
-        color = background,
-        contentColor = content,
-        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.height(28.dp),
+        color = Color.Transparent,
+        contentColor = if (selected) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.heightIn(min = 48.dp).semantics { this.selected = selected },
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        ) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-            )
+        Box(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
+            Text(label, style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+            if (selected) Box(Modifier.align(Alignment.BottomCenter).width(16.dp).height(2.dp)
+                .background(MaterialTheme.colorScheme.onSurface))
         }
     }
 }
@@ -529,7 +380,7 @@ fun formatProgressLabel(positionMs: Long, durationMs: Long): String {
  */
 @Composable
 fun EmptyState(
-    icon: ImageVector,
+    @Suppress("UNUSED_PARAMETER") icon: ImageVector,
     title: String,
     body: String? = null,
     modifier: Modifier = Modifier,
@@ -538,19 +389,11 @@ fun EmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = 24.dp, vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        // A small muted mark, not an 88dp circled icon: the sentence is the message here.
-        Icon(
-            icon,
-            contentDescription = null,
-            modifier = Modifier.size(24.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         if (body != null) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -690,8 +533,8 @@ fun CoverPlayButton(
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = Color(0xDD1A382B),
-        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.45f)),
+        color = Color.Black.copy(alpha = 0.68f),
+        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.32f)),
         shadowElevation = 4.dp,
         modifier = modifier.size(size),
     ) {
@@ -773,26 +616,29 @@ fun TxSearchField(
     clearContentDescription: String? = null,
     searchContentDescription: String? = null,
     focusRequester: FocusRequester? = null,
-    shape: Shape = MaterialTheme.shapes.large,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    shape: Shape = RoundedCornerShape(10.dp),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
 ) {
     Surface(
         shape = shape,
         color = containerColor,
-        modifier = modifier.height(46.dp),
+        modifier = modifier.heightIn(min = 48.dp),
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 6.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                Icons.Default.Search,
+                AppIcons.Search,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
-            Spacer(Modifier.width(10.dp))
-            Box(modifier = Modifier.weight(1f)) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 if (value.isEmpty()) {
                     Text(
                         placeholder,
@@ -822,44 +668,37 @@ fun TxSearchField(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { contentDescription = placeholder }
                         .let { if (focusRequester != null) it.focusRequester(focusRequester) else it },
                 )
             }
             if (value.isNotEmpty() && onClear != null) {
-                IconButton(onClick = onClear, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onClear, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Default.Close,
                         contentDescription = clearContentDescription,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
-            if (onSearch != null) {
+            if (onSearch != null && value.isNotBlank()) {
                 val active = searchEnabled && value.isNotBlank()
-                Surface(
+                IconButton(
                     onClick = { if (active) onSearch() },
                     enabled = active,
-                    shape = CircleShape,
-                    color = if (active) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                    },
-                    contentColor = if (active) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                    },
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = searchContentDescription,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = searchContentDescription,
+                        tint = if (active) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        },
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }

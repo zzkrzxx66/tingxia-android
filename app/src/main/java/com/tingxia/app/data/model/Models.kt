@@ -134,9 +134,6 @@ object ProgressCalculator {
         return (linearPosition.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
     }
 
-    @Deprecated("This is a linear book position, not actual listening time", ReplaceWith("linearPositionMs(chapters, currentChapterId, currentPositionMs)"))
-    fun listenedDurationMs(chapters: List<Chapter>, currentChapterId: Long?, currentPositionMs: Long): Long =
-        linearPositionMs(chapters, currentChapterId, currentPositionMs)
 }
 
 fun BookEntity.toModel() = Book(

@@ -1,5 +1,7 @@
 package com.tingxia.app.ui.navigation
 
+import com.tingxia.app.ui.components.AppIcons
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -14,19 +16,16 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.LibraryBooks
-import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
-import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.TravelExplore
-import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -69,6 +68,8 @@ import com.tingxia.app.ui.settings.SettingsScreen
 import com.tingxia.app.ui.shelf.FqNovelCatalogScreen
 import com.tingxia.app.ui.shelf.ShelfScreen
 import com.tingxia.app.ui.stats.StatsScreen
+import com.tingxia.app.music.ui.*
+import com.tingxia.app.player.SleepTimerMode
 
 object Routes {
     const val SHELF = "shelf"
@@ -76,7 +77,11 @@ object Routes {
     const val BOOK = "book/{bookId}"
     const val PLAYER = "player"
     const val SETTINGS = "settings"
+    const val DOWNLOADS = "downloads?bookId={bookId}"
+    fun downloads(bookId: Long? = null) = bookId?.let { "downloads?bookId=$it" } ?: "downloads"
     const val STATS = "stats"
+    const val MUSIC = "music"
+    const val MUSIC_PLAYER = "music/player"
 
     fun book(bookId: Long) = "book/$bookId"
 }
@@ -84,22 +89,33 @@ object Routes {
 @Composable
 fun TingXiaNavHost(
     playerViewModel: PlayerViewModel = hiltViewModel(),
+    musicViewModel: MusicViewModel = hiltViewModel(),
+    musicOpenRequest: Long = 0,
+    downloadsOpenRequest: Long = 0,
+    sharedMusicText: String? = null,
+    onMusicShareConsumed: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val playerState by playerViewModel.state.collectAsStateWithLifecycle()
+    val downloadMessage by playerViewModel.downloadMessage.collectAsStateWithLifecycle()
     val toast by playerViewModel.toast.collectAsStateWithLifecycle()
+    val musicState by musicViewModel.playback.collectAsStateWithLifecycle()
+    val musicLiked by musicViewModel.liked.collectAsStateWithLifecycle()
+    val musicMessage by musicViewModel.message.collectAsStateWithLifecycle()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
-    val statsFromSettings = currentRoute == Routes.STATS &&
-        navController.previousBackStackEntry?.destination?.route == Routes.SETTINGS
-    val showMini = playerState.bookId != null && currentRoute != Routes.PLAYER
+    val showMini = (playerState.bookId != null || musicState.hasMedia) && currentRoute != Routes.PLAYER && currentRoute != Routes.MUSIC_PLAYER
     val atTopLevel = currentRoute == Routes.SHELF ||
-        currentRoute == Routes.ONLINE ||
-        (currentRoute == Routes.STATS && !statsFromSettings)
+        currentRoute == Routes.ONLINE || currentRoute == Routes.MUSIC ||
+        currentRoute == Routes.STATS
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(downloadMessage, currentRoute) {
+        if (currentRoute != Routes.DOWNLOADS) downloadMessage?.let { snackbar.showSnackbar(it); playerViewModel.downloadMessage.value = null }
+    }
     val notificationDeniedMessage = stringResource(R.string.notification_permission_denied)
     val skipChapterLabel = stringResource(R.string.skip_chapter)
     val context = LocalContext.current
+    val permissionPrompts = remember(context) { context.getSharedPreferences("permission_prompts", android.content.Context.MODE_PRIVATE) }
     var pendingPlayback by remember { mutableStateOf<(() -> Unit)?>(null) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -116,12 +132,35 @@ fun TingXiaNavHost(
         val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
-        if (needsPermission) {
+        if (needsPermission && !permissionPrompts.getBoolean("notificationsAsked", false)) {
+            permissionPrompts.edit().putBoolean("notificationsAsked", true).apply()
             pendingPlayback = action
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             action()
         }
+    }
+
+    LaunchedEffect(downloadsOpenRequest) {
+        if (downloadsOpenRequest > 0) navController.navigate(Routes.downloads()) { launchSingleTop = true }
+    }
+    LaunchedEffect(musicOpenRequest) {
+        if (musicOpenRequest > 0) navController.navigate(if (musicState.hasMedia) Routes.MUSIC_PLAYER else Routes.MUSIC) { launchSingleTop = true }
+    }
+    LaunchedEffect(sharedMusicText) {
+        sharedMusicText?.let { text ->
+            musicViewModel.selectedPlaylist.value = null
+            navController.navigate(Routes.MUSIC) { launchSingleTop = true }
+            musicViewModel.editLink(text)
+            musicViewModel.parse()
+            onMusicShareConsumed()
+        }
+    }
+    LaunchedEffect(musicState.error) {
+        if (currentRoute != Routes.MUSIC_PLAYER) musicState.error?.let { snackbar.showSnackbar(it) }
+    }
+    LaunchedEffect(musicMessage) {
+        musicMessage?.let { snackbar.showSnackbar(it); musicViewModel.message.value = null }
     }
 
     DisposableEffect(Unit) {
@@ -156,38 +195,54 @@ fun TingXiaNavHost(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (showMini || atTopLevel) {
-                Column {
+                Column(modifier = if (atTopLevel) Modifier else Modifier.navigationBarsPadding()) {
                     AnimatedVisibility(
                         visible = showMini,
                         enter = slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it } +
                             fadeIn(tween(280)),
                         exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(180)),
                     ) {
-                        MiniPlayerBar(
+                        if (musicState.hasMedia) MusicMiniPlayer(
+                            state = musicState,
+                            onOpen = { navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true } },
+                            onToggle = musicViewModel::toggle,
+                            onNext = musicViewModel::next,
+                            liked = musicState.item?.stableId in musicLiked,
+                            onToggleLike = { musicState.item?.let(musicViewModel::like) },
+                            onPrevious = musicViewModel::previous,
+                        )
+                        else MiniPlayerBar(
                             state = playerState,
                             onToggle = { playerViewModel.togglePlayPause() },
-                            onOpen = { navController.navigate(Routes.PLAYER) },
+                            onOpen = { navController.navigate(Routes.PLAYER) { launchSingleTop = true } },
                             onNext = { playerViewModel.nextChapter() },
+                            onPrevious = { playerViewModel.previousChapter() },
                         )
                     }
                     if (atTopLevel) {
                         val navigationColors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                            indicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
                         NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
+                            containerColor = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.navigationBarsPadding().height(64.dp),
+                            windowInsets = WindowInsets(0, 0, 0, 0),
                             tonalElevation = 0.dp,
                         ) {
+                            val shelfSelected = currentRoute == Routes.SHELF
                             NavigationBarItem(
                                 colors = navigationColors,
-                                selected = currentRoute == Routes.SHELF,
+                                selected = shelfSelected,
                                 onClick = {
-                                    if (currentRoute != Routes.SHELF) {
+                                    if (!shelfSelected) {
                                         navController.navigate(Routes.SHELF) {
                                             popUpTo(Routes.SHELF) { inclusive = false }
                                             launchSingleTop = true
@@ -195,25 +250,25 @@ fun TingXiaNavHost(
                                     }
                                 },
                                 icon = {
-                                    // Filled marks the destination you are on, outlined the rest:
-                                    // the old bar mixed both styles at once.
                                     Icon(
-                                        if (currentRoute == Routes.SHELF) {
-                                            Icons.AutoMirrored.Filled.LibraryBooks
-                                        } else {
-                                            Icons.AutoMirrored.Outlined.LibraryBooks
-                                        },
+                                        if (shelfSelected) AppIcons.ShelfFilled else AppIcons.Shelf,
                                         contentDescription = null,
                                         modifier = Modifier.size(22.dp),
                                     )
                                 },
-                                label = { Text(stringResource(R.string.nav_shelf)) },
+                                label = {
+                                    Text(
+                                        stringResource(R.string.nav_shelf),
+                                        fontWeight = if (shelfSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+                                    )
+                                },
                             )
+                            val onlineSelected = currentRoute == Routes.ONLINE
                             NavigationBarItem(
                                 colors = navigationColors,
-                                selected = currentRoute == Routes.ONLINE,
+                                selected = onlineSelected,
                                 onClick = {
-                                    if (currentRoute != Routes.ONLINE) {
+                                    if (!onlineSelected) {
                                         navController.navigate(Routes.ONLINE) {
                                             popUpTo(Routes.SHELF)
                                             launchSingleTop = true
@@ -222,22 +277,50 @@ fun TingXiaNavHost(
                                 },
                                 icon = {
                                     Icon(
-                                        if (currentRoute == Routes.ONLINE) {
-                                            Icons.Filled.TravelExplore
-                                        } else {
-                                            Icons.Outlined.TravelExplore
-                                        },
+                                        if (onlineSelected) AppIcons.DiscoverFilled else AppIcons.Discover,
                                         contentDescription = null,
                                         modifier = Modifier.size(22.dp),
                                     )
                                 },
-                                label = { Text(stringResource(R.string.nav_online)) },
+                                label = {
+                                    Text(
+                                        stringResource(R.string.nav_online),
+                                        fontWeight = if (onlineSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+                                    )
+                                },
                             )
+                            val musicSelected = currentRoute == Routes.MUSIC
                             NavigationBarItem(
                                 colors = navigationColors,
-                                selected = currentRoute == Routes.STATS,
+                                selected = musicSelected,
                                 onClick = {
-                                    if (currentRoute != Routes.STATS) {
+                                    if (!musicSelected) {
+                                        navController.navigate(Routes.MUSIC) {
+                                            popUpTo(Routes.SHELF)
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        if (musicSelected) AppIcons.MusicFilled else AppIcons.Music,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        stringResource(R.string.nav_music),
+                                        fontWeight = if (musicSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+                                    )
+                                },
+                            )
+                            val statsSelected = currentRoute == Routes.STATS
+                            NavigationBarItem(
+                                colors = navigationColors,
+                                selected = statsSelected,
+                                onClick = {
+                                    if (!statsSelected) {
                                         navController.navigate(Routes.STATS) {
                                             popUpTo(Routes.SHELF)
                                             launchSingleTop = true
@@ -246,16 +329,17 @@ fun TingXiaNavHost(
                                 },
                                 icon = {
                                     Icon(
-                                        if (currentRoute == Routes.STATS) {
-                                            Icons.Filled.BarChart
-                                        } else {
-                                            Icons.Outlined.BarChart
-                                        },
+                                        if (statsSelected) AppIcons.StatsFilled else AppIcons.Stats,
                                         contentDescription = null,
                                         modifier = Modifier.size(22.dp),
                                     )
                                 },
-                                label = { Text(stringResource(R.string.nav_stats)) },
+                                label = {
+                                    Text(
+                                        stringResource(R.string.nav_stats),
+                                        fontWeight = if (statsSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+                                    )
+                                },
                             )
                         }
                     }
@@ -267,7 +351,8 @@ fun TingXiaNavHost(
                 modifier = Modifier
                     .fillMaxSize()
                     // Only lift content above the bottom bar; never re-apply status bars.
-                    .padding(bottom = innerPadding.calculateBottomPadding()),
+                    .padding(bottom = innerPadding.calculateBottomPadding())
+                    .consumeWindowInsets(PaddingValues(bottom = innerPadding.calculateBottomPadding())),
             ) {
                 NavHost(
                     navController = navController,
@@ -279,8 +364,8 @@ fun TingXiaNavHost(
                 ) {
                     composable(Routes.SHELF) {
                         ShelfScreen(
-                            onOpenBook = { id -> navController.navigate(Routes.book(id)) },
-                            onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                            onOpenBook = { id -> navController.navigate(Routes.book(id)) { launchSingleTop = true } },
+                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
                             onGoOnline = {
                                 navController.navigate(Routes.ONLINE) {
                                     popUpTo(Routes.SHELF)
@@ -297,16 +382,58 @@ fun TingXiaNavHost(
                                 } else {
                                     startPlayback {
                                         playerViewModel.playBook(id) { ok ->
-                                            if (ok) navController.navigate(Routes.PLAYER)
+                                            if (ok) navController.navigate(Routes.PLAYER) { launchSingleTop = true }
                                         }
                                     }
                                 }
                             },
                         )
                     }
+                    composable(Routes.MUSIC) {
+                        MusicScreen(musicViewModel,
+                            onOpenPlayer = { navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true } },
+                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } }, startPlayback = startPlayback)
+                    }
+                    composable(
+                        route = Routes.MUSIC_PLAYER,
+                        enterTransition = {
+                            slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it } +
+                                fadeIn(tween(320))
+                        },
+                        exitTransition = {
+                            slideOutVertically(tween(260)) { it } + fadeOut(tween(200))
+                        },
+                        popEnterTransition = {
+                            slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it } +
+                                fadeIn(tween(320))
+                        },
+                        popExitTransition = {
+                            slideOutVertically(tween(260)) { it } + fadeOut(tween(200))
+                        },
+                    ) {
+                        MusicPlayerScreen(
+                            viewModel = musicViewModel,
+                            onBack = { navController.popBackStack() },
+                            onSleep = { minutes ->
+                                if (minutes == -1) playerViewModel.setSleepEndOfChapter()
+                                else playerViewModel.setSleepMinutes(minutes)
+                            },
+                            sleepLabel = when (playerState.sleepMode) {
+                                SleepTimerMode.Off -> "睡眠定时"
+                                SleepTimerMode.EndOfChapter -> "本曲结束后停止"
+                                is SleepTimerMode.AfterDuration -> {
+                                    val mins = (((playerState.sleepRemainingMs ?: 0L) - 1L).coerceAtLeast(0L) / 60_000L) + 1L
+                                    "定时剩余 $mins 分钟"
+                                }
+                            },
+                            sleepMode = playerState.sleepMode,
+                            sleepRemainingMs = playerState.sleepRemainingMs,
+                            onExtendSleep = { playerViewModel.extendSleep() },
+                        )
+                    }
                     composable(Routes.ONLINE) {
                         FqNovelCatalogScreen(
-                            onOpenBook = { id -> navController.navigate(Routes.book(id)) },
+                            onOpenBook = { id -> navController.navigate(Routes.book(id)) { launchSingleTop = true } },
                         )
                     }
                     // Drilling into a book slides laterally (push/pop) instead of the
@@ -328,23 +455,24 @@ fun TingXiaNavHost(
                         val bookId = entry.arguments?.getLong("bookId") ?: return@composable
                         BookDetailScreen(
                             bookId = bookId,
+                            onOpenDownloads = { navController.navigate(Routes.downloads(bookId)) { launchSingleTop = true } },
                             onBack = { navController.popBackStack() },
                             isBookPlaying = playerState.bookId == bookId && playerState.isPlaying,
                             playingChapterId = if (playerState.bookId == bookId) playerState.chapterId else null,
                             onPlayChapter = { chapterId ->
                                 startPlayback {
                                     playerViewModel.playBook(bookId, chapterId) { ok ->
-                                        if (ok) navController.navigate(Routes.PLAYER)
+                                        if (ok) navController.navigate(Routes.PLAYER) { launchSingleTop = true }
                                     }
                                 }
                             },
                             onContinue = {
                                 if (playerState.bookId == bookId && playerState.isPlaying) {
-                                    navController.navigate(Routes.PLAYER)
+                                    navController.navigate(Routes.PLAYER) { launchSingleTop = true }
                                 } else {
                                     startPlayback {
                                         playerViewModel.playBook(bookId) { ok ->
-                                            if (ok) navController.navigate(Routes.PLAYER)
+                                            if (ok) navController.navigate(Routes.PLAYER) { launchSingleTop = true }
                                         }
                                     }
                                 }
@@ -352,7 +480,7 @@ fun TingXiaNavHost(
                             onPlayBookmark = { chapterId, positionMs ->
                                 startPlayback {
                                     playerViewModel.playBook(bookId, chapterId, positionMs) { ok ->
-                                        if (ok) navController.navigate(Routes.PLAYER)
+                                        if (ok) navController.navigate(Routes.PLAYER) { launchSingleTop = true }
                                     }
                                 }
                             },
@@ -439,20 +567,24 @@ fun TingXiaNavHost(
                             )
                         }
                     }
+                    composable(Routes.DOWNLOADS, arguments = listOf(navArgument("bookId") {
+                        type = NavType.LongType; defaultValue = -1L
+                    })) { entry ->
+                        com.tingxia.app.download.DownloadsScreen(
+                            onBack = { navController.popBackStack() },
+                            initialBookId = entry.arguments?.getLong("bookId")?.takeIf { it > 0 },
+                        )
+                    }
                     composable(Routes.SETTINGS) {
                         SettingsScreen(
                             onBack = { navController.popBackStack() },
-                            onOpenStats = { navController.navigate(Routes.STATS) },
+                            onOpenDownloads = { navController.navigate(Routes.downloads()) { launchSingleTop = true } },
                         )
                     }
                     composable(Routes.STATS) {
-                        val pushedFromSettings =
-                            navController.previousBackStackEntry?.destination?.route == Routes.SETTINGS
                         StatsScreen(
-                            onBack = { navController.popBackStack() },
-                            showBack = pushedFromSettings,
-                            onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                            onOpenBook = { id -> navController.navigate(Routes.book(id)) },
+                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+                            onOpenBook = { id -> navController.navigate(Routes.book(id)) { launchSingleTop = true } },
                         )
                     }
                 }

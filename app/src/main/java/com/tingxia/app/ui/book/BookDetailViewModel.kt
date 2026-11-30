@@ -26,7 +26,6 @@ import com.tingxia.app.data.policy.ChapterTitleAligner
 import com.tingxia.app.player.CacheManager
 import com.tingxia.app.player.LibraryMutationSnapshot
 import com.tingxia.app.player.PlayerController
-import com.tingxia.app.player.PrefetchService
 import androidx.media3.common.util.UnstableApi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -39,7 +38,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.collectLatest
 import javax.inject.Inject
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -48,6 +46,7 @@ class BookDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     @ApplicationContext private val app: Context,
     private val bookRepository: BookRepository,
+    private val downloads: com.tingxia.app.download.DownloadRepository,
     private val bookmarkRepository: BookmarkRepository,
     private val playerController: PlayerController,
     private val fqNovelApi: FqNovelApi,
@@ -101,8 +100,19 @@ class BookDetailViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    /** Online-book prefetch progress, mirrored from the foreground service. */
-    val prefetchState: StateFlow<PrefetchService.PrefetchState> = PrefetchService.state
+    val downloadSummary = combine(downloads.entries, book) { rows, current ->
+        com.tingxia.app.download.summarizeBookDownloads(rows, current?.id, current?.remoteToneId)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.tingxia.app.download.BookDownloadSummary())
+
+    fun pauseDownloads() {
+        val keys = downloadSummary.value.activeKeys
+        if (keys.isNotEmpty()) downloads.launch { pause(keys) }
+    }
+
+    fun resumeDownloads() {
+        val keys = downloadSummary.value.retryKeys
+        if (keys.isNotEmpty()) downloads.launch { resume(keys) }
+    }
 
     // ---- chapter list controls (search / order / filter / multi-select) ---------------------
 
@@ -130,7 +140,7 @@ class BookDetailViewModel @Inject constructor(
     fun cacheSelectedChapters() {
         val ids = _chapterControls.value.selection
         if (ids.isEmpty() || book.value?.isRemote != true) return
-        PrefetchService.cacheChapters(app, bookId, ids)
+        downloads.launch { enqueue(bookId, chapterIds = ids) }
         _message.value = app.getString(R.string.cache_started)
         clearChapterSelection()
     }
@@ -146,13 +156,13 @@ class BookDetailViewModel @Inject constructor(
                         cacheManager.cacheKeyForChapter(book.remoteAudioBookId.orEmpty(), itemId, book.remoteToneId)
                     }
                 }
-                cacheManager.remove(keys)
+                downloads.remove(keys)
                 _message.value = app.getString(R.string.cache_cleared)
                 clearChapterSelection()
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _error.value = error.message ?: "清理缓存失败"
+                _error.value = error.message ?: "删除下载失败"
             }
         }
     }
@@ -378,11 +388,11 @@ class BookDetailViewModel @Inject constructor(
         }
     }
 
-    fun removeBook(onDone: () -> Unit) {
+    fun removeBook(deleteDownloads: Boolean = false, onDone: () -> Unit) {
         viewModelScope.launch {
             try {
                 playerController.prepareLibraryMutation(bookId, clearPlaylist = true)
-                bookRepository.removeBook(bookId)
+                downloads.mutateBook(bookId, deleteDownloads) { bookRepository.removeBook(bookId) }
                 onDone()
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
@@ -630,24 +640,19 @@ class BookDetailViewModel @Inject constructor(
     }
 
     /** Cache the whole book (or [count] chapters starting at [fromIndex]). */
-    fun prefetch(fromIndex: Int = 0, count: Int = -1) {
+    fun downloadChapters(fromIndex: Int = 0, count: Int = -1) {
         val book = book.value ?: return
         if (book.isRemote) {
-            PrefetchService.start(app, bookId, fromIndex, count)
+            downloads.launch { enqueue(bookId, fromIndex, count) }
             _message.value = app.getString(R.string.cache_started)
         }
-    }
-
-    fun cancelPrefetch() {
-        PrefetchService.cancel(app)
-        _message.value = app.getString(R.string.cache_cancelled)
     }
 
     /** Download one chapter into the offline cache. */
     fun cacheChapter(chapter: Chapter) {
         val book = book.value ?: return
         if (!book.isRemote || chapter.remoteItemId.isNullOrBlank()) return
-        PrefetchService.cacheChapter(app, bookId, chapter.id)
+        downloads.launch { enqueue(bookId, chapterIds = listOf(chapter.id)) }
     }
 
     /** Remove one chapter's bytes from the offline cache. */
@@ -656,34 +661,13 @@ class BookDetailViewModel @Inject constructor(
             val book = book.value ?: return@launch
             val itemId = chapter.remoteItemId ?: return@launch
             try {
-                cacheManager.remove(listOf(
+                downloads.remove(listOf(
                     cacheManager.cacheKeyForChapter(book.remoteAudioBookId.orEmpty(), itemId, book.remoteToneId),
                 ))
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _error.value = error.message ?: "清理缓存失败"
-            }
-        }
-    }
-
-    fun clearBookCache() {
-        viewModelScope.launch {
-            try {
-                val book = book.value ?: return@launch
-                val keys = chapters.value.mapNotNull { ch ->
-                    val itemId = ch.remoteItemId ?: return@mapNotNull null
-                    cacheManager.cacheKeyForChapter(
-                        book.remoteAudioBookId.orEmpty(), itemId, book.remoteToneId,
-                    )
-                }
-                cacheManager.remove(keys)
-                _message.value = app.getString(R.string.cache_cleared)
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = error.message ?: "删除下载失败"
             }
         }
     }
@@ -736,6 +720,7 @@ class BookDetailViewModel @Inject constructor(
         val loading: Boolean = false,
         val voices: FqVoices? = null,
         val currentToneId: String? = null,
+        val novelBookId: String? = null,
     )
 
     /** Only TTS books can change voice in place; a narrated edition is a different catalogue. */
@@ -744,6 +729,7 @@ class BookDetailViewModel @Inject constructor(
         if (!book.isTtsVoice) return
         val novelBookId = book.remoteAudioBookId ?: return
         _voiceSwitch.value = VoiceSwitchUiState(
+            novelBookId = novelBookId,
             visible = true,
             loading = true,
             currentToneId = book.remoteToneId,
@@ -767,14 +753,14 @@ class BookDetailViewModel @Inject constructor(
         _voiceSwitch.value = VoiceSwitchUiState()
     }
 
-    fun switchVoice(tone: FqTtsTone) {
+    fun switchVoice(tone: FqTtsTone, deleteDownloads: Boolean = false) {
         if (switchingVoice) return
         switchingVoice = true
         viewModelScope.launch {
             var snapshot: LibraryMutationSnapshot? = null
             try {
                 snapshot = playerController.prepareLibraryMutation(bookId, clearPlaylist = true)
-                val changed = bookRepository.switchTtsTone(bookId, tone.toneId.toString())
+                val changed = downloads.mutateBook(bookId, deleteDownloads) { bookRepository.switchTtsTone(bookId, tone.toneId.toString()) }
                 closeVoiceSwitch()
                 if (changed) {
                     val openChapter = chapters.value.firstOrNull { it.id == _chapterText.value.chapterId }

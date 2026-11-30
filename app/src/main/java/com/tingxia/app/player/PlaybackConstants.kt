@@ -18,22 +18,18 @@ sealed interface SleepTimerMode {
     data object EndOfChapter : SleepTimerMode
 }
 
-object SleepOptions {
-    val MINUTES = listOf(0, 10, 15, 30, 45, 60)
-
-    fun label(minutes: Int): String = when (minutes) {
-        0 -> "关闭"
-        -1 -> "本章结束"
-        else -> "${minutes} 分钟"
-    }
-}
-
 object SeekOffsets {
     const val SHORT_MS = 15_000L
     const val LONG_MS = 30_000L
 }
 
 object CustomCommands {
+    const val MUSIC_QUEUE = "tingxia.MUSIC_QUEUE"
+    const val PLAY_MUSIC = "tingxia.PLAY_MUSIC"
+    const val STOP_MUSIC = "tingxia.STOP_MUSIC"
+    const val REFRESH_MUSIC = "tingxia.REFRESH_MUSIC"
+    const val TOGGLE_MUSIC = "tingxia.TOGGLE_MUSIC"
+    const val SEEK_MUSIC_FORWARD = "tingxia.SEEK_MUSIC_FORWARD"
     const val SEEK_BACK_15 = "SEEK_BACK_15"
     const val SEEK_FWD_15 = "SEEK_FWD_15"
     const val SEEK_BACK_30 = "SEEK_BACK_30"

@@ -15,11 +15,11 @@ import androidx.compose.ui.platform.LocalDensity
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -48,9 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
@@ -60,23 +59,20 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HideImage
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -88,6 +84,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -104,7 +101,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -117,7 +113,6 @@ import com.tingxia.app.data.model.ChapterPicker
 import com.tingxia.app.ui.chapters.ChapterSelectionBar
 import com.tingxia.app.ui.chapters.ChapterToolbar
 import com.tingxia.app.ui.chapters.chapterGroupItems
-import com.tingxia.app.ui.components.AmbientBackground
 import com.tingxia.app.ui.components.BookCover
 import com.tingxia.app.ui.components.EmptyState
 import com.tingxia.app.ui.components.ListSectionCard
@@ -128,7 +123,6 @@ import com.tingxia.app.ui.components.formatWordCount
 import com.tingxia.app.ui.theme.BookType
 import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
 import com.tingxia.app.ui.theme.CoverCorner
-import com.tingxia.app.ui.theme.playerScrim
 import com.tingxia.app.ui.theme.rememberCoverAccent
 import kotlinx.coroutines.launch
 
@@ -147,6 +141,7 @@ fun BookDetailScreen(
     onBack: () -> Unit,
     onPlayChapter: (Long) -> Unit,
     onContinue: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onPlayBookmark: (chapterId: Long, positionMs: Long) -> Unit = { _, _ -> },
     isBookPlaying: Boolean = false,
     playingChapterId: Long? = null,
@@ -156,7 +151,7 @@ fun BookDetailScreen(
     val remainingMs by viewModel.remainingMs.collectAsStateWithLifecycle()
     val readingFontSize by viewModel.readingFontSize.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
-    val prefetchState by viewModel.prefetchState.collectAsStateWithLifecycle()
+    val downloadSummary by viewModel.downloadSummary.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val reauthing by viewModel.reauthing.collectAsStateWithLifecycle()
     val reauthProgress by viewModel.reauthProgress.collectAsStateWithLifecycle()
@@ -168,6 +163,9 @@ fun BookDetailScreen(
     val metaSync by viewModel.metaSync.collectAsStateWithLifecycle()
     val controls by viewModel.chapterControls.collectAsStateWithLifecycle()
     var confirmRemove by remember { mutableStateOf(false) }
+    var removeDownloads by remember { mutableStateOf(false) }
+    var pendingTone by remember { mutableStateOf<com.tingxia.app.data.remote.FqTtsTone?>(null) }
+    var removeOldVoice by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var editBook by remember { mutableStateOf(false) }
     var editTitle by remember { mutableStateOf("") }
@@ -179,9 +177,10 @@ fun BookDetailScreen(
     var bookmarkMenuFor by remember { mutableStateOf<Bookmark?>(null) }
     var editSkipOffsets by remember { mutableStateOf(false) }
     var autoPlayDialog by remember { mutableStateOf(false) }
-    var cacheDialog by remember { mutableStateOf(false) }
+    var downloadDialog by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
     val checkingUpdate by viewModel.checkingUpdate.collectAsStateWithLifecycle()
+    val decisionVersion by viewModel.decisionVersion.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -248,11 +247,17 @@ fun BookDetailScreen(
     val stickyOffsetPx = { -(controlsHeightPx + statusBarPx) }
     var scrolledToCurrent by remember { mutableStateOf(false) }
     var offsetCorrected by remember { mutableStateOf(false) }
-    LaunchedEffect(chapterGroups, book?.currentChapterId, controlsMeasured) {
+    LaunchedEffect(chapterGroups, book?.currentChapterId, book?.lastPlayedAt, controlsMeasured) {
         if (chapters.isEmpty()) return@LaunchedEffect
         // Wait for the book flow before declaring failure: marking the jump as done
         // while book is still null would permanently skip it when the book arrives late.
-        val currentChapterId = book?.currentChapterId ?: return@LaunchedEffect
+        val loadedBook = book ?: return@LaunchedEffect
+        if (loadedBook.lastPlayedAt <= 0L) {
+            scrolledToCurrent = true
+            offsetCorrected = true
+            return@LaunchedEffect
+        }
+        val currentChapterId = loadedBook.currentChapterId ?: return@LaunchedEffect
         val target = ChapterPicker.flatIndexOf(chapterGroups, currentChapterId)
             ?: return@LaunchedEffect // chapter may be mid-reshuffle; retry on next emission
         val item = CHAPTER_ITEMS_OFFSET + target
@@ -305,7 +310,7 @@ fun BookDetailScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 6 }
     }
 
-    val activeChapterId = playingChapterId ?: book?.currentChapterId
+    val activeChapterId = playingChapterId ?: book?.takeIf { it.lastPlayedAt > 0L }?.currentChapterId
     val openCurrentChapterText: () -> Unit = {
         val current = activeChapterId ?: book?.currentChapterId
         val chapter = chapters.firstOrNull { it.id == current } ?: chapters.firstOrNull()
@@ -340,20 +345,26 @@ fun BookDetailScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = innerPadding.calculateBottomPadding()),
+                .padding(bottom = innerPadding.calculateBottomPadding())
+                .navigationBarsPadding(),
         ) {
             item {
-                // Immersive header: blurred artwork behind, crisp metadata on top.
-                // matchParentSize() sizes the backdrop to the foreground Column's measured height,
-                // while the dissolve-to-background strip sits strictly below the white text/tags row
-                // so light-theme paper white never bleaches white metadata chips.
+                // Whisper-soft cover-tinted atmospheric header wash fading cleanly into the page canvas.
+                val headerAccent = rememberCoverAccent(book?.coverPath)
+                val dark = com.tingxia.app.ui.theme.LocalAppDarkTheme.current
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    AmbientBackground(
-                        coverPath = book?.coverPath,
-                        title = book?.title.orEmpty(),
-                        scrim = playerScrim,
-                        modifier = Modifier.matchParentSize(),
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to headerAccent.copy(alpha = if (dark) 0.16f else 0.09f),
+                                    0.65f to headerAccent.copy(alpha = if (dark) 0.05f else 0.03f),
+                                    1f to MaterialTheme.colorScheme.background,
+                                ),
+                            ),
                     )
+
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
@@ -366,236 +377,25 @@ fun BookDetailScreen(
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                             }
                             Spacer(Modifier.weight(1f))
-                            Box {
-                                HeaderIconButton(onClick = { menu = true }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more))
-                                }
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                        text = { Text(stringResource(R.string.edit_book_info)) },
-                                        onClick = {
-                                            menu = false
-                                            editTitle = book?.title.orEmpty()
-                                            editAuthor = book?.author.orEmpty()
-                                            editBook = true
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
-                                        text = { Text(stringResource(R.string.change_cover)) },
-                                        onClick = {
-                                            menu = false
-                                            coverPicker.launch("image/*")
-                                        },
-                                    )
-                                    if (!book?.coverPath.isNullOrBlank()) {
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Default.HideImage, contentDescription = null) },
-                                            text = { Text(stringResource(R.string.remove_cover)) },
-                                            onClick = {
-                                                menu = false
-                                                viewModel.updateBookCover(null)
-                                            },
-                                        )
-                                    }
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.FastForward, contentDescription = null) },
-                                        text = {
-                                            Column {
-                                                Text(stringResource(R.string.skip_intro_outro))
-                                                Text(
-                                                    stringResource(
-                                                        R.string.skip_intro_outro_summary,
-                                                        (book?.skipIntroMs ?: 0L) / 1_000L,
-                                                        (book?.skipOutroMs ?: 0L) / 1_000L,
-                                                    ),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            menu = false
-                                            editSkipOffsets = true
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null) },
-                                        text = {
-                                            Column {
-                                                Text(stringResource(R.string.auto_play_next))
-                                                Text(
-                                                    stringResource(
-                                                        if (book?.autoPlayNext != false) R.string.on else R.string.off,
-                                                    ),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            menu = false
-                                            autoPlayDialog = true
-                                        },
-                                    )
-                                    if (book?.isRemote == true) {
-                                        HorizontalDivider()
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) },
-                                            text = {
-                                                Column {
-                                                    Text(stringResource(R.string.book_check_update))
-                                                    book?.remoteLastChapterTitle?.takeIf { it.isNotBlank() }?.let {
-                                                        Text(
-                                                            stringResource(R.string.book_last_chapter, it),
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                            enabled = !checkingUpdate,
-                                            onClick = {
-                                                menu = false
-                                                viewModel.checkForUpdates()
-                                            },
-                                        )
-                                        if (book?.isTtsVoice == true) {
-                                            DropdownMenuItem(
-                                                leadingIcon = { Icon(Icons.Default.RecordVoiceOver, contentDescription = null) },
-                                                text = { Text(stringResource(R.string.book_switch_voice)) },
-                                                onClick = {
-                                                    menu = false
-                                                    viewModel.openVoiceSwitch()
-                                                },
-                                            )
-                                        }
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
-                                            text = { Text(stringResource(R.string.cache_menu)) },
-                                            onClick = {
-                                                menu = false
-                                                cacheDialog = true
-                                            },
-                                        )
-                                    }
-                                    if (viewModel.canShowChapterText) {
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
-                                            text = { Text(stringResource(R.string.chapter_text_open)) },
-                                            onClick = {
-                                                menu = false
-                                                openCurrentChapterText()
-                                            },
-                                        )
-                                    }
-                                    if (book?.isRemote != true) {
-                                        HorizontalDivider()
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
-                                            text = {
-                                                Column {
-                                                    Text(stringResource(R.string.meta_sync_menu))
-                                                    if (book?.hasSyncedOnlineMeta == true) {
-                                                        Text(
-                                                            stringResource(R.string.meta_sync_menu_synced),
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                            onClick = {
-                                                menu = false
-                                                viewModel.openMetaSync()
-                                            },
-                                        )
-                                        if (book?.hasSyncedOnlineMeta == true) {
-                                            DropdownMenuItem(
-                                                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
-                                                text = { Text(stringResource(R.string.meta_sync_clear)) },
-                                                onClick = {
-                                                    menu = false
-                                                    viewModel.clearOnlineMeta()
-                                                },
-                                            )
-                                        }
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
-                                            text = { Text(stringResource(R.string.rescan_folder)) },
-                                            onClick = {
-                                                menu = false
-                                                viewModel.startRescan()
-                                            },
-                                            enabled = !rescanning && book?.needsReauth != true,
-                                        )
-                                        DropdownMenuItem(
-                                            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                            text = { Text(stringResource(R.string.reauthorize_folder)) },
-                                            onClick = {
-                                                menu = false
-                                                reauthTree.launch(null)
-                                            },
-                                            enabled = !reauthing,
-                                        )
-                                    }
-                                    HorizontalDivider()
-                                    val allCompleted = chapters.isNotEmpty() && chapters.all { it.completionState == 2 }
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.DoneAll, contentDescription = null) },
-                                        text = {
-                                            Text(
-                                                stringResource(
-                                                    if (allCompleted) R.string.clear_book_completion
-                                                    else R.string.mark_book_completed,
-                                                ),
-                                            )
-                                        },
-                                        onClick = {
-                                            menu = false
-                                            viewModel.setAllChaptersCompleted(!allCompleted)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                        text = {
-                                            Text(
-                                                stringResource(R.string.remove_from_shelf),
-                                                color = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                        onClick = {
-                                            menu = false
-                                            confirmRemove = true
-                                        },
-                                    )
-                                }
+                            HeaderIconButton(onClick = { menu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more))
                             }
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
+                                .padding(horizontal = 24.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                shadowElevation = 12.dp,
+                                shape = RoundedCornerShape(CoverCorner.Detail),
+                                shadowElevation = 2.dp,
                             ) {
                                 BookCover(
                                     title = book?.title.orEmpty(),
                                     coverPath = book?.coverPath,
-                                    size = 112.dp,
+                                    size = 96.dp,
                                     ratio = COVER_RATIO_PORTRAIT,
                                     corner = CoverCorner.Detail,
                                     framed = true,
@@ -606,7 +406,7 @@ fun BookDetailScreen(
                                 Text(
                                     book?.title.orEmpty(),
                                     style = BookType.titleLarge,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -615,7 +415,7 @@ fun BookDetailScreen(
                                     Text(
                                         it,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White.copy(alpha = 0.85f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 if (book?.isRemote == true) {
@@ -671,24 +471,13 @@ fun BookDetailScreen(
                                 }
                                 if (metaTags.isNotEmpty()) {
                                     Spacer(Modifier.height(8.dp))
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        metaTags.forEach { tag ->
-                                            Surface(
-                                                shape = MaterialTheme.shapes.extraSmall,
-                                                color = Color.White.copy(alpha = 0.16f),
-                                            ) {
-                                                Text(
-                                                    tag,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color.White.copy(alpha = 0.92f),
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                )
-                                            }
-                                        }
-                                    }
+                                    Text(
+                                        text = metaTags.joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 book?.let { current ->
                                     if (current.remoteNewChapterCount > 0) {
@@ -711,32 +500,21 @@ fun BookDetailScreen(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(32.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.Transparent,
-                                        0.55f to MaterialTheme.colorScheme.background.copy(alpha = 0.68f),
-                                        1f to MaterialTheme.colorScheme.background,
-                                    ),
-                                ),
-                        )
+                        Spacer(Modifier.height(24.dp))
                     }
                 }
 
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 24.dp)) {
                     book?.description?.takeIf { it.isNotBlank() }?.let { description ->
                         Spacer(Modifier.height(8.dp))
                         var expanded by remember { mutableStateOf(false) }
                         SectionCard(
                             onClick = { expanded = !expanded },
+                            color = MaterialTheme.colorScheme.background,
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
+                            Column(modifier = Modifier.padding(vertical = 8.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -758,7 +536,7 @@ fun BookDetailScreen(
                                     description.trim(),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                                    maxLines = if (expanded) Int.MAX_VALUE else 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -845,25 +623,16 @@ fun BookDetailScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    val pf = prefetchState
-                    val runningForThis = pf.running && pf.bookId == bookId
+                    val hasActiveDownloads = downloadSummary.activeKeys.isNotEmpty()
                     val hasSkip = (book?.skipIntroMs ?: 0L) > 0L || (book?.skipOutroMs ?: 0L) > 0L
                     val quickActions = buildList {
                         if (book?.isRemote == true) {
                             add(
                                 QuickActionSpec(
-                                    icon = if (runningForThis) Icons.Default.CloudDone else Icons.Default.CloudDownload,
-                                    label = if (runningForThis) {
-                                        if (pf.totalCount > 0) {
-                                            "${pf.doneCount}/${pf.totalCount}"
-                                        } else {
-                                            stringResource(R.string.quick_caching)
-                                        }
-                                    } else {
-                                        stringResource(R.string.quick_cache)
-                                    },
-                                    active = runningForThis,
-                                    onClick = { cacheDialog = true },
+                                    icon = Icons.Default.CloudDownload,
+                                    label = downloadSummary.label,
+                                    active = hasActiveDownloads,
+                                    onClick = { downloadDialog = true },
                                 ),
                             )
                             if (viewModel.canShowChapterText) {
@@ -1000,6 +769,7 @@ fun BookDetailScreen(
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
                         .then(if (pinned) Modifier.statusBarsPadding() else Modifier),
                 ) {
                     Column(
@@ -1094,7 +864,7 @@ fun BookDetailScreen(
                     controls = controls,
                     enabled = book?.needsReauth != true,
                     showCacheAction = book?.isRemote == true,
-                    cachingChapterIds = prefetchState.singleChapterIds,
+                    cachingChapterIds = downloadSummary.activeChapterIds,
                     currentProgressFraction = null,
                     currentIsPlaying = isBookPlaying,
                     stickyGroupHeaders = false,
@@ -1114,7 +884,7 @@ fun BookDetailScreen(
                             viewModel.cacheChapter(chapter)
                         }
                     },
-                    rowPadding = PaddingValues(horizontal = 16.dp),
+                    rowPadding = PaddingValues(horizontal = 24.dp),
                 )
                 if (visibleChapters.isEmpty()) {
                     item(key = "chapters-empty") {
@@ -1140,15 +910,42 @@ fun BookDetailScreen(
                 item(key = "bookmark-card") {
                     ListSectionCard(
                         rowCount = bookmarks.size,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp),
                         dividerStartIndent = 34.dp,
                     ) { index ->
                         val bm = bookmarks[index]
-                        BookmarkRow(
-                            bookmark = bm,
-                            onClick = { onPlayBookmark(bm.chapterId, bm.positionMs) },
-                            onLongClick = { bookmarkMenuFor = bm },
-                        )
+                        Box {
+                            BookmarkRow(
+                                bookmark = bm,
+                                onClick = { onPlayBookmark(bm.chapterId, bm.positionMs) },
+                                onLongClick = { bookmarkMenuFor = bm },
+                            )
+                            DropdownMenu(
+                                expanded = bookmarkMenuFor?.id == bm.id,
+                                onDismissRequest = { bookmarkMenuFor = null },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.edit_bookmark_note)) },
+                                    onClick = {
+                                        bookmarkMenuFor = null
+                                        editBookmark = bm
+                                        editBookmarkNote = bm.note.orEmpty()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(R.string.delete_bookmark),
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    onClick = {
+                                        bookmarkMenuFor = null
+                                        viewModel.deleteBookmark(bm.id)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1156,32 +953,153 @@ fun BookDetailScreen(
         }
     }
 
-    // Long-press menus
-    bookmarkMenuFor?.let { bookmark ->
-        DropdownMenu(
-            expanded = true,
-            onDismissRequest = { bookmarkMenuFor = null },
+    if (menu) {
+        val allCompleted = chapters.isNotEmpty() && chapters.all { it.completionState == 2 }
+        ModalBottomSheet(
+            onDismissRequest = { menu = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
         ) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.edit_bookmark_note)) },
-                onClick = {
-                    bookmarkMenuFor = null
-                    editBookmark = bookmark
-                    editBookmarkNote = bookmark.note.orEmpty()
-                },
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        stringResource(R.string.delete_bookmark),
-                        color = MaterialTheme.colorScheme.error,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    book?.title.orEmpty().ifBlank { stringResource(R.string.more) },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                BookActionSheetGroup(title = "播放设置") {
+                    BookActionSheetRow(
+                        icon = Icons.Default.FastForward,
+                        title = stringResource(R.string.skip_intro_outro),
+                        subtitle = stringResource(
+                            R.string.skip_intro_outro_summary,
+                            (book?.skipIntroMs ?: 0L) / 1_000L,
+                            (book?.skipOutroMs ?: 0L) / 1_000L,
+                        ),
+                        onClick = { menu = false; editSkipOffsets = true },
                     )
-                },
-                onClick = {
-                    bookmarkMenuFor = null
-                    viewModel.deleteBookmark(bookmark.id)
-                },
-            )
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    BookActionSheetRow(
+                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                        title = stringResource(R.string.auto_play_next),
+                        subtitle = stringResource(if (book?.autoPlayNext != false) R.string.on else R.string.off),
+                        onClick = { menu = false; autoPlayDialog = true },
+                    )
+                    if (viewModel.canShowChapterText) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        BookActionSheetRow(
+                            icon = Icons.AutoMirrored.Filled.MenuBook,
+                            title = stringResource(R.string.chapter_text_open),
+                            onClick = { menu = false; openCurrentChapterText() },
+                        )
+                    }
+                    if (book?.isRemote == true && book?.isTtsVoice == true) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        BookActionSheetRow(
+                            icon = Icons.Default.RecordVoiceOver,
+                            title = stringResource(R.string.book_switch_voice),
+                            onClick = { menu = false; viewModel.openVoiceSwitch() },
+                        )
+                    }
+                }
+
+                BookActionSheetGroup(title = "书籍管理") {
+                    BookActionSheetRow(
+                        icon = Icons.Default.Edit,
+                        title = stringResource(R.string.edit_book_info),
+                        onClick = {
+                            menu = false
+                            editTitle = book?.title.orEmpty()
+                            editAuthor = book?.author.orEmpty()
+                            editBook = true
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    BookActionSheetRow(
+                        icon = Icons.Default.Image,
+                        title = stringResource(R.string.change_cover),
+                        onClick = { menu = false; coverPicker.launch("image/*") },
+                    )
+                    if (!book?.coverPath.isNullOrBlank()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        BookActionSheetRow(
+                            icon = Icons.Default.HideImage,
+                            title = stringResource(R.string.remove_cover),
+                            onClick = { menu = false; viewModel.updateBookCover(null) },
+                        )
+                    }
+                    if (book?.isRemote == true) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        BookActionSheetRow(
+                            icon = Icons.Default.Sync,
+                            title = stringResource(R.string.book_check_update),
+                            subtitle = book?.remoteLastChapterTitle?.takeIf { it.isNotBlank() }?.let {
+                                stringResource(R.string.book_last_chapter, it)
+                            },
+                            enabled = !checkingUpdate,
+                            onClick = { menu = false; viewModel.checkForUpdates() },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        BookActionSheetRow(
+                            icon = Icons.Default.CloudDownload,
+                            title = stringResource(R.string.cache_menu),
+                            onClick = { menu = false; downloadDialog = true },
+                        )
+                    } else {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        BookActionSheetRow(
+                            icon = Icons.Default.AutoFixHigh,
+                            title = stringResource(R.string.meta_sync_menu),
+                            subtitle = if (book?.hasSyncedOnlineMeta == true) stringResource(R.string.meta_sync_menu_synced) else null,
+                            onClick = { menu = false; viewModel.openMetaSync() },
+                        )
+                        if (book?.hasSyncedOnlineMeta == true) {
+                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                            BookActionSheetRow(
+                                icon = Icons.Default.Delete,
+                                title = stringResource(R.string.meta_sync_clear),
+                                onClick = { menu = false; viewModel.clearOnlineMeta() },
+                            )
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        BookActionSheetRow(
+                            icon = Icons.Default.Refresh,
+                            title = stringResource(R.string.rescan_folder),
+                            enabled = !rescanning && book?.needsReauth != true,
+                            onClick = { menu = false; viewModel.startRescan() },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        BookActionSheetRow(
+                            icon = Icons.Default.FolderOpen,
+                            title = stringResource(R.string.reauthorize_folder),
+                            enabled = !reauthing,
+                            onClick = { menu = false; reauthTree.launch(null) },
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    BookActionSheetRow(
+                        icon = Icons.Default.DoneAll,
+                        title = stringResource(if (allCompleted) R.string.clear_book_completion else R.string.mark_book_completed),
+                        onClick = { menu = false; viewModel.setAllChaptersCompleted(!allCompleted) },
+                    )
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                BookActionSheetRow(
+                    icon = Icons.Default.Delete,
+                    title = stringResource(R.string.remove_from_shelf),
+                    destructive = true,
+                    onClick = { menu = false; removeDownloads = false; confirmRemove = true },
+                )
+            }
         }
     }
 
@@ -1220,12 +1138,15 @@ fun BookDetailScreen(
     if (voiceSwitchState.visible) {
         VoiceSwitchSheet(
             state = voiceSwitchState,
-            onPick = viewModel::switchVoice,
+            onPick = { removeOldVoice = false; pendingTone = it },
             onDismiss = viewModel::closeVoiceSwitch,
         )
     }
 
     rescanPreview?.let { preview ->
+        // Read decisionVersion so weak/ambiguous decision buttons recompose and unlock "应用".
+        val currentDecisionVersion = decisionVersion
+        val canConfirm = remember(preview, currentDecisionVersion) { viewModel.canConfirmRescan() }
         AlertDialog(
             onDismissRequest = { viewModel.dismissRescanPreview() },
             title = { Text(stringResource(R.string.scan_results)) },
@@ -1237,11 +1158,13 @@ fun BookDetailScreen(
                     preview.plan.weakMatches.forEach { (oldId, scanned) ->
                         Spacer(Modifier.height(8.dp))
                         Text(stringResource(R.string.weak_match, scanned.fileName), fontWeight = FontWeight.SemiBold)
+                        val accepted = currentDecisionVersion >= 0 && viewModel.weakAccepted(oldId)
+                        val decided = currentDecisionVersion >= 0 && viewModel.isWeakDecided(oldId)
                         Row {
                             TextButton(onClick = { viewModel.decideWeak(oldId, true) }) {
                                 Text(
                                     stringResource(
-                                        if (viewModel.weakAccepted(oldId)) R.string.keep_original_selected
+                                        if (accepted) R.string.keep_original_selected
                                         else R.string.keep_original,
                                     ),
                                 )
@@ -1249,7 +1172,7 @@ fun BookDetailScreen(
                             TextButton(onClick = { viewModel.decideWeak(oldId, false) }) {
                                 Text(
                                     stringResource(
-                                        if (viewModel.isWeakDecided(oldId) && !viewModel.weakAccepted(oldId)) {
+                                        if (decided && !accepted) {
                                             R.string.treat_as_new_selected
                                         } else {
                                             R.string.treat_as_new
@@ -1262,11 +1185,13 @@ fun BookDetailScreen(
                     preview.plan.ambiguous.forEach { ambiguous ->
                         Spacer(Modifier.height(8.dp))
                         Text(stringResource(R.string.unable_to_confirm, ambiguous.scanned.fileName), fontWeight = FontWeight.SemiBold)
+                        val choice = if (currentDecisionVersion >= 0) viewModel.ambiguousChoice(ambiguous.scanned.uri) else null
+                        val decided = currentDecisionVersion >= 0 && viewModel.isAmbiguousDecided(ambiguous.scanned.uri)
                         ambiguous.candidates.forEach { candidate ->
                             TextButton(onClick = {
                                 viewModel.decideAmbiguous(ambiguous.scanned.uri, candidate.oldChapter.id)
                             }) {
-                                val chosen = viewModel.ambiguousChoice(ambiguous.scanned.uri) == candidate.oldChapter.id
+                                val chosen = choice == candidate.oldChapter.id
                                 Text(
                                     stringResource(
                                         if (chosen) R.string.match_chapter_selected else R.string.match_chapter,
@@ -1276,8 +1201,7 @@ fun BookDetailScreen(
                             }
                         }
                         TextButton(onClick = { viewModel.decideAmbiguous(ambiguous.scanned.uri, null) }) {
-                            val rejected = viewModel.isAmbiguousDecided(ambiguous.scanned.uri) &&
-                                viewModel.ambiguousChoice(ambiguous.scanned.uri) == null
+                            val rejected = decided && choice == null
                             Text(
                                 stringResource(
                                     if (rejected) R.string.treat_as_new_chapter_selected
@@ -1299,7 +1223,7 @@ fun BookDetailScreen(
                     onClick = {
                         viewModel.confirmRescan()
                     },
-                    enabled = viewModel.canConfirmRescan(),
+                    enabled = canConfirm,
                 ) { Text(stringResource(R.string.apply)) }
             },
             dismissButton = {
@@ -1308,113 +1232,77 @@ fun BookDetailScreen(
         )
     }
 
+    pendingTone?.let { tone ->
+        AlertDialog(onDismissRequest = { pendingTone = null; removeOldVoice = false }, title = { Text("切换为 ${tone.title}？") },
+            text = { Column {
+                Text("旧音色的未完成任务将暂停，进度和书签会保留。")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(removeOldVoice, onCheckedChange = { removeOldVoice = it })
+                    Text("删除本书已有音色下载")
+                }
+                Text("保留的音频可在下载管理中单独清理。", style = MaterialTheme.typography.bodySmall)
+            } },
+            confirmButton = { TextButton(onClick = { val deleteOld = removeOldVoice; pendingTone = null; removeOldVoice = false; viewModel.switchVoice(tone, deleteOld) }) { Text("切换") } },
+            dismissButton = { TextButton(onClick = { pendingTone = null; removeOldVoice = false }) { Text("取消") } })
+    }
     if (confirmRemove) {
         AlertDialog(
-            onDismissRequest = { confirmRemove = false },
+            onDismissRequest = { confirmRemove = false; removeDownloads = false },
             title = { Text(stringResource(R.string.remove_from_shelf)) },
-            text = { Text(stringResource(R.string.remove_from_shelf_summary)) },
+            text = { Column {
+                Text(stringResource(R.string.remove_from_shelf_summary))
+                if (book?.isRemote == true) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(checked = removeDownloads, onCheckedChange = { removeDownloads = it })
+                        Text("同时删除本书所有音色的下载")
+                    }
+                    Text("保留的下载仍可在设置 → 下载与存储管理中清理。", style = MaterialTheme.typography.bodySmall)
+                }
+            } },
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val deleteDownloads = book?.isRemote == true && removeDownloads
                         confirmRemove = false
-                        viewModel.removeBook { onBack() }
+                        removeDownloads = false
+                        viewModel.removeBook(deleteDownloads = deleteDownloads) { onBack() }
                     },
                 ) { Text(stringResource(R.string.remove)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRemove = false }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { confirmRemove = false; removeDownloads = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }
 
-    if (cacheDialog) {
-        val pf = prefetchState
-        val runningForThis = pf.running && pf.bookId == bookId
-        val hasAnyCached = chapters.any { it.isCached }
+    if (downloadDialog) {
+        val summary = downloadSummary
         AlertDialog(
-            onDismissRequest = { cacheDialog = false },
-            title = { Text(stringResource(R.string.cache_menu)) },
+            onDismissRequest = { downloadDialog = false },
+            title = { Text("下载当前音色") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (runningForThis) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                stringResource(
-                                    R.string.cache_status_running,
-                                    pf.doneCount,
-                                    pf.totalCount,
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        SectionCard(
-                            onClick = {
-                                cacheDialog = false
-                                viewModel.cancelPrefetch()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                stringResource(R.string.cache_cancel_running),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
-                    } else {
-                        SectionCard(
-                            onClick = {
-                                cacheDialog = false
-                                val fromIndex = chapters.firstOrNull {
-                                    it.completionState != 2
-                                }?.index ?: 0
-                                viewModel.prefetch(fromIndex = fromIndex, count = 20)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                stringResource(R.string.cache_next_20),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
-                        SectionCard(
-                            onClick = {
-                                cacheDialog = false
-                                viewModel.prefetch()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                stringResource(R.string.cache_all_chapters),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(summary.label, style = MaterialTheme.typography.titleMedium)
+                    if (summary.rows.isNotEmpty()) {
+                        Text("已下载 ${summary.completed} · 排队 ${summary.queued} · 暂停 ${summary.paused} · 失败 ${summary.failed}",
+                            style = MaterialTheme.typography.bodySmall)
                     }
-                    if (hasAnyCached) {
-                        SectionCard(
-                            onClick = {
-                                cacheDialog = false
-                                viewModel.clearBookCache()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                stringResource(R.string.cache_clear_book),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
+                    if (summary.activeKeys.isNotEmpty()) {
+                        TextButton(onClick = viewModel::pauseDownloads) { Text("暂停当前音色下载") }
+                    }
+                    if (summary.retryKeys.isNotEmpty()) {
+                        TextButton(onClick = viewModel::resumeDownloads) { Text("继续 / 重试") }
+                    }
+                    TextButton(onClick = {
+                        viewModel.downloadChapters(chapters.firstOrNull { it.completionState != 2 }?.index ?: 0, 20)
+                    }) { Text("下载接下来 20 章") }
+                    TextButton(onClick = { viewModel.downloadChapters() }) { Text("下载全部章节") }
+                    TextButton(onClick = { downloadDialog = false; onOpenDownloads() }) {
+                        Text("管理本书下载与旧音色")
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { cacheDialog = false }) { Text(stringResource(R.string.cancel)) }
-            },
+            confirmButton = { TextButton(onClick = { downloadDialog = false }) { Text("关闭") } },
         )
     }
 
@@ -1555,23 +1443,23 @@ private fun BookQuickActionsRow(actions: List<QuickActionSpec>) {
     if (actions.isEmpty()) return
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         actions.forEach { action ->
             val container = if (action.active) {
-                MaterialTheme.colorScheme.primaryContainer
+                MaterialTheme.colorScheme.surfaceContainerLow
             } else {
-                MaterialTheme.colorScheme.surfaceContainer
+                Color.Transparent
             }
             val content = when {
                 !action.enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                action.active -> MaterialTheme.colorScheme.onPrimaryContainer
+                action.active -> MaterialTheme.colorScheme.onSurface
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             Surface(
                 onClick = action.onClick,
                 enabled = action.enabled,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(8.dp),
                 color = container,
                 contentColor = content,
                 modifier = Modifier.weight(1f),
@@ -1600,6 +1488,72 @@ private fun BookQuickActionsRow(actions: List<QuickActionSpec>) {
 }
 
 @Composable
+private fun BookActionSheetGroup(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+        )
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        content()
+    }
+}
+
+@Composable
+private fun BookActionSheetRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val contentTint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+        destructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = contentTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun HeaderIconButton(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
@@ -1607,12 +1561,12 @@ private fun HeaderIconButton(
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = Color.Black.copy(alpha = 0.28f),
+        color = Color.Transparent,
         modifier = Modifier.size(40.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
             androidx.compose.runtime.CompositionLocalProvider(
-                androidx.compose.material3.LocalContentColor provides Color.White,
+                androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onSurface,
             ) {
                 content()
             }

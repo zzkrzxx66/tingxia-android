@@ -130,6 +130,33 @@ class StreamServerTest(unittest.TestCase):
             self.assertEqual(2, len(outputs))
             self.assertEqual(outputs[0], outputs[1])
 
+    def test_validate_download_url_blocks_non_http_and_local_addresses(self):
+        for bad in (
+            'file:///etc/passwd',
+            'ftp://example.com/a.m4a',
+            'http://127.0.0.1:9999/audio',
+            'http://localhost/audio',
+            'http://169.254.169.254/latest/meta-data/',
+            'http://10.0.0.1/internal',
+        ):
+            with self.subTest(url=bad), self.assertRaises(ValueError):
+                server.validate_download_url(bad)
+        self.assertEqual('https://cdn.example.com/a.m4a', server.validate_download_url('https://cdn.example.com/a.m4a'))
+
+    def test_private_cache_control_when_token_enabled(self):
+        path = self.cache / '1_2_3.m4a'
+        path.write_bytes(b'0123456789')
+        handler = object.__new__(server.Handler)
+        handler.headers = {}
+        handler.wfile = io.BytesIO()
+        headers = {}
+        handler.send_response = lambda status: None
+        handler.send_header = lambda key, value: headers.update({key: value})
+        handler.end_headers = lambda: None
+        with patch.object(server, 'API_TOKEN', 'secret-token'):
+            handler.serve_file(path, True)
+        self.assertEqual('private, max-age=86400', headers['Cache-Control'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -36,8 +36,6 @@ class ChapterOffsetIndex(
         return start + pos
     }
 
-    @Deprecated("Use linearPositionMs", ReplaceWith("linearPositionMs(chapterId, positionMs)"))
-    fun listenedDurationMs(chapterId: Long?, positionMs: Long): Long = linearPositionMs(chapterId, positionMs)
 
     fun contains(chapterId: Long): Boolean = startOffsetById.containsKey(chapterId)
 }

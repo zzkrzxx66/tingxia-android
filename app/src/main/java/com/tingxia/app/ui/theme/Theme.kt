@@ -2,6 +2,7 @@ package com.tingxia.app.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -17,138 +18,136 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.shape.RoundedCornerShape
 
-/**
- * Warm paper, deep ink, forest controls, copper reserved for "in progress".
- *
- * The light scheme is a printed-page white rather than the cool grey Material starts from: this is
- * a listening app for books, and every surface it shows sits next to cover art.
- */
-private val Ink = Color(0xFF1A1A18)
-private val InkMuted = Color(0xFF6B665C)
-private val Canvas = Color(0xFFFAF7F2)
-private val Paper = Color(0xFFFFFDF9)
-private val Mist = Color(0xFFEFE9DF)
-private val Forest = Color(0xFF2C5545)
-private val ForestDeep = Color(0xFF163A2C)
-private val ForestSoft = Color(0xFFDCE8E0)
-private val Copper = Color(0xFFA2603A)
+/** Quiet neutral chrome leaves colour to the books and music. */
+private val Ink = Color(0xFF25382E)
+private val InkMuted = Color(0xFF616A62)
+private val PaperWhite = Color(0xFFF9F8F4)
+private val NeutralLow = Color(0xFFF4F3ED)
+private val NeutralContainer = Color(0xFFEEEEE6)
+private val NeutralHigh = Color(0xFFE7E7E2)
+private val NeutralHighest = Color(0xFFDEDED8)
+private val Action = Color(0xFF25382E)
+private val ActionInk = Color(0xFF25382E)
+private val ActionContainer = Color(0xFFE7E7E2)
+private val Graphite = Color(0xFF51564F)
 
-private val Night = Color(0xFF121311)
-private val NightElevated = Color(0xFF1A1B18)
-private val NightVariant = Color(0xFF262823)
-private val Bone = Color(0xFFE9E5DC)
-private val BoneMuted = Color(0xFFA8A49A)
-private val Mint = Color(0xFFA6CDB8)
-private val MintDim = Color(0xFF23422F)
-private val CopperLight = Color(0xFFDBA070)
+private val StudioBlack = Color(0xFF131715)
+private val StudioSurface = Color(0xFF171C19)
+private val StudioLow = Color(0xFF1C221F)
+private val StudioContainer = Color(0xFF222925)
+private val StudioHigh = Color(0xFF2A322D)
+private val StudioHighest = Color(0xFF343D37)
+private val Chalk = Color(0xFFECEEE8)
+private val ChalkMuted = Color(0xFFA3ABA4)
+private val ActionDark = Color(0xFFECEEE8)
+private val ActionDarkContainer = Color(0xFF2E3631)
 
 private val LightColors = lightColorScheme(
-    primary = Forest,
-    onPrimary = Color(0xFFFDFCF8),
-    primaryContainer = ForestSoft,
-    onPrimaryContainer = ForestDeep,
-    secondary = Copper,
-    onSecondary = Color(0xFFFDFCF8),
-    secondaryContainer = Color(0xFFF3E4D6),
-    onSecondaryContainer = Color(0xFF4E2C15),
-    tertiary = Color(0xFF4A6672),
-    onTertiary = Color(0xFFFDFCF8),
-    background = Canvas,
+    primary = Action,
+    onPrimary = Color.White,
+    primaryContainer = ActionContainer,
+    onPrimaryContainer = ActionInk,
+    secondary = Graphite,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE8EBE3),
+    onSecondaryContainer = Color(0xFF30372F),
+    tertiary = Color(0xFF4A5868),
+    onTertiary = Color.White,
+    background = PaperWhite,
     onBackground = Ink,
-    surface = Paper,
+    surface = PaperWhite,
     onSurface = Ink,
-    surfaceVariant = Mist,
+    surfaceVariant = NeutralContainer,
     onSurfaceVariant = InkMuted,
-    surfaceTint = Forest,
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFBF8F3),
-    surfaceContainer = Color(0xFFF5F0E8),
-    surfaceContainerHigh = Color(0xFFEFE9DF),
-    surfaceContainerHighest = Color(0xFFE8E1D5),
-    outline = Color(0xFFB9B2A6),
-    outlineVariant = Color(0xFFE2DBCF),
-    error = Color(0xFF9F3B32),
-    onError = Color(0xFFFDFCF8),
-    errorContainer = Color(0xFFF7DFDA),
-    onErrorContainer = Color(0xFF6E241D),
-    inverseSurface = Color(0xFF2E2E2A),
-    inverseOnSurface = Color(0xFFF5F0E8),
-    inversePrimary = Mint,
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = PaperWhite,
+    surfaceContainerLow = NeutralLow,
+    surfaceContainer = NeutralContainer,
+    surfaceContainerHigh = NeutralHigh,
+    surfaceContainerHighest = NeutralHighest,
+    outline = Color(0xFFBDBFB4),
+    outlineVariant = Color(0xFFE0E2D9),
+    error = Color(0xFFD72C2C),
+    onError = Color.White,
+    errorContainer = Color(0xFFFDE8E8),
+    onErrorContainer = Color(0xFF7F1D1D),
+    inverseSurface = Color(0xFF1C1C20),
+    inverseOnSurface = Chalk,
+    inversePrimary = ActionDark,
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Mint,
-    onPrimary = Color(0xFF0F2419),
-    primaryContainer = MintDim,
-    onPrimaryContainer = Color(0xFFD3E8DB),
-    secondary = CopperLight,
-    onSecondary = Color(0xFF38190A),
-    secondaryContainer = Color(0xFF52321D),
-    onSecondaryContainer = Color(0xFFF6D5BB),
-    tertiary = Color(0xFFA4C6D4),
-    onTertiary = Color(0xFF152F3A),
-    background = Night,
-    onBackground = Bone,
-    surface = NightElevated,
-    onSurface = Bone,
-    surfaceVariant = NightVariant,
-    onSurfaceVariant = BoneMuted,
-    surfaceTint = Mint,
-    surfaceContainerLowest = Color(0xFF0D0E0C),
-    surfaceContainerLow = Color(0xFF161816),
-    surfaceContainer = NightElevated,
-    surfaceContainerHigh = Color(0xFF1F211D),
-    surfaceContainerHighest = NightVariant,
-    outline = Color(0xFF6E6A61),
-    outlineVariant = Color(0xFF35372F),
-    error = Color(0xFFF2B8B2),
-    onError = Color(0xFF5F1611),
-    errorContainer = Color(0xFF8C2C24),
-    onErrorContainer = Color(0xFFFBDDD9),
-    inverseSurface = Bone,
-    inverseOnSurface = Night,
-    inversePrimary = Forest,
+    primary = ActionDark,
+    onPrimary = Color(0xFF131715),
+    primaryContainer = ActionDarkContainer,
+    onPrimaryContainer = Color(0xFFECEEE8),
+    secondary = Color(0xFFB3BCB4),
+    onSecondary = Color(0xFF171C19),
+    secondaryContainer = Color(0xFF2B332E),
+    onSecondaryContainer = Color(0xFFDFE5DF),
+    tertiary = Color(0xFFA2B6C8),
+    onTertiary = Color(0xFF162432),
+    background = StudioBlack,
+    onBackground = Chalk,
+    surface = StudioSurface,
+    onSurface = Chalk,
+    surfaceVariant = StudioContainer,
+    onSurfaceVariant = ChalkMuted,
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color(0xFF0D100E),
+    surfaceContainerLow = StudioLow,
+    surfaceContainer = StudioContainer,
+    surfaceContainerHigh = StudioHigh,
+    surfaceContainerHighest = StudioHighest,
+    outline = Color(0xFF525A54),
+    outlineVariant = Color(0xFF2C332F),
+    error = Color(0xFFFF6B6B),
+    onError = Color(0xFF5F1414),
+    errorContainer = Color(0xFF4A1818),
+    onErrorContainer = Color(0xFFFFDAD6),
+    inverseSurface = Chalk,
+    inverseOnSurface = StudioSurface,
+    inversePrimary = Action,
 )
 
-// Chinese text carries its own side bearings, so extra letter spacing (which Material's Latin
-// defaults add) just makes it look loose and machine-set. Everything here sits at 0 or tighter.
+// Clean modern sans-serif hierarchy with zero artificial tracking for CJK and tabular figures
+// for timestamps, counters, and durations.
 private const val UI_SANS_FEATURES = "tnum"
 
 private val TingXiaTypography = Typography(
     displayLarge = TextStyle(
-        fontFamily = FontFamily.Serif,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        lineHeight = 36.sp,
-        letterSpacing = (-0.4).sp,
+        fontSize = 30.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.5).sp,
     ),
     headlineSmall = TextStyle(
         fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.2).sp,
+        fontWeight = FontWeight.Normal,
+        fontSize = 28.sp,
+        lineHeight = 38.sp,
+        letterSpacing = 0.sp,
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.2).sp,
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 19.sp,
+        lineHeight = 27.sp,
+        letterSpacing = 0.sp,
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 16.sp,
-        lineHeight = 24.sp,
+        lineHeight = 22.sp,
         letterSpacing = 0.sp,
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
+        fontSize = 15.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.sp,
     ),
@@ -156,23 +155,21 @@ private val TingXiaTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 24.sp,
+        lineHeight = 23.sp,
         letterSpacing = 0.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
-        lineHeight = 22.sp,
+        lineHeight = 20.sp,
         letterSpacing = 0.sp,
     ),
-    // Durations, counters and percentages live in the small slots, so they get tabular figures:
-    // otherwise 1 is narrower than 8 and every ticking number nudges the layout.
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 18.sp,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
         letterSpacing = 0.sp,
         fontFeatureSettings = UI_SANS_FEATURES,
     ),
@@ -195,20 +192,17 @@ private val TingXiaTypography = Typography(
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
         letterSpacing = 0.sp,
         fontFeatureSettings = UI_SANS_FEATURES,
     ),
 )
 
-/**
- * Type reserved for the books themselves. A serif for titles is the cheapest honest signal that
- * this app is about books, and it keeps titles from blending into the surrounding UI labels.
- */
+/** Crisp sans-serif title tokens for media items across shelves and players. */
 object BookType {
     val title = TextStyle(
-        fontFamily = FontFamily.Serif,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 20.sp,
@@ -216,63 +210,55 @@ object BookType {
     )
     val titleLarge = TextStyle(
         fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 30.sp,
+        fontWeight = FontWeight.Normal,
+        fontSize = 26.sp,
+        lineHeight = 34.sp,
         letterSpacing = (-0.2).sp,
     )
 }
 
-/**
- * Three radii, not five: 8 for anything badge-sized, 14 for cards and artwork, 28 for things that
- * float over the page. A ladder with a step every 4dp reads as indecision, not craft.
- */
+/** Controls and grouped surfaces share a compact radius; artwork keeps a book-like edge. */
 private val TingXiaShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
+    extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    medium = RoundedCornerShape(10.dp),
+    large = RoundedCornerShape(12.dp),
+    extraLarge = RoundedCornerShape(16.dp),
 )
 
-/** Corner radii for artwork, which tracks the container it sits in. */
+/** Corner radii for artwork, proportional to thumbnail vs hero scale. */
 object CoverCorner {
-    val Mini = 8.dp
-    val Grid = 12.dp
-    val Card = 12.dp
-    val Detail = 14.dp
-    val Hero = 14.dp
+    val Mini = 4.dp
+    val Grid = 3.dp
+    val Card = 4.dp
+    val Detail = 4.dp
+    val Hero = 5.dp
 }
 
-/** Portrait book artwork is 3:4; square is reserved for chrome-sized thumbnails. */
+/** Portrait book artwork is 3:4; square is reserved for music and chrome thumbnails. */
 const val COVER_RATIO_PORTRAIT = 0.75f
 
-/** Muted cover fallbacks with enough hue variety to keep the shelf scannable. */
+/** Restrained studio cover fallbacks when remote or embedded artwork is absent. */
 val CoverPalette = listOf(
-    Color(0xFF315E4B),
-    Color(0xFF526C78),
-    Color(0xFF745866),
-    Color(0xFF75612F),
-    Color(0xFF74513E),
-    Color(0xFF3F6261),
-    Color(0xFF555B75),
-    Color(0xFF53613F),
+    Color(0xFF454A43),
+    Color(0xFF54524D),
+    Color(0xFF424D4D),
+    Color(0xFF5B5149),
+    Color(0xFF4B5057),
+    Color(0xFF57504F),
+    Color(0xFF4C544A),
+    Color(0xFF50514D),
 )
 
-/** Material You wallpaper colours only exist from Android 12; older devices keep the forest palette. */
 val dynamicColorSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-/**
- * Scrim laid over the blurred cover artwork behind immersive headers and the
- * player, so foreground text keeps its contrast regardless of the artwork.
- */
 val LocalAppDarkTheme = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 val playerScrim: Color
     @Composable get() = if (LocalAppDarkTheme.current) {
-        Color.Black.copy(alpha = 0.55f)
+        Color.Black.copy(alpha = 0.56f)
     } else {
-        Color(0xFF0E1512).copy(alpha = 0.42f)
+        Color(0xFF0A0A0D).copy(alpha = 0.46f)
     }
 
 @Composable
@@ -289,11 +275,11 @@ fun TingXiaTheme(
         else -> LightColors
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalAppDarkTheme provides darkTheme) {
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = TingXiaTypography,
-        shapes = TingXiaShapes,
-        content = content,
-    )
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = TingXiaTypography,
+            shapes = TingXiaShapes,
+            content = content,
+        )
     }
 }

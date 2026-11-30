@@ -30,8 +30,10 @@ import java.io.File
 private val accentCache = LruCache<String, Color>(128)
 
 @Composable
-fun rememberCoverAccent(coverPath: String?): Color {
-    val fallback = MaterialTheme.colorScheme.primary
+fun rememberCoverAccent(
+    coverPath: String?,
+    fallback: Color = MaterialTheme.colorScheme.primary,
+): Color {
     val dark = LocalAppDarkTheme.current
     val context = LocalContext.current
     if (coverPath.isNullOrBlank()) return fallback

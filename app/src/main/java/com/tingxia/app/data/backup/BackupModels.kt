@@ -7,6 +7,7 @@ data class BackupDocument(
     val exportedAt: Long,
     val settings: PreferencesSnapshot,
     val books: List<BackupBook>,
+    val music: BackupMusic = BackupMusic(),
 )
 
 data class BackupBook(
@@ -44,6 +45,7 @@ data class BackupBook(
     val remoteUpdateCheckedAt: Long = 0L,
     val remoteNewChapterCount: Int = 0,
     val listening: List<BackupListening> = emptyList(),
+    val coverData: String? = null,
 )
 
 data class BackupListening(val dayStartMs: Long, val listenedMs: Long)
@@ -80,4 +82,8 @@ data class BackupRestoreResult(
     val restoredChapters: Int,
     val restoredBookmarks: Int,
     val skippedBooks: Int,
+    val restoredMusicTracks: Int = 0,
+    val restoredMusicPlaylists: Int = 0,
+    val settingsRestored: Boolean = true,
+    val warnings: List<String> = emptyList(),
 )

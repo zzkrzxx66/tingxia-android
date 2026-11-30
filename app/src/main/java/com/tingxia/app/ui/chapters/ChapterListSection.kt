@@ -208,6 +208,9 @@ fun ChapterSelectionBar(
     /** Single-chapter rename, offered only when exactly one chapter is selected. */
     onRenameSingle: (() -> Unit)? = null,
 ) {
+    var confirmDelete by remember(selectedCount) { mutableStateOf(false) }
+    if (confirmDelete) com.tingxia.app.ui.components.DeleteDownloadsDialog(selectedCount,
+        onConfirm = { confirmDelete = false; onClearCache() }, onDismiss = { confirmDelete = false })
     Column(modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onCancel) {
@@ -231,7 +234,7 @@ fun ChapterSelectionBar(
                     TextButton(onClick = onCache) { Text(stringResource(R.string.cache_selected)) }
                 }
                 item {
-                    TextButton(onClick = onClearCache) {
+                    TextButton(onClick = { confirmDelete = true }) {
                         Text(stringResource(R.string.cache_clear_selected))
                     }
                 }

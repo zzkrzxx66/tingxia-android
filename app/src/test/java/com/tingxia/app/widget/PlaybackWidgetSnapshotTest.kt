@@ -39,6 +39,11 @@ class PlaybackWidgetSnapshotTest {
         val panel = widgetCoverSpec(slotWidthDp = 120, slotHeightDp = 160)
         assertEquals(440, panel.heightPx) // round(330 * 160 / 120)
         assertEquals(14f * 330 / 120, panel.radiusPx, 0.01f)
+
+        // Extreme vertical resize must stay safely below RemoteViews' Binder bitmap budget.
+        val stretched = widgetCoverSpec(slotWidthDp = 120, slotHeightDp = 640)
+        assertTrue("heightPx=${stretched.heightPx}", stretched.heightPx <= 520)
+        assertTrue("bytes=${stretched.widthPx * stretched.heightPx * 4}", stretched.widthPx * stretched.heightPx * 4 <= 700_000)
     }
 
     @Test

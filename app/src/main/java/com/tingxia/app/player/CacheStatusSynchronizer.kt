@@ -10,12 +10,14 @@ internal class CacheStatusSynchronizer(
     private val entries: suspend () -> List<ChapterCacheEntry>,
     private val isFullyCached: (String) -> Boolean,
     private val update: suspend (ChapterCacheEntry, Boolean) -> Unit,
+    private val isProtected: (String) -> Boolean = { true },
 ) {
     private val mutex = Mutex()
 
     suspend fun refresh() = mutex.withLock {
         entries().forEach { entry ->
-            val cached = isFullyCached(FqEndpoints.cacheKey(entry.audioBookId, entry.itemId, entry.toneId))
+            val key = FqEndpoints.cacheKey(entry.audioBookId, entry.itemId, entry.toneId)
+            val cached = isFullyCached(key) && isProtected(key)
             if (cached != entry.isCached) update(entry, cached)
         }
     }

@@ -12,6 +12,17 @@ import org.junit.Test
 
 class BackupCodecTest {
     @Test
+    fun olderBackupWithoutNewPreferencesDecodesAsUnspecified() {
+        val settings = PreferencesSnapshot(ThemeMode.SYSTEM, 1f, ShelfSort.RECENT, ShelfFilter.ALL, PlaybackErrorPolicy.STOP)
+        for (version in 1..3) {
+            val decoded = BackupCodec.decode(BackupCodec.encode(BackupDocument(version, 1L, settings, emptyList())))
+            assertNull(decoded.settings.downloadWifiOnly)
+            assertNull(decoded.settings.downloadSaveText)
+            assertNull(decoded.settings.musicLyricFontSize)
+        }
+    }
+
+    @Test
     fun roundTrip_preservesLibraryMetadataAndSettings() {
         val source = BackupDocument(
             formatVersion = BackupCodec.CURRENT_FORMAT_VERSION,
@@ -25,6 +36,9 @@ class BackupCodecTest {
                 readingFontSize = 22f,
                 shelfListView = true,
                 updateCheckEnabled = false,
+                downloadWifiOnly = true,
+                downloadSaveText = false,
+                musicLyricFontSize = 26,
             ),
             books = listOf(
                 BackupBook(
@@ -47,6 +61,7 @@ class BackupCodecTest {
                     skipIntroMs = 10_000L,
                     skipOutroMs = 20_000L,
                     coverUri = "content://cover",
+                    coverData = "cG9ydGFibGUtY292ZXI=",
                     chapters = listOf(
                         BackupChapter(
                             key = "stable-key",
@@ -148,5 +163,17 @@ class BackupCodecTest {
     @Test fun deeplyNestedInputIsRejectedBeforeStackOverflow() {
         val json = "[".repeat(200) + "0" + "]".repeat(200)
         assertTrue(runCatching { BackupCodec.decode(json) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun decode_rejectsNonFiniteNumbersFileUrisAndUnknownSourceTypes() {
+        val baseSettings = """{"themeMode":"SYSTEM","defaultSpeed":1.0,"shelfSort":"RECENT","shelfFilter":"ALL","playbackErrorPolicy":"STOP"}"""
+        val nonFinite = """{"formatVersion":3,"exportedAt":1e309,"settings":$baseSettings,"books":[]}"""
+        assertTrue(runCatching { BackupCodec.decode(nonFinite) }.exceptionOrNull() is IllegalArgumentException)
+
+        val badSource = """{"formatVersion":3,"exportedAt":0,"settings":$baseSettings,"books":[{"title":"t","rootUri":"content://a","totalDurationMs":0,"lastPlayedAt":0,"currentPositionMs":0,"listenedDurationMs":0,"createdAt":0,"sourceType":"EVIL","chapters":[],"bookmarks":[]}]}"""
+        assertTrue(runCatching { BackupCodec.decode(badSource) }.exceptionOrNull() is IllegalArgumentException)
+
+        val fileChapter = """{"formatVersion":3,"exportedAt":0,"settings":$baseSettings,"books":[{"title":"t","rootUri":"content://a","totalDurationMs":0,"lastPlayedAt":0,"currentPositionMs":0,"listenedDurationMs":0,"createdAt":0,"sourceType":"LOCAL","chapters":[{"key":"k","title":"c","uri":"file:///data/data/com.tingxia.app/secret","relativePath":"a.mp3","fileName":"a.mp3","fileSize":1,"durationMs":10,"index":0}],"bookmarks":[]}]}"""
+        assertTrue(runCatching { BackupCodec.decode(fileChapter) }.exceptionOrNull() is IllegalArgumentException)
     }
 }

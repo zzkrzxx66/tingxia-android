@@ -36,6 +36,31 @@ class OnlineBookIntegrityTest {
     @After
     fun tearDown() = db.close()
 
+    @Test fun sharedCoverSurvivesRemovalAndIsDeletedAfterLastReference() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val covers = context.filesDir.resolve("covers").apply { mkdirs() }
+        val sharedCover = java.io.File.createTempFile("shared-cover-", ".jpg", covers)
+        try {
+            val first = remoteBook(tone = "1")
+            val second = remoteBook(tone = "2")
+            val third = remoteBook(tone = "3")
+            listOf(first, second, third).forEach { db.bookDao().updateCover(it, sharedCover.path) }
+
+            repository.removeBook(first)
+            assertTrue(sharedCover.isFile)
+            assertEquals(sharedCover.path, db.bookDao().getBook(second)!!.coverPath)
+
+            repository.updateBookCover(second, null)
+            assertTrue(sharedCover.isFile)
+            assertEquals(sharedCover.path, db.bookDao().getBook(third)!!.coverPath)
+
+            repository.removeBook(third)
+            assertFalse(sharedCover.exists())
+        } finally {
+            sharedCover.delete()
+        }
+    }
+
 
     @Test fun lateDurationAndCatalogueResultsCannotMutateSwitchedVoice() = runBlocking {
         val bookId = remoteBook(tone = "5")
@@ -53,7 +78,7 @@ class OnlineBookIntegrityTest {
 
     @Test fun listeningAccumulatesAtomicallyIntoOneRowPerDay() = runBlocking {
         val bookId = remoteBook()
-        val stats = com.tingxia.app.data.repo.StatsRepository(db.listenSessionDao(), db.bookDao())
+        val stats = com.tingxia.app.data.repo.StatsRepository(db.listenSessionDao(), db.bookDao(), db)
         val noon = com.tingxia.app.data.repo.StatsRepository.dayStartMs(System.currentTimeMillis()) + 3600000L
         stats.recordListening(bookId, 500, noon)
         stats.recordListening(bookId, 600, noon)

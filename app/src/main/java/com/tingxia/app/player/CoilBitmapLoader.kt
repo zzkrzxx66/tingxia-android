@@ -145,7 +145,7 @@ class CoilBitmapLoader(
             is ArtworkRequestCache.Lookup.Started -> {
                 scope.launch(Dispatchers.IO) {
                     try {
-                        val decoded = BitmapFactory.decodeByteArray(data, 0, data.size)
+                        val decoded = decodeScaledBitmap(data)
                         if (decoded != null) {
                             requestCache.completeSuccess(cacheKey, flightKey, decoded)
                             lookup.future.set(decoded)
@@ -223,7 +223,7 @@ class CoilBitmapLoader(
                     try {
                         val loaded = runCatching {
                             when {
-                                data != null -> BitmapFactory.decodeByteArray(data, 0, data.size)
+                                data != null -> decodeScaledBitmap(data)
                                 uri != null -> fetchWithCoil(uri)
                                 else -> null
                             }
@@ -251,6 +251,32 @@ class CoilBitmapLoader(
 
     private fun byteCacheKey(data: ByteArray): String =
         "bytes:${data.size}:${data.contentHashCode()}"
+
+    private fun decodeScaledBitmap(data: ByteArray, maxSizePx: Int = ARTWORK_SIZE_PX): Bitmap? {
+        if (data.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0) return null
+        var sampleSize = 1
+        while (width / (sampleSize * 2) >= maxSizePx && height / (sampleSize * 2) >= maxSizePx) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(data, 0, data.size, opts) ?: return null
+        val longest = maxOf(decoded.width, decoded.height)
+        if (longest <= maxSizePx) return decoded
+        val scale = maxSizePx.toFloat() / longest
+        val scaledW = (decoded.width * scale).toInt().coerceAtLeast(1)
+        val scaledH = (decoded.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(decoded, scaledW, scaledH, true)
+        if (scaled !== decoded) decoded.recycle()
+        return scaled
+    }
 
     private suspend fun fetchWithCoil(uri: Uri): Bitmap? {
         val raw = uri.toString()

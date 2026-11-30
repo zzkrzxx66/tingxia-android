@@ -1,5 +1,17 @@
 package com.tingxia.app.ui.shelf
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import kotlinx.coroutines.launch
+
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.font.FontFamily
+
+import com.tingxia.app.ui.components.AppIcons
+
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,7 +66,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.Icons.Outlined
+import androidx.compose.material3.TextButton
+import com.tingxia.app.ui.components.LibraryWelcome
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -66,6 +81,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -130,10 +146,15 @@ fun ShelfScreen(
     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    var sortMenu by remember { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var importMenu by remember { mutableStateOf(false) }
     val isListView by viewModel.isListView.collectAsStateWithLifecycle()
     val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(error) {
         error?.let {
@@ -156,51 +177,41 @@ fun ShelfScreen(
     Scaffold(
         modifier = Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                modifier = Modifier.padding(horizontal = 8.dp),
                 scrollBehavior = topBarScrollBehavior,
                 title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineSmall,
-                        )
-                        Text(
-                            stringResource(R.string.shelf_book_count, books.size),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(stringResource(R.string.nav_shelf), style = MaterialTheme.typography.headlineSmall)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                     scrolledContainerColor = MaterialTheme.colorScheme.surface,
                 ),
                 actions = {
-                    Box {
-                        Surface(
-                            onClick = { importMenu = true },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.height(32.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 10.dp, end = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    stringResource(R.string.import_short),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                    IconButton(onClick = {
+                        searchOpen = !searchOpen
+                        if (searchOpen) {
+                            scope.launch {
+                                if (isListView) listState.scrollToItem(0) else gridState.scrollToItem(0)
                             }
+                        } else {
+                            viewModel.setQuery("")
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                        }
+                    }) {
+                        Icon(AppIcons.Search, contentDescription = "搜索书架", modifier = Modifier.size(22.dp))
+                    }
+                    Box {
+                        IconButton(onClick = { importMenu = true }) {
+                            Icon(
+                                AppIcons.Add,
+                                contentDescription = stringResource(R.string.import_short),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(24.dp),
+                            )
                         }
                         DropdownMenu(
                             expanded = importMenu,
@@ -228,41 +239,9 @@ fun ShelfScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.width(2.dp))
-                    Box {
-                        IconButton(onClick = { sortMenu = true }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Sort,
-                                contentDescription = stringResource(R.string.sort_books),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                            listOf(
-                                ShelfSort.RECENT to stringResource(R.string.sort_recent_playback),
-                                ShelfSort.IMPORTED to stringResource(R.string.sort_recent_import),
-                                ShelfSort.TITLE to stringResource(R.string.book_title),
-                                ShelfSort.PROGRESS to stringResource(R.string.progress),
-                            ).forEach { (value, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    leadingIcon = {
-                                        if (sort == value) {
-                                            Icon(Icons.Default.Check, contentDescription = null)
-                                        }
-                                    },
-                                    onClick = {
-                                        viewModel.setSort(value)
-                                        sortMenu = false
-                                    },
-                                )
-                            }
-                        }
-                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
-                            Icons.Default.Settings,
+                            AppIcons.Settings,
                             contentDescription = stringResource(R.string.settings),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp),
@@ -284,7 +263,7 @@ fun ShelfScreen(
                     // for an empty state, leaving no way back to 全部. The "no match" message is a
                     // row inside the grid instead, underneath the chips.
                     if (books.isEmpty() && !importing && recent == null &&
-                        query.isBlank() && filter == ShelfFilter.ALL
+                        query.isBlank() && filter == ShelfFilter.ALL && !searchOpen
                     ) {
                         EmptyShelf(
                             filtered = false,
@@ -293,23 +272,24 @@ fun ShelfScreen(
                         )
                     } else if (isListView) {
                         LazyColumn(
+                            state = listState,
                             contentPadding = PaddingValues(
-                                start = 20.dp,
-                                end = 20.dp,
+                                start = 24.dp,
+                                end = 24.dp,
                                 top = 6.dp,
                                 bottom = 24.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            item(key = "search_bar") {
+                            if (searchOpen || query.isNotBlank()) item(key = "search_bar") {
                                 TxSearchField(
                                     value = query,
                                     onValueChange = viewModel::setQuery,
                                     placeholder = stringResource(R.string.search_books_hint),
                                     onClear = { viewModel.setQuery("") },
                                     clearContentDescription = stringResource(R.string.clear_search),
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -333,6 +313,7 @@ fun ShelfScreen(
                                     showReauthFilter = hasReauthBooks,
                                     onFilterChange = viewModel::setFilter,
                                     isListView = isListView,
+                                    sort = sort, onSortChange = viewModel::setSort,
                                     onToggleView = { viewModel.setListView(!isListView) },
                                 )
                             }
@@ -370,10 +351,11 @@ fun ShelfScreen(
                             else -> 6
                         }
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Fixed(columns),
                             contentPadding = PaddingValues(
-                                start = 20.dp,
-                                end = 20.dp,
+                                start = 24.dp,
+                                end = 24.dp,
                                 top = 6.dp,
                                 bottom = 24.dp,
                             ),
@@ -381,14 +363,14 @@ fun ShelfScreen(
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            item(key = "search_bar", span = { GridItemSpan(maxLineSpan) }) {
+                            if (searchOpen || query.isNotBlank()) item(key = "search_bar", span = { GridItemSpan(maxLineSpan) }) {
                                 TxSearchField(
                                     value = query,
                                     onValueChange = viewModel::setQuery,
                                     placeholder = stringResource(R.string.search_books_hint),
                                     onClear = { viewModel.setQuery("") },
                                     clearContentDescription = stringResource(R.string.clear_search),
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -415,6 +397,7 @@ fun ShelfScreen(
                                     showReauthFilter = hasReauthBooks,
                                     onFilterChange = viewModel::setFilter,
                                     isListView = isListView,
+                                    sort = sort, onSortChange = viewModel::setSort,
                                     onToggleView = { viewModel.setListView(!isListView) },
                                 )
                             }
@@ -492,28 +475,16 @@ private fun EmptyShelf(
     onImport: () -> Unit,
     onGoOnline: () -> Unit,
 ) {
-    EmptyState(
-        icon = Icons.AutoMirrored.Filled.LibraryBooks,
-        title = stringResource(if (filtered) R.string.no_matching_books else R.string.empty_shelf),
-        body = stringResource(
-            if (filtered) R.string.adjust_search_or_filter else R.string.empty_shelf_hint,
-        ),
-        // Filtered: a row inside the grid, so it takes only the height it needs.
-        modifier = if (filtered) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
-        action = if (filtered) null else {
-            {
-                Button(onClick = onImport, shape = MaterialTheme.shapes.medium) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.empty_shelf_action))
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = onGoOnline, shape = MaterialTheme.shapes.medium) {
-                    Text(stringResource(R.string.empty_shelf_online_action))
-                }
-            }
-        },
-    )
+    if (filtered) {
+        EmptyState(
+            icon = Icons.AutoMirrored.Filled.LibraryBooks,
+            title = stringResource(R.string.no_matching_books),
+            body = stringResource(R.string.adjust_search_or_filter),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    } else {
+        LibraryWelcome(onImport = onImport, onBrowse = onGoOnline)
+    }
 }
 
 @Composable
@@ -539,7 +510,7 @@ private fun BookGridItem(
         onClick = onClick,
         framed = true,
         titleStyle = BookType.title.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-        coverElevation = 2.dp,
+        coverElevation = 0.dp,
         overlay = {
             if (book.needsReauth && !book.isRemote) {
                 Surface(
@@ -559,35 +530,36 @@ private fun BookGridItem(
                     )
                 }
             }
-            // Artwork is unpredictable, so the bottom band gets a slim scrim: enough to keep the
-            // progress hairline and play disc legible without darkening half the cover.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .clip(
-                        RoundedCornerShape(
-                            bottomStart = CoverCorner.Grid,
-                            bottomEnd = CoverCorner.Grid,
+            // Only darken the bottom edge when a progress bar or active play control needs contrast.
+            if (isCurrent || (book.lastPlayedAt > 0 && book.totalDurationMs > 0)) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(if (isCurrent) 42.dp else 22.dp)
+                        .clip(
+                            RoundedCornerShape(
+                                bottomStart = CoverCorner.Grid,
+                                bottomEnd = CoverCorner.Grid,
+                            ),
+                        )
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                1f to Color.Black.copy(alpha = if (isCurrent) 0.36f else 0.24f),
+                            ),
                         ),
-                    )
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.30f),
-                        ),
-                    ),
-            )
-            if (!book.needsReauth) {
-                // One-tap continue straight from the shelf; when this book is the active session,
-                // the disc takes the cover's accent colour instead of adding a second badge at TopStart.
+                )
+            }
+            if (isCurrent && !book.needsReauth) {
+                // Keep inactive book covers clean and unobstructed; only the live book carries
+                // an on-artwork play/pause toggle so the active session stands out immediately.
                 ShelfPlayButton(
                     onClick = onPlay,
                     isPlaying = isPlaying,
-                    isCurrent = isCurrent,
+                    isCurrent = true,
                     size = playSize,
-                    hitTargetSize = 38.dp,
+                    hitTargetSize = 48.dp,
                     accent = accent,
                     onArtwork = true,
                     contentDescription = stringResource(R.string.shelf_play_book, book.title),
@@ -628,14 +600,12 @@ private fun BookListItem(
     modifier: Modifier = Modifier,
 ) {
     val accent = rememberCoverAccent(book.coverPath)
-    SectionCard(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = modifier.fillMaxWidth(),
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box {
@@ -751,6 +721,7 @@ private fun BookListItem(
                 )
             }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -762,89 +733,81 @@ private fun sortLabel(sort: ShelfSort): String = when (sort) {
     ShelfSort.PROGRESS -> stringResource(R.string.progress)
 }
 
-/** A compact, cover-tinted resume card with progress grouped under the book title. */
+/** The last book is an editorial lead, with artwork separate from the controls. */
 @Composable
-private fun ContinueListeningBar(
-    book: Book,
-    remainingMs: Long?,
-    onOpen: () -> Unit,
-    onPlay: () -> Unit,
-) {
+private fun ContinueListeningBar(book: Book, remainingMs: Long?, onOpen: () -> Unit, onPlay: () -> Unit) {
+    val dark = LocalAppDarkTheme.current
     val accent = rememberCoverAccent(book.coverPath)
-    val surface = MaterialTheme.colorScheme.surface
-    val tint = if (LocalAppDarkTheme.current) 0.12f else 0.07f
-    Surface(
-        onClick = onOpen,
-        shape = RoundedCornerShape(20.dp),
-        color = surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(0.5.dp, accent.copy(alpha = 0.16f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val actionColor = lerp(accent, MaterialTheme.colorScheme.onSurface, if (dark) 0.15f else 0.45f)
+    Column {
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Row(
-            modifier = Modifier
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(lerp(surface, accent, tint), lerp(surface, accent, tint / 3f)),
-                    ),
-                )
-                .padding(12.dp),
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpen)
+                .padding(vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BookCover(
-                title = book.title,
-                coverPath = book.coverPath,
-                size = 50.dp,
-                ratio = COVER_RATIO_PORTRAIT,
-                corner = CoverCorner.Mini,
-                framed = true,
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    stringResource(R.string.shelf_continue_title),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    "上次收听",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     book.title,
-                    style = BookType.title.copy(fontSize = 17.sp, lineHeight = 23.sp),
-                    maxLines = 1,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 23.sp,
+                    lineHeight = 30.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(5.dp))
                 Text(
-                    stringResource(
-                        R.string.shelf_continue_progress,
-                        (book.progressFraction * 100).toInt(),
-                        remainingMs?.let(::formatDuration) ?: "--:--",
-                    ),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    "已听 ${(book.progressFraction * 100).toInt()}%" +
+                        (remainingMs?.let { " · 剩余 ${formatDuration(it)}" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (book.lastPlayedAt > 0 && book.totalDurationMs > 0) {
+                if (book.totalDurationMs > 0) {
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(
                         progress = { book.progressFraction },
-                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                        modifier = Modifier
+                            .fillMaxWidth(0.84f)
+                            .height(2.5.dp)
+                            .clip(CircleShape),
                         color = accent,
-                        trackColor = accent.copy(alpha = 0.16f),
+                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                         strokeCap = StrokeCap.Butt,
                         gapSize = 0.dp,
                         drawStopIndicator = {},
                     )
                 }
+                Row(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(onClick = onPlay),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp), tint = actionColor)
+                    Spacer(Modifier.width(6.dp))
+                    Text("继续播放", style = MaterialTheme.typography.labelLarge, color = actionColor)
+                }
             }
-            Spacer(Modifier.width(12.dp))
-            ShelfPlayButton(
-                onClick = onPlay,
-                accent = accent,
-                contentDescription = stringResource(R.string.shelf_play_book, book.title),
+            Spacer(Modifier.width(20.dp))
+            BookCover(
+                title = book.title,
+                coverPath = book.coverPath,
+                size = 76.dp,
+                ratio = COVER_RATIO_PORTRAIT,
+                corner = 3.dp,
+                framed = true,
             )
         }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -855,8 +818,11 @@ private fun ShelfFilterRow(
     showReauthFilter: Boolean,
     onFilterChange: (ShelfFilter) -> Unit,
     isListView: Boolean,
+    sort: ShelfSort,
+    onSortChange: (ShelfSort) -> Unit,
     onToggleView: () -> Unit,
 ) {
+    var optionsOpen by remember { mutableStateOf(false) }
     val filterOptions = buildList {
         add(ShelfFilter.ALL to stringResource(R.string.filter_all))
         add(ShelfFilter.NOT_STARTED to stringResource(R.string.filter_not_started))
@@ -878,35 +844,24 @@ private fun ShelfFilterRow(
             contentPadding = PaddingValues(end = 4.dp),
         ) {
             items(filterOptions, key = { it.first.name }) { (value, label) ->
-                FilterChip(
-                    selected = filter == value,
-                    onClick = { onFilterChange(value) },
-                    shape = CircleShape,
-                    border = null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = Color.Transparent,
-                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                    label = {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (filter == value) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                        )
-                    },
-                )
+                TxChip(label = label, selected = filter == value, onClick = { onFilterChange(value) })
             }
         }
-        IconButton(onClick = onToggleView) {
-            Icon(
-                if (isListView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
-                contentDescription = stringResource(if (isListView) R.string.view_grid else R.string.view_list),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
-            )
+        Box {
+            IconButton(onClick = { optionsOpen = true }) {
+                Icon(Icons.AutoMirrored.Filled.Sort, "排序与视图", Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DropdownMenu(expanded = optionsOpen, onDismissRequest = { optionsOpen = false }) {
+                DropdownMenuItem(text = { Text(stringResource(if (isListView) R.string.view_grid else R.string.view_list)) },
+                    onClick = { optionsOpen = false; onToggleView() })
+                HorizontalDivider()
+                listOf(ShelfSort.RECENT, ShelfSort.IMPORTED, ShelfSort.TITLE, ShelfSort.PROGRESS).forEach { option ->
+                    DropdownMenuItem(text = { Text(sortLabel(option)) },
+                        leadingIcon = { if (sort == option) Icon(Icons.Default.Check, null) },
+                        onClick = { optionsOpen = false; onSortChange(option) })
+                }
+            }
         }
     }
 }
@@ -919,7 +874,7 @@ private fun ShelfPlayButton(
     isPlaying: Boolean = false,
     isCurrent: Boolean = false,
     size: Dp = 40.dp,
-    hitTargetSize: Dp = size,
+    hitTargetSize: Dp = 48.dp,
     accent: Color = MaterialTheme.colorScheme.primary,
     onArtwork: Boolean = false,
 ) {

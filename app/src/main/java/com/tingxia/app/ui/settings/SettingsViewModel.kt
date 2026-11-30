@@ -3,9 +3,7 @@ package com.tingxia.app.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
-import com.tingxia.app.data.backup.BackupRepository
 import com.tingxia.app.data.repo.UserPreferencesRepository
-import com.tingxia.app.player.CacheManager
 import com.tingxia.app.data.repo.ThemeMode
 import com.tingxia.app.data.repo.PlaybackErrorPolicy
 import androidx.media3.common.util.UnstableApi
@@ -20,8 +18,8 @@ import javax.inject.Inject
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val preferences: UserPreferencesRepository,
-    private val backupRepository: BackupRepository,
-    private val cacheManager: CacheManager,
+    private val backupOperations: com.tingxia.app.data.backup.BackupOperations,
+    private val accounts: com.tingxia.app.music.account.BiliAccountStore,
 ) : ViewModel() {
 
     val themeMode: StateFlow<ThemeMode> = preferences.themeMode
@@ -69,69 +67,27 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferences.setUpdateCheckEnabled(enabled) }
     }
 
-    fun exportBackup(uri: Uri) {
+    val backupPreview = backupOperations.preview
+    val backupBusy = backupOperations.busy
+    val backupResult = backupOperations.result
+    val retrySettings = backupOperations.retrySettings
+    val lastBackupAt = preferences.lastBackupAt.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+    val includeBackupCovers = kotlinx.coroutines.flow.MutableStateFlow(false)
+    fun exportBackup(uri: Uri) = backupOperations.export(uri, includeBackupCovers.value)
+    fun importBackup(uri: Uri) = backupOperations.read(uri)
+    fun dismissBackupPreview() { if (backupBusy.value == null) backupPreview.value = null }
+    fun confirmRestore() = backupOperations.restore()
+    fun retryRestoreSettings() = backupOperations.retrySettingsOnly()
+    fun dismissBackupResult() { backupResult.value = null }
+
+    val account = accounts.account
+    fun logout() {
         viewModelScope.launch {
             try {
-                backupRepository.exportTo(uri)
-                _message.value = "备份已导出"
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Exception) {
-                _error.value = e.message ?: "导出备份失败"
-            }
-        }
-    }
-
-    private val _backupPreview = kotlinx.coroutines.flow.MutableStateFlow<com.tingxia.app.data.backup.BackupDocument?>(null)
-    val backupPreview: StateFlow<com.tingxia.app.data.backup.BackupDocument?> = _backupPreview
-    private var restoreJob: kotlinx.coroutines.Job? = null
-
-    fun importBackup(uri: Uri) {
-        restoreJob?.cancel()
-        _backupPreview.value = null
-        restoreJob = viewModelScope.launch {
-            try { _backupPreview.value = backupRepository.readFrom(uri)
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Exception) { _error.value = e.message ?: "无法读取备份" }
-        }
-    }
-
-    fun dismissBackupPreview() { _backupPreview.value = null }
-
-    fun confirmRestore() {
-        val document = _backupPreview.value ?: return
-        _backupPreview.value = null
-        viewModelScope.launch {
-            try {
-                val result = backupRepository.restore(document)
-                _message.value = "已恢复 ${result.restoredBooks + result.createdReauthBooks} 本书、${result.restoredBookmarks} 个书签"
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Exception) {
-                _error.value = e.message ?: "导入备份失败"
-            }
-        }
-    }
-
-    private val _cacheBytes = kotlinx.coroutines.flow.MutableStateFlow(0L)
-    val cacheBytes: StateFlow<Long> = _cacheBytes
-
-    fun refreshCacheUsage() {
-        viewModelScope.launch {
-            _cacheBytes.value = runCatching { cacheManager.cachedBytes() }.getOrDefault(0L)
-        }
-    }
-
-    fun clearCache() {
-        viewModelScope.launch {
-            try {
-                cacheManager.clearAll()
-                _cacheBytes.value = cacheManager.cachedBytes()
-                _message.value = "已清空全部缓存"
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                refreshCacheUsage()
-                _error.value = error.message ?: "清理缓存失败"
-            }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { accounts.logout() }
+                _message.value = "已退出 B 站账号，本地音乐和歌单已保留"
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { _error.value = "退出失败，请重试" }
         }
     }
 

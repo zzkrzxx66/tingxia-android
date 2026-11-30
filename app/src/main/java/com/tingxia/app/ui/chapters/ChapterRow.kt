@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DonutLarge
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +37,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,8 +79,11 @@ fun ChapterRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    var confirmDelete by remember(chapter.id) { mutableStateOf(false) }
+    if (confirmDelete) com.tingxia.app.ui.components.DeleteDownloadsDialog(1,
+        onConfirm = { confirmDelete = false; onCacheClick?.invoke() }, onDismiss = { confirmDelete = false })
     val completed = chapter.completionState == 2
-    val inProgress = chapter.completionState == 1 || (isCurrent && !completed)
+    val inProgress = chapter.completionState == 1 || (isCurrent && isPlaying && !completed)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -144,13 +149,13 @@ fun ChapterRow(
                     )
                 } else {
                     IconButton(
-                        onClick = { onCacheClick?.invoke() },
+                        onClick = { if (chapter.isCached) confirmDelete = true else onCacheClick?.invoke() },
                         modifier = Modifier.size(32.dp),
                     ) {
                         Icon(
                             if (chapter.isCached) Icons.Default.CloudDone else Icons.Default.CloudDownload,
                             contentDescription = stringResource(
-                                if (chapter.isCached) R.string.cached_badge else R.string.cache_menu,
+                                if (chapter.isCached) R.string.delete_chapter_download else R.string.download_chapter,
                             ),
                             tint = if (chapter.isCached) MaterialTheme.colorScheme.secondary
                             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
@@ -159,22 +164,14 @@ fun ChapterRow(
                     }
                 }
             }
-            if (!selectionMode) {
+            if (!selectionMode && (completed || inProgress)) {
                 Icon(
-                    when {
-                        completed -> Icons.Default.CheckCircle
-                        inProgress -> Icons.Default.DonutLarge
-                        else -> Icons.Default.RadioButtonUnchecked
-                    },
+                    if (completed) Icons.Default.CheckCircle else Icons.Default.DonutLarge,
                     contentDescription = stringResource(
-                        if (completed) R.string.mark_incomplete else R.string.mark_completed,
+                        if (completed) R.string.filter_completed else R.string.filter_in_progress,
                     ),
-                    tint = when {
-                        completed -> MaterialTheme.colorScheme.secondary
-                        inProgress -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                    },
-                    modifier = Modifier.size(20.dp),
+                    tint = if (completed) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

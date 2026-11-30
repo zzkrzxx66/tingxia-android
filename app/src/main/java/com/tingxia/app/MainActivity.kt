@@ -1,6 +1,8 @@
 package com.tingxia.app
 
 import android.os.Bundle
+import android.content.Intent
+import kotlinx.coroutines.flow.MutableStateFlow
 import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -23,11 +25,52 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    private val downloadsOpenRequests = MutableStateFlow(0L)
+    private val musicOpenRequests = MutableStateFlow(0L)
+    private val sharedMusic = MutableStateFlow<String?>(null)
+
+    private fun receiveShare(intent: Intent) {
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            sharedMusic.value = intent.getStringExtra(Intent.EXTRA_TEXT)?.take(16_384)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingMusicShare", sharedMusic.value)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receiveShare(intent)
+        if (intent.getBooleanExtra("open_music", false)) musicOpenRequests.value++
+        if (intent.getBooleanExtra("open_downloads", false)) downloadsOpenRequests.value++
+    }
+
     @Inject
     lateinit var userPreferencesRepository: UserPreferencesRepository
 
+    @Inject
+    lateinit var downloadRepository: com.tingxia.app.download.DownloadRepository
+
+    override fun onStart() {
+        super.onStart()
+        downloadRepository.launch { kickPendingIfNeeded() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            receiveShare(intent)
+            if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+                if (intent.getBooleanExtra("open_music", false)) musicOpenRequests.value++
+                if (intent.getBooleanExtra("open_downloads", false)) downloadsOpenRequests.value++
+            }
+        } else {
+            sharedMusic.value = savedInstanceState.getString("pendingMusicShare")
+        }
         enableEdgeToEdge()
         setContent {
             val themeMode by userPreferencesRepository.themeMode.collectAsStateWithLifecycle(
@@ -60,7 +103,11 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = androidx.compose.material3.MaterialTheme.colorScheme.background,
                 ) {
-                    TingXiaNavHost()
+                    val musicOpenRequest by musicOpenRequests.collectAsStateWithLifecycle()
+                    val downloadRequest by downloadsOpenRequests.collectAsStateWithLifecycle()
+                    val sharedText by sharedMusic.collectAsStateWithLifecycle()
+                    TingXiaNavHost(musicOpenRequest = musicOpenRequest, downloadsOpenRequest = downloadRequest, sharedMusicText = sharedText,
+                        onMusicShareConsumed = { sharedMusic.value = null })
                 }
             }
         }

@@ -13,13 +13,16 @@ interface BookDao {
     @Query("SELECT * FROM books ORDER BY id ASC")
     suspend fun getAll(): List<BookEntity>
 
+    @Query("SELECT COUNT(*) FROM books WHERE coverPath = :coverPath")
+    suspend fun countByCoverPath(coverPath: String): Int
+
     @Query("SELECT * FROM books ORDER BY lastPlayedAt DESC, createdAt DESC")
     fun observeBooks(): Flow<List<BookEntity>>
 
     @Query(
         """
         SELECT * FROM books
-        WHERE (:query = '' OR title LIKE '%' || :query || '%' OR IFNULL(author, '') LIKE '%' || :query || '%')
+        WHERE (:query = '' OR title LIKE '%' || :query || '%' ESCAPE '\' OR IFNULL(author, '') LIKE '%' || :query || '%' ESCAPE '\')
           AND (
             :filter = 'ALL'
             OR (:filter = 'NOT_STARTED' AND lastPlayedAt = 0)

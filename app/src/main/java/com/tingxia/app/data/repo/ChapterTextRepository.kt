@@ -32,6 +32,7 @@ import javax.inject.Singleton
 @Singleton
 class ChapterTextRepository @Inject constructor(
     private val fqNovelApi: FqNovelApi,
+    private val offlineText: com.tingxia.app.download.OfflineTextStore,
 ) {
 
     private val tocCache = ConcurrentHashMap<String, List<FqAudioChapter>>()
@@ -64,10 +65,12 @@ class ChapterTextRepository @Inject constructor(
         if (book.isRemote && itemId != null && audioBookId != null) {
             val tone = FqEndpoints.normalizeTone(book.remoteToneId)
             val cacheKey = "$audioBookId/$tone/$itemId"
+            offlineText.read(FqEndpoints.cacheKey(audioBookId, itemId, tone))?.let { return it }
             timelineCache[cacheKey]?.let { return it }
-            val timeline = runCatching {
+            val timeline = try {
                 fqNovelApi.chapterTimeline(audioBookId, itemId, tone, tts = book.isTtsVoice)
-            }.getOrNull()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
             if (timeline != null) {
                 if (timelineCache.size > MAX_TIMELINE_CACHE) timelineCache.clear()
                 timelineCache[cacheKey] = timeline

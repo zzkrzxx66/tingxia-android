@@ -311,6 +311,6 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
         db.execSQL("DELETE FROM listen_sessions")
         db.execSQL("INSERT INTO listen_sessions (id, bookId, dayStartMs, listenedMs) SELECT id, bookId, dayStartMs, listenedMs FROM listening_totals")
         db.execSQL("DROP TABLE listening_totals")
-        db.execSQL("CREATE UNIQUE INDEX index_listen_sessions_bookId_dayStartMs ON listen_sessions (bookId, dayStartMs)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_listen_sessions_bookId_dayStartMs ON listen_sessions (bookId, dayStartMs)")
     }
 }

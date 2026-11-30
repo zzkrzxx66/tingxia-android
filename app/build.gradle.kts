@@ -14,8 +14,8 @@ android {
         applicationId = "com.tingxia.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 52
-        versionName = "0.17.12"
+        versionCode = 63
+        versionName = "0.18.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -24,20 +24,17 @@ android {
         // fqnovel service endpoint. The token is optional: when the server runs with
         // FQ_API_TOKEN/STREAM_API_TOKEN set, pass the same value at build time via
         // -PfqApiToken=... (or the TINGXIA_FQ_API_TOKEN env var).
-        buildConfigField(
-            "String",
-            "FQ_BASE_URL",
-            "\"" + (findProperty("fqBaseUrl") as String? ?: "https://fq.logix.cc.cd") + "\"",
-        )
-        buildConfigField(
-            "String",
-            "FQ_API_TOKEN",
-            "\"" + (
-                findProperty("fqApiToken") as String?
-                    ?: System.getenv("TINGXIA_FQ_API_TOKEN")
-                    ?: ""
-                ) + "\"",
-        )
+        buildConfigField("boolean", "ENABLE_DEVELOPER_TOOLS", (findProperty("enableDeveloperTools") == "true").toString())
+        val fqBaseUrl = (findProperty("fqBaseUrl") as String? ?: "https://fq.logix.cc.cd").trim().trimEnd('/')
+        val fqApiToken = (
+            findProperty("fqApiToken") as String?
+                ?: System.getenv("TINGXIA_FQ_API_TOKEN")
+                ?: ""
+            ).trim()
+        fun escapeBuildConfigString(value: String): String =
+            value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")
+        buildConfigField("String", "FQ_BASE_URL", "\"${escapeBuildConfigString(fqBaseUrl)}\"")
+        buildConfigField("String", "FQ_API_TOKEN", "\"${escapeBuildConfigString(fqApiToken)}\"")
     }
 
     signingConfigs {
@@ -79,6 +76,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -90,6 +88,11 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        // Media3's notification provider uses its packaged labels and playback icons.
+        unitTests.isIncludeAndroidResources = true
     }
 
     lint {
@@ -118,6 +121,15 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
+    implementation(libs.okhttp)
+    implementation(libs.work.runtime.ktx)
+    debugImplementation(libs.zxing.core)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.exoplayer.dash)
+    testImplementation(libs.org.json)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.okhttp.mockwebserver)
     val composeBom = platform(libs.compose.bom)
     implementation(composeBom)
     androidTestImplementation(composeBom)

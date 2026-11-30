@@ -5,6 +5,12 @@ import com.tingxia.app.data.db.BookListening
 import com.tingxia.app.data.db.DailyListening
 import com.tingxia.app.data.db.ListenSessionDao
 import com.tingxia.app.data.db.ListenSessionEntity
+import androidx.room.InvalidationTracker
+import androidx.room.withTransaction
+import com.tingxia.app.data.db.TingXiaDatabase
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,6 +33,7 @@ data class ListeningStats(
 class StatsRepository @Inject constructor(
     private val listenSessionDao: ListenSessionDao,
     private val bookDao: BookDao,
+    private val database: TingXiaDatabase,
 ) {
     private val mutex = Mutex()
 
@@ -64,30 +71,42 @@ class StatsRepository @Inject constructor(
         }
     }
 
-    suspend fun stats(): ListeningStats = withContext(Dispatchers.IO) {
-        val today = dayStartMs(System.currentTimeMillis())
-        val weekAgo = shiftDay(today, -6)
-        ListeningStats(
-            totalListenedMs = listenSessionDao.totalListenedMs(),
-            weekListenedMs = listenSessionDao.listenedMsSince(weekAgo),
-            todayListenedMs = listenSessionDao.listenedMsSince(today),
-            completedBooks = bookDao.countCompleted(),
-            totalBooks = bookDao.countAll(),
-            daily = listenSessionDao.dailyTotalsSince(weekAgo),
-            topBooks = listenSessionDao.topBooks(5),
-        )
+    suspend fun stats(today: Long = dayStartMs(System.currentTimeMillis())): ListeningStats = withContext(Dispatchers.IO) {
+        val totals = listeningTotals(listenSessionDao.totalListenedMs(),
+            listenSessionDao.dailyTotalsSince(shiftDay(today, -6)), today)
+        ListeningStats(totals.totalListenedMs, totals.weekListenedMs, totals.todayListenedMs,
+            bookDao.countCompleted(), bookDao.countAll(), totals.daily, listenSessionDao.topBooks(5))
     }
 
-    suspend fun clearForBook(bookId: Long) {
-        withContext(Dispatchers.IO) { listenSessionDao.deleteForBook(bookId) }
-    }
+    /** One transaction per invalidation keeps book and music totals on the same snapshot. */
+    fun observeReport(days: Flow<Long> = currentDays()): Flow<ListeningReport> = combine(
+        callbackFlow {
+            val observer = object : InvalidationTracker.Observer("books", "chapters", "listen_sessions", "music_listen_daily", "music_tracks") {
+                override fun onInvalidated(tables: Set<String>) { trySend(Unit) }
+            }
+            database.invalidationTracker.addObserver(observer)
+            trySend(Unit)
+            awaitClose { database.invalidationTracker.removeObserver(observer) }
+        }.conflate(), days.distinctUntilChanged(),
+    ) { _, today ->
+        database.withTransaction {
+            val music = database.musicDao()
+            ListeningReport(today, stats(today), listeningTotals(music.totalListeningMs(),
+                music.dailyListeningSince(shiftDay(today, -6)), today))
+        }
+    }.flowOn(Dispatchers.IO)
 
-    suspend fun clearAll() {
-        withContext(Dispatchers.IO) { listenSessionDao.clearAll() }
+    private fun currentDays(): Flow<Long> = flow {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val day = dayStartMs(now)
+            emit(day)
+            // Wake at midnight; also notice clock/time-zone changes while the screen stays open.
+            delay((shiftDay(day, 1) - now).coerceIn(1L, 30_000L))
+        }
     }
 
     companion object {
-        const val DAY_MS = 24 * 3600_000L
         private const val MAX_SESSION_DELTA_MS = 24 * 3600_000L
 
         fun shiftDay(dayStart: Long, days: Int): Long = Calendar.getInstance().run {

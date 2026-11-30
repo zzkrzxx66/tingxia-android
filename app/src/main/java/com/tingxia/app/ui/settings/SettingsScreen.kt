@@ -1,9 +1,21 @@
 package com.tingxia.app.ui.settings
 
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,19 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,11 +40,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -59,7 +55,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,14 +65,13 @@ import com.tingxia.app.R
 import com.tingxia.app.data.repo.PlaybackErrorPolicy
 import com.tingxia.app.data.repo.ThemeMode
 import com.tingxia.app.player.PlaybackSpeeds
-import com.tingxia.app.ui.components.SectionCard
 import com.tingxia.app.ui.theme.dynamicColorSupported
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
-    onOpenStats: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -86,10 +80,15 @@ fun SettingsScreen(
     val errorPolicy by viewModel.playbackErrorPolicy.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val includeCovers by viewModel.includeBackupCovers.collectAsStateWithLifecycle()
     val backupPreview by viewModel.backupPreview.collectAsStateWithLifecycle()
-    val cacheBytes by viewModel.cacheBytes.collectAsStateWithLifecycle()
+    val backupBusy by viewModel.backupBusy.collectAsStateWithLifecycle()
+    val backupResult by viewModel.backupResult.collectAsStateWithLifecycle()
+    val retrySettings by viewModel.retrySettings.collectAsStateWithLifecycle()
+    val lastBackupAt by viewModel.lastBackupAt.collectAsStateWithLifecycle()
+    val account by viewModel.account.collectAsStateWithLifecycle()
     val updateCheck by viewModel.updateCheckEnabled.collectAsStateWithLifecycle()
-    var confirmClearCache by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
     backupPreview?.let { document ->
@@ -102,7 +101,10 @@ fun SettingsScreen(
                         R.string.restore_backup_body,
                         document.books.size,
                         document.books.sumOf { it.bookmarks.size },
-                    ),
+                    ) + "\n音乐：${document.music.tracks.size} 首歌曲、${document.music.playlists.size} 个歌单（含喜欢）。" +
+                        "\n备份日期：${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(document.exportedAt))}" +
+                        "\n已有歌曲的自定义标题、歌词和封面选择将以备份为准。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -118,40 +120,24 @@ fun SettingsScreen(
         )
     }
 
-    if (confirmClearCache) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmClearCache = false },
-            title = { Text(stringResource(R.string.clear_cache_confirm_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.clear_cache_confirm_body,
-                        android.text.format.Formatter.formatShortFileSize(context, cacheBytes),
-                    ),
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = {
-                        confirmClearCache = false
-                        viewModel.clearCache()
-                    },
-                ) {
-                    Text(
-                        stringResource(R.string.clear_cache),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmClearCache = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
+    backupResult?.let { result ->
+        AlertDialog(onDismissRequest = viewModel::dismissBackupResult,
+            title = { Text(if (result.failure) "操作失败" else if (result.partial) "部分完成" else "操作完成") },
+            text = { Text(result.text, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = viewModel::dismissBackupResult) { Text("知道了") } },
+            dismissButton = { if (retrySettings != null) androidx.compose.material3.TextButton(onClick = viewModel::retryRestoreSettings) { Text("仅重试设置") } })
+    }
+    if (confirmLogout) {
+        AlertDialog(onDismissRequest = { confirmLogout = false },
+            title = { Text("退出 B 站账号？") },
+            text = { Text("本地音乐和歌单会保留。后续请求将以未登录状态访问，可能需要重新播放当前曲目。") },
+            confirmButton = { TextButton(onClick = { confirmLogout = false; viewModel.logout() }) { Text("退出登录") } },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text(stringResource(R.string.cancel)) } })
     }
     val snackbar = remember { SnackbarHostState() }
     var speedExpanded by remember { mutableStateOf(false) }
+    var themeDialog by remember { mutableStateOf(false) }
+    var errorPolicyExpanded by remember { mutableStateOf(false) }
 
     val exportBackup = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -173,11 +159,37 @@ fun SettingsScreen(
         }
     }
 
+    val themes = listOf(
+        ThemeMode.SYSTEM to stringResource(R.string.theme_system),
+        ThemeMode.LIGHT to stringResource(R.string.theme_light),
+        ThemeMode.DARK to stringResource(R.string.theme_dark),
+    )
+    if (themeDialog) {
+        AlertDialog(
+            onDismissRequest = { themeDialog = false },
+            title = { Text("主题") },
+            text = {
+                Column {
+                    themes.forEach { (mode, label) ->
+                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                            .selectable(selected = themeMode == mode, role = Role.RadioButton,
+                                onClick = { viewModel.setThemeMode(mode); themeDialog = false }),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = themeMode == mode, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { themeDialog = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.settings), style = MaterialTheme.typography.titleLarge) },
+                title = { Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -195,156 +207,70 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 24.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Appearance
-            SettingsGroup(icon = Icons.Default.Palette, title = stringResource(R.string.appearance)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    val themes = listOf(
-                        Triple(ThemeMode.SYSTEM, stringResource(R.string.theme_system), Icons.Default.PhoneAndroid),
-                        Triple(ThemeMode.LIGHT, stringResource(R.string.theme_light), Icons.Default.LightMode),
-                        Triple(ThemeMode.DARK, stringResource(R.string.theme_dark), Icons.Default.DarkMode),
-                    )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        themes.forEachIndexed { index, (mode, label, icon) ->
-                            SegmentedButton(
-                                selected = themeMode == mode,
-                                onClick = { viewModel.setThemeMode(mode) },
-                                shape = SegmentedButtonDefaults.itemShape(index, themes.size),
-                                icon = {
-                                    Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                            ) {
-                                Text(label, maxLines = 1)
-                            }
-                        }
-                    }
+            SettingsGroup(title = stringResource(R.string.appearance)) {
+                Column {
+                    SettingsValueRow(title = "主题", value = themes.first { it.first == themeMode }.second,
+                        onClick = { themeDialog = true })
                     if (dynamicColorSupported) {
-                        Spacer(Modifier.height(16.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { viewModel.setDynamicColor(!dynamicColor) },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.dynamic_color), style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    stringResource(R.string.dynamic_color_summary),
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(Modifier.fillMaxWidth()
+                            .toggleable(value = dynamicColor, role = Role.Switch,
+                                onValueChange = viewModel::setDynamicColor)
+                            .padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.dynamic_color), style = MaterialTheme.typography.bodyLarge)
+                                Text(stringResource(R.string.dynamic_color_summary),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Switch(
-                                checked = dynamicColor,
-                                onCheckedChange = { viewModel.setDynamicColor(it) },
-                            )
+                            Spacer(Modifier.width(16.dp))
+                            Switch(checked = dynamicColor, onCheckedChange = null)
                         }
                     }
                 }
             }
-
-            // Playback
-            SettingsGroup(icon = Icons.Default.PlayCircle, title = stringResource(R.string.playback)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        stringResource(R.string.default_speed),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(6.dp))
+            SettingsGroup(title = "听书") {
+                Column {
                     Box {
-                        OutlinedButton(
-                            onClick = { speedExpanded = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small,
-                        ) {
-                            Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(19.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(PlaybackSpeeds.label(speed))
-                            Spacer(Modifier.weight(1f))
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-                        }
-                        DropdownMenu(
-                            expanded = speedExpanded,
-                            onDismissRequest = { speedExpanded = false },
-                        ) {
+                        SettingsValueRow(title = stringResource(R.string.default_speed),
+                            value = PlaybackSpeeds.label(speed), onClick = { speedExpanded = true })
+                        DropdownMenu(expanded = speedExpanded, onDismissRequest = { speedExpanded = false }) {
                             PlaybackSpeeds.ALL.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(PlaybackSpeeds.label(option)) },
-                                    onClick = {
-                                        viewModel.setDefaultSpeed(option)
-                                        speedExpanded = false
-                                    },
-                                )
+                                DropdownMenuItem(text = { Text(PlaybackSpeeds.label(option)) },
+                                    onClick = { viewModel.setDefaultSpeed(option); speedExpanded = false })
                             }
                         }
                     }
-
-                    Spacer(Modifier.height(20.dp))
-                    Text(stringResource(R.string.playback_error_policy), style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        stringResource(R.string.playback_error_policy_summary),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val policies = listOf(
-                        PlaybackErrorPolicy.STOP to stringResource(R.string.playback_error_stop),
-                        PlaybackErrorPolicy.SKIP to stringResource(R.string.playback_error_skip),
-                    )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        policies.forEachIndexed { index, (policy, label) ->
-                            SegmentedButton(
-                                selected = errorPolicy == policy,
-                                onClick = { viewModel.setPlaybackErrorPolicy(policy) },
-                                shape = SegmentedButtonDefaults.itemShape(index, policies.size),
-                            ) {
-                                Text(label)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Box {
+                        SettingsValueRow(title = stringResource(R.string.playback_error_policy),
+                            value = stringResource(if (errorPolicy == PlaybackErrorPolicy.STOP)
+                                R.string.playback_error_stop else R.string.playback_error_skip),
+                            subtitle = stringResource(R.string.playback_error_policy_summary),
+                            onClick = { errorPolicyExpanded = true })
+                        DropdownMenu(expanded = errorPolicyExpanded, onDismissRequest = { errorPolicyExpanded = false }) {
+                            listOf(PlaybackErrorPolicy.STOP to R.string.playback_error_stop,
+                                PlaybackErrorPolicy.SKIP to R.string.playback_error_skip).forEach { (policy, label) ->
+                                DropdownMenuItem(text = { Text(stringResource(label)) },
+                                    onClick = { viewModel.setPlaybackErrorPolicy(policy); errorPolicyExpanded = false })
                             }
                         }
                     }
-                }
-            }
-
-            // Backup
-            SettingsGroup(icon = Icons.Default.Storage, title = stringResource(R.string.backup_restore)) {
-                Column {
-                    SettingsActionRow(
-                        icon = Icons.Default.FileUpload,
-                        title = stringResource(R.string.export_backup),
-                        subtitle = stringResource(R.string.backup_restore_summary),
-                        onClick = { exportBackup.launch("tingxia-backup.json") },
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 52.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    SettingsActionRow(
-                        icon = Icons.Default.FileDownload,
-                        title = stringResource(R.string.import_backup),
-                        subtitle = null,
-                        onClick = { importBackup.launch(arrayOf("application/json", "text/json", "text/plain")) },
-                    )
-                }
-            }
-
-            // Offline cache (online audiobooks)
-            LaunchedEffect(Unit) { viewModel.refreshCacheUsage() }
-            SettingsGroup(icon = Icons.Default.CloudDownload, title = stringResource(R.string.cache_menu)) {
-                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.setUpdateCheckEnabled(!updateCheck) }
-                            .padding(16.dp),
+                            .toggleable(value = updateCheck, role = Role.Switch, onValueChange = viewModel::setUpdateCheckEnabled)
+                            .padding(vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 stringResource(R.string.settings_update_check),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyLarge,
                             )
                             Text(
                                 stringResource(R.string.settings_update_check_summary),
@@ -355,53 +281,112 @@ fun SettingsScreen(
                         Spacer(Modifier.width(12.dp))
                         Switch(
                             checked = updateCheck,
-                            onCheckedChange = { viewModel.setUpdateCheckEnabled(it) },
+                            onCheckedChange = null,
+                        )
+                    }
+                }
+            }
+
+            SettingsGroup(title = "下载与存储") {
+                SettingsActionRow(title = "管理下载与存储",
+                    subtitle = "查看下载、清理临时缓存或删除离线内容", onClick = onOpenDownloads)
+            }
+
+            // Backup
+            SettingsGroup(title = stringResource(R.string.backup_restore)) {
+                Column {
+                    backupBusy?.let { label ->
+                        androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(label, Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(
+                        if (lastBackupAt > 0) "上次成功导出：${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastBackupAt))}" else "尚未导出备份",
+                        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = includeCovers,
+                                enabled = backupBusy == null,
+                                role = Role.Checkbox,
+                                onValueChange = { viewModel.includeBackupCovers.value = it },
+                            )
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.Checkbox(
+                            checked = includeCovers,
+                            onCheckedChange = null,
+                            enabled = backupBusy == null,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "包含私有书籍封面缩略图（不含音频）",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                     HorizontalDivider(
-                        modifier = Modifier.padding(start = 52.dp),
+                        thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     SettingsActionRow(
-                        icon = Icons.Default.CloudDownload,
-                        title = stringResource(
-                            R.string.cache_usage,
-                            android.text.format.Formatter.formatShortFileSize(context, cacheBytes),
-                        ),
-                        subtitle = stringResource(R.string.cache_usage_summary),
-                        onClick = { viewModel.refreshCacheUsage() },
+                        title = stringResource(R.string.export_backup),
+                        subtitle = stringResource(R.string.backup_restore_summary),
+                        enabled = backupBusy == null,
+                        onClick = { exportBackup.launch("tingxia-backup-${java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())}.json") },
                     )
                     HorizontalDivider(
-                        modifier = Modifier.padding(start = 52.dp),
+                        modifier = Modifier,
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     SettingsActionRow(
-                        icon = Icons.Default.DeleteSweep,
-                        title = stringResource(R.string.clear_cache),
+                        title = stringResource(R.string.import_backup),
                         subtitle = null,
+                        enabled = backupBusy == null,
+                        onClick = { importBackup.launch(arrayOf("application/json", "text/json", "text/plain")) },
+                    )
+                }
+            }
+
+            SettingsGroup(title = "系统通知") {
+                SettingsActionRow(title = "通知设置", subtitle = "管理播放和下载通知", onClick = {
+                    val primary = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    val fallback = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(android.net.Uri.fromParts("package", context.packageName, null))
+                    runCatching { context.startActivity(primary) }
+                        .onFailure { runCatching { context.startActivity(fallback) } }
+                })
+            }
+            account?.let { current ->
+                SettingsGroup(title = "B 站账号") {
+                    SettingsActionRow(title = "退出登录",
+                        subtitle = "当前账号：${current.name}", onClick = { confirmLogout = true })
+                }
+            }
+
+            if (BuildConfig.DEBUG && BuildConfig.ENABLE_DEVELOPER_TOOLS) {
+                SettingsGroup(title = "开发验证") {
+                    SettingsActionRow(
+                        title = "音乐接入验证",
+                        subtitle = "B 站试听与账号读取",
                         onClick = {
-                            viewModel.refreshCacheUsage()
-                            confirmClearCache = true
+                            context.startActivity(android.content.Intent().setClassName(
+                                context,
+                                "com.tingxia.app.music.probe.MusicProbeActivity",
+                            ))
                         },
                     )
                 }
             }
 
-            // Listening stats
-            SettingsGroup(icon = Icons.Default.EmojiEvents, title = stringResource(R.string.stats_title)) {
-                Column {
-                    SettingsActionRow(
-                        icon = Icons.Default.EmojiEvents,
-                        title = stringResource(R.string.stats_open),
-                        subtitle = stringResource(R.string.stats_open_summary),
-                        onClick = onOpenStats,
-                    )
-                }
-            }
-
             // About
-            SettingsGroup(icon = Icons.Default.Info, title = stringResource(R.string.about)) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            SettingsGroup(title = stringResource(R.string.about)) {
+                Column(modifier = Modifier.padding(vertical = 12.dp)) {
                     Text(stringResource(R.string.app_description), style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -424,55 +409,41 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsGroup(
-    icon: ImageVector,
     title: String,
     content: @Composable () -> Unit,
 ) {
     Column {
-        Row(
-            modifier = Modifier.padding(bottom = 8.dp, start = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        SectionCard(modifier = Modifier.fillMaxWidth()) {
-            content()
-        }
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+        )
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        content()
     }
 }
 
 @Composable
 private fun SettingsActionRow(
-    icon: ImageVector,
     title: String,
     subtitle: String?,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 13.dp, horizontal = 16.dp),
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 17.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             subtitle?.let {
@@ -488,5 +459,27 @@ private fun SettingsActionRow(
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+
+@Composable
+private fun SettingsValueRow(title: String, value: String, onClick: () -> Unit, subtitle: String? = null) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Text(value, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.widthIn(max = 112.dp))
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+            modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

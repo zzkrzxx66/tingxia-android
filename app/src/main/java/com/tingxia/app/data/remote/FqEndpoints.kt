@@ -14,11 +14,17 @@ object FqEndpoints {
 
     fun normalizeTone(toneId: String?): String = toneId?.takeIf { it.isNotBlank() } ?: DEFAULT_TONE
 
-    /** Playable, Range-capable URL for one chapter. */
+    internal fun encodeSegment(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    /**
+     * Playable, Range-capable URL for one chapter.
+     * Authentication (when configured) travels via the X-Api-Key request header in
+     * [com.tingxia.app.player.CacheManager.upstreamHttpDataSourceFactory], never in URL queries.
+     */
     fun streamUrl(audioBookId: String, itemId: String, toneId: String? = DEFAULT_TONE): String {
-        val tone = normalizeTone(toneId)
-        val token = if (apiToken.isBlank()) "" else "&token=" + URLEncoder.encode(apiToken, "UTF-8")
-        return "$baseUrl/audio/stream/$audioBookId/$itemId?toneId=$tone$token"
+        val tone = encodeSegment(normalizeTone(toneId))
+        return "$baseUrl/audio/stream/${encodeSegment(audioBookId)}/${encodeSegment(itemId)}?toneId=$tone"
     }
 
     /**

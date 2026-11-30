@@ -113,7 +113,7 @@ fun PlayerTextPage(
         runCatching { listState.animateScrollToItem(paragraph.coerceAtLeast(0), offset) }
     }
 
-    val activeAccent = Color(0xFFA6CDB8)
+    val activeAccent = Color(0xFFE7D3A3)
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),

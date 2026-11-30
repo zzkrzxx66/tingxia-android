@@ -33,4 +33,13 @@ class ChapterPositionTest {
         assertEquals(7000L, remainingPlaybackMs(book, listOf(chapter, second), 1, 5000))
         assertNull(remainingPlaybackMs(book, listOf(chapter, second.copy(durationMs = 0)), 1, 5000))
     }
+    @Test fun largeCatalogueRetainsClipAndUnknownDurationSemantics() {
+        val chapters = (0 until 5000).map { chapter.copy(id = it + 1L, index = it) }
+        val index = RemainingPlaybackIndex(book, chapters.reversed())
+        assertEquals(24_999_000L, index.remaining(1, 3000))
+        assertEquals(4000L, index.remaining(5000, 3000))
+        val unknownPast = RemainingPlaybackIndex(book, chapters.map { if (it.id == 1L) it.copy(durationMs = 0) else it })
+        assertNull(unknownPast.remaining(1, 0))
+        assertEquals(4000L, unknownPast.remaining(5000, 3000))
+    }
 }

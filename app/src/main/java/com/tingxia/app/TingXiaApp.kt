@@ -6,10 +6,16 @@ import android.app.NotificationManager
 import dagger.hilt.android.HiltAndroidApp
 
 @HiltAndroidApp
-class TingXiaApp : Application() {
+class TingXiaApp : Application(), androidx.work.Configuration.Provider {
+    @javax.inject.Inject lateinit var downloadWorkerFactory: com.tingxia.app.download.OfflineDownloadWorkerFactory
+    override val workManagerConfiguration: androidx.work.Configuration
+        get() = androidx.work.Configuration.Builder().setWorkerFactory(downloadWorkerFactory).build()
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
+        // Initialize on launch so WorkManager can reschedule jobs removed by a force-stop.
+        androidx.work.WorkManager.getInstance(this)
     }
 
     private fun createNotificationChannels() {

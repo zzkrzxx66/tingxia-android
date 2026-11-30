@@ -86,7 +86,7 @@ class BookRepository @Inject constructor(
         filter: ShelfFilter,
     ): Flow<List<Book>> =
         bookDao.observeBooksFiltered(
-            query = query.trim(),
+            query = query.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"),
             sort = sort.name,
             filter = filter.name,
         ).map { list -> list.map { it.toModel() } }
@@ -1125,9 +1125,11 @@ class BookRepository @Inject constructor(
         }
     }
 
-    private fun deleteLocalCoverIfOwned(coverPath: String?) {
+    private suspend fun deleteLocalCoverIfOwned(coverPath: String?) {
         if (coverPath.isNullOrBlank()) return
         if (coverPath.startsWith("content:") || coverPath.startsWith("http")) return
+        // Restored covers are deduplicated, so several books can own the same file.
+        if (bookDao.countByCoverPath(coverPath) > 0) return
         try {
             val coversDir = context.filesDir.resolve("covers").canonicalFile
             val file = java.io.File(coverPath).canonicalFile

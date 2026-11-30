@@ -8,11 +8,15 @@ import com.tingxia.app.data.db.migration.MIGRATION_1_2
 import com.tingxia.app.data.db.migration.MIGRATION_2_3
 import com.tingxia.app.data.db.migration.MIGRATION_3_4
 import com.tingxia.app.data.db.migration.MIGRATION_4_5
+import com.tingxia.app.data.db.migration.MIGRATION_5_6
+import com.tingxia.app.data.db.migration.MIGRATION_6_7
 import com.tingxia.app.data.db.migration.MIGRATION_7_8
 import com.tingxia.app.data.db.migration.MIGRATION_8_9
 import com.tingxia.app.data.db.migration.MIGRATION_9_10
 import com.tingxia.app.data.db.migration.MIGRATION_11_12
 import com.tingxia.app.data.db.migration.MIGRATION_10_11
+import com.tingxia.app.music.data.MIGRATION_12_13
+import com.tingxia.app.music.data.MIGRATION_13_14
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +35,39 @@ class MigrationTest {
         emptyList(),
         FrameworkSQLiteOpenHelperFactory(),
     )
+
+    @Test fun migrate14To15_preservesMusicAndCreatesRecoverableDownloads() {
+        helper.createDatabase(testDb, 14).apply {
+            execSQL("""INSERT INTO music_tracks (id, platform, videoId, partId, aid, title, artist, creatorId, cover, durationMs, partIndex,
+                lyrics, lyricOffsetMs, manualLyrics, metadataRevision, lastPlayedAt)
+                VALUES ('test', 'BILIBILI', 'test', '1', 1, 'song', 'artist', '', '', 1000, 1, 'lyrics', 0, 1, 0, 20)""")
+            close()
+        }
+        helper.runMigrationsAndValidate(testDb, 15, true, com.tingxia.app.download.MIGRATION_14_15).apply {
+            query("SELECT title, lyrics FROM music_tracks").use { assertTrue(it.moveToFirst()); assertEquals("song", it.getString(0)); assertEquals("lyrics", it.getString(1)) }
+            execSQL("""INSERT INTO offline_downloads (`key`,bookId,chapterId,bookTitle,chapterTitle,audioBookId,itemId,toneId,state,bytes,saveText,textSaved,textSynced,createdAt)
+                VALUES ('test',1,1,'book','chapter','123','456','1','RUNNING',100,1,0,0,1)""")
+            query("SELECT bytes FROM offline_downloads").use { assertTrue(it.moveToFirst()); assertEquals(100L, it.getLong(0)) }
+            close()
+        }
+    }
+
+    @Test fun migrate13To14_preservesCorrectionsAndAddsMetadataDefaults() {
+        helper.createDatabase(testDb, 13).apply {
+            execSQL("""INSERT INTO music_tracks (id, platform, videoId, partId, aid, title, artist, creatorId, cover, durationMs, partIndex,
+                customTitle, lyrics, lyricSource, lyricOffsetMs, manualLyrics, metadataRevision, lastPlayedAt)
+                VALUES ('BILIBILI:BV1xx411c7mD:123', 'BILIBILI', 'BV1xx411c7mD', '123', 1, 'original', 'up', '', '', 100000, 1,
+                'custom', '[00:01]test', 'local', 500, 1, 7, 20)""")
+            close()
+        }
+        helper.runMigrationsAndValidate(testDb, 14, true, MIGRATION_13_14).apply {
+            query("SELECT customTitle, lyricOffsetMs, metadataRevision, autoMatchEnabled, sourceRevision, matchedCover FROM music_tracks").use {
+                assertTrue(it.moveToFirst()); assertEquals("custom", it.getString(0)); assertEquals(500L, it.getLong(1))
+                assertEquals(7L, it.getLong(2)); assertEquals(1, it.getInt(3)); assertEquals(0L, it.getLong(4)); assertTrue(it.isNull(5))
+            }
+            close()
+        }
+    }
 
     @Test
     fun migrate1To2_addsListenedDurationAndBackfills_withoutUniqueIndex() {
@@ -469,6 +506,90 @@ class MigrationTest {
             query("SELECT listenedMs FROM listen_sessions WHERE dayStartMs = 0").use {
                 assertTrue(it.moveToFirst()); assertEquals(1100L, it.getLong(0))
             }
+            close()
+        }
+    }
+
+    @Test
+    fun migrate12To13_preservesBookProgressAndAddsEmptyMusicLibrary() {
+        helper.createDatabase(testDb, 12).apply {
+            execSQL("""INSERT INTO books (id, title, rootUri, totalDurationMs, lastPlayedAt, currentChapterId,
+                currentPositionMs, listenedDurationMs, createdAt, needsReauth, autoPlayNext, lastScannedAt,
+                skipIntroMs, skipOutroMs, sourceType, wordCount, metaSyncedAt, remoteListenCount, remoteUpdateCheckedAt, remoteNewChapterCount)
+                VALUES (1, 'book', 'root', 10000, 1, 1, 3500, 3500, 1, 0, 1, 0, 2000, 3000, 'LOCAL', 0, 0, 0, 0, 0)""")
+            execSQL("""INSERT INTO chapters (id, bookId, title, uri, `index`, durationMs, fileName, relativePath, fileSize, completionState, isCached)
+                VALUES (1, 1, 'chapter', 'uri', 0, 10000, 'file', 'file', 1, 1, 0)""")
+            execSQL("INSERT INTO bookmarks (id, bookId, chapterId, positionMs, createdAt) VALUES (1, 1, 1, 3600, 1)")
+            execSQL("INSERT INTO listen_sessions (bookId, dayStartMs, listenedMs) VALUES (1, 0, 750)")
+            close()
+        }
+        helper.runMigrationsAndValidate(testDb, 13, true, MIGRATION_12_13).apply {
+            query("SELECT currentPositionMs, listenedDurationMs, skipIntroMs, skipOutroMs FROM books WHERE id = 1").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(3500L, it.getLong(0)); assertEquals(3500L, it.getLong(1))
+                assertEquals(2000L, it.getLong(2)); assertEquals(3000L, it.getLong(3))
+            }
+            query("SELECT positionMs FROM bookmarks WHERE id = 1").use {
+                assertTrue(it.moveToFirst()); assertEquals(3600L, it.getLong(0))
+            }
+            query("SELECT SUM(listenedMs) FROM listen_sessions").use {
+                assertTrue(it.moveToFirst()); assertEquals(750L, it.getLong(0))
+            }
+            query("SELECT COUNT(*) FROM music_tracks").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
+            query("SELECT COUNT(*) FROM music_playlists").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
+            close()
+        }
+    }
+
+    @Test
+    fun migrate1To15_viaFullChain_preservesUserBookAndSchemaIntegrity() {
+        helper.createDatabase(testDb, 1).apply {
+            execSQL(
+                """
+                INSERT INTO books (
+                    id, title, author, coverPath, rootUri, totalDurationMs, lastPlayedAt,
+                    currentChapterId, currentPositionMs, createdAt, needsReauth
+                ) VALUES (
+                    1, '旧版书籍', '作者', NULL, 'content://tree/legacy-full', 10000, 100,
+                    1, 1500, 50, 0
+                )
+                """.trimIndent(),
+            )
+            execSQL(
+                """
+                INSERT INTO chapters (id, bookId, title, uri, `index`, durationMs, fileName)
+                VALUES (1, 1, '第一章', 'content://doc/ch1', 0, 10000, '01.mp3')
+                """.trimIndent(),
+            )
+            close()
+        }
+        helper.runMigrationsAndValidate(
+            testDb,
+            15,
+            true,
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
+            MIGRATION_12_13,
+            MIGRATION_13_14,
+            com.tingxia.app.download.MIGRATION_14_15,
+        ).apply {
+            query("SELECT title, currentPositionMs, sourceType FROM books WHERE id = 1").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("旧版书籍", it.getString(0))
+                assertEquals(1500L, it.getLong(1))
+                assertEquals("LOCAL", it.getString(2))
+            }
+            query("SELECT COUNT(*) FROM offline_downloads").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
+            query("SELECT COUNT(*) FROM music_tracks").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
             close()
         }
     }

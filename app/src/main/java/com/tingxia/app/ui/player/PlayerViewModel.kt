@@ -13,7 +13,6 @@ import com.tingxia.app.data.repo.ChapterTextRepository
 import com.tingxia.app.player.CacheManager
 import com.tingxia.app.player.PlayerController
 import com.tingxia.app.player.PlayerUiState
-import com.tingxia.app.player.PrefetchService
 import com.tingxia.app.player.SleepTimerMode
 import com.tingxia.app.ui.chapters.ChapterListControls
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -43,10 +42,13 @@ class PlayerViewModel @Inject constructor(
     private val playerController: PlayerController,
     private val bookmarkRepository: BookmarkRepository,
     private val bookRepository: BookRepository,
+    private val downloads: com.tingxia.app.download.DownloadRepository,
     private val chapterTextRepository: ChapterTextRepository,
     private val cacheManager: CacheManager,
     private val preferences: com.tingxia.app.data.repo.UserPreferencesRepository,
 ) : ViewModel() {
+
+    val downloadMessage = downloads.message
 
     val state: StateFlow<PlayerUiState> = playerController.state
 
@@ -159,9 +161,9 @@ class PlayerViewModel @Inject constructor(
 
     /** Chapter ids currently downloading, for row spinners (kept as plain ids to avoid
      *  leaking the media3 opt-in type into the navigation layer). */
-    val cachingChapterIds: StateFlow<Set<Long>> = PrefetchService.state
-        .map { it.singleChapterIds }
-        .distinctUntilChanged()
+    val cachingChapterIds: StateFlow<Set<Long>> = combine(downloads.entries, liveBook) { rows, book ->
+        com.tingxia.app.download.summarizeBookDownloads(rows, book?.id, book?.remoteToneId).activeChapterIds
+    }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     init {
@@ -172,8 +174,11 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    val remainingBookMs = combine(state, chapters, liveBook) { player, list, book ->
-        book?.let { com.tingxia.app.player.remainingPlaybackMs(it, list, player.chapterId, player.chapterPositionMs) }
+    private val remainingIndex = combine(chapters, liveBook.map { book ->
+        book?.copy(currentPositionMs = 0, currentChapterId = null, lastPlayedAt = 0, linearPositionMs = 0)
+    }.distinctUntilChanged()) { list, book -> book?.let { com.tingxia.app.player.RemainingPlaybackIndex(it, list) } }
+    val remainingBookMs = combine(state, remainingIndex) { player, index ->
+        index?.remaining(player.chapterId, player.chapterPositionMs)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun connect() = playerController.connect()
@@ -249,7 +254,7 @@ class PlayerViewModel @Inject constructor(
         val bookId = state.value.bookId ?: return
         val ids = _picker.value.controls.selection
         if (ids.isEmpty()) return
-        PrefetchService.cacheChapters(app, bookId, ids)
+        downloads.launch { enqueue(bookId, chapterIds = ids) }
         _toast.value = app.getString(R.string.cache_started)
         clearSelection()
     }
@@ -266,13 +271,13 @@ class PlayerViewModel @Inject constructor(
                         cacheManager.cacheKeyForChapter(book.remoteAudioBookId.orEmpty(), itemId, book.remoteToneId)
                     }
                 }
-                cacheManager.remove(keys)
+                downloads.remove(keys)
                 _toast.value = app.getString(R.string.cache_cleared)
                 clearSelection()
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _toast.value = error.message ?: "清理缓存失败"
+                _toast.value = error.message ?: "删除下载失败"
             }
         }
     }
@@ -297,7 +302,7 @@ class PlayerViewModel @Inject constructor(
     fun cacheChapter(chapter: Chapter) {
         val bookId = state.value.bookId ?: return
         if (chapter.remoteItemId.isNullOrBlank()) return
-        PrefetchService.cacheChapter(app, bookId, chapter.id)
+        downloads.launch { enqueue(bookId, chapterIds = listOf(chapter.id)) }
     }
 
     fun clearChapterCache(chapter: Chapter) {
@@ -306,13 +311,13 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             val book = bookRepository.getBook(bookId) ?: return@launch
             try {
-                cacheManager.remove(listOf(
+                downloads.remove(listOf(
                     cacheManager.cacheKeyForChapter(book.remoteAudioBookId.orEmpty(), itemId, book.remoteToneId),
                 ))
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _toast.value = error.message ?: "清理缓存失败"
+                _toast.value = error.message ?: "删除下载失败"
             }
         }
     }

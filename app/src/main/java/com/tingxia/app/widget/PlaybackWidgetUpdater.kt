@@ -17,6 +17,8 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.util.LruCache
 import android.view.View
 import android.widget.RemoteViews
@@ -27,6 +29,7 @@ import coil.request.SuccessResult
 import com.tingxia.app.MainActivity
 import com.tingxia.app.R
 import com.tingxia.app.player.PlayerController
+import com.tingxia.app.player.isMusicMediaId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,7 +40,8 @@ import java.util.concurrent.ConcurrentHashMap
 object PlaybackWidgetUpdater {
     private val artworkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingArtwork = ConcurrentHashMap.newKeySet<String>()
-    private val failedArtwork = ConcurrentHashMap.newKeySet<String>()
+    private val failedArtworkUntil = ConcurrentHashMap<String, Long>()
+    private val averageColorCache = LruCache<String, Int>(32)
     /** Decoded covers, before they are fitted to a widget slot. */
     private val sourceCache = object : LruCache<String, Bitmap>(ARTWORK_CACHE_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
@@ -51,13 +55,15 @@ object PlaybackWidgetUpdater {
     fun update(context: Context, player: Player) {
         val item = player.currentMediaItem ?: return
         val extras = item.mediaMetadata.extras
+        val isMusic = isMusicMediaId(item.mediaId)
         val snapshot = PlaybackWidgetSnapshot(
             hasMedia = true,
-            bookTitle = item.mediaMetadata.albumTitle?.toString().orEmpty(),
-            chapterTitle = item.mediaMetadata.title?.toString().orEmpty(),
+            isMusic = isMusic,
+            bookTitle = (if (isMusic) item.mediaMetadata.title else item.mediaMetadata.albumTitle)?.toString().orEmpty(),
+            chapterTitle = (if (isMusic) item.mediaMetadata.artist else item.mediaMetadata.title)?.toString().orEmpty(),
             artworkUri = item.mediaMetadata.artworkUri?.toString().orEmpty(),
-            chapterIndex = extras?.getInt(PlayerController.KEY_CHAPTER_INDEX) ?: 0,
-            chapterCount = extras?.getInt(PlayerController.KEY_CHAPTER_COUNT) ?: 0,
+            chapterIndex = if (isMusic) player.currentMediaItemIndex else extras?.getInt(PlayerController.KEY_CHAPTER_INDEX) ?: 0,
+            chapterCount = if (isMusic) player.mediaItemCount else extras?.getInt(PlayerController.KEY_CHAPTER_COUNT) ?: 0,
             positionMs = player.currentPosition.coerceAtLeast(0L),
             durationMs = player.duration.coerceAtLeast(0L),
             isPlaying = player.playWhenReady,
@@ -70,6 +76,14 @@ object PlaybackWidgetUpdater {
         val empty = PlaybackWidgetSnapshot()
         PlaybackWidgetStateStore.save(context, empty)
         render(context, empty)
+    }
+
+    fun markPaused(context: Context) {
+        val cached = PlaybackWidgetStateStore.load(context)
+        if (!cached.isPlaying) return
+        val paused = cached.copy(isPlaying = false)
+        PlaybackWidgetStateStore.save(context, paused)
+        render(context, paused)
     }
 
     fun renderCached(context: Context) {
@@ -111,7 +125,7 @@ object PlaybackWidgetUpdater {
                     R.id.widget_chapter_title,
                     widgetChapterLine(
                         chapterTitle = state.chapterTitle,
-                        countLabel = if (state.chapterCount > 0) {
+                        countLabel = if (state.isMusic) "音乐 · ${state.chapterCount} 首" else if (state.chapterCount > 0) {
                             context.getString(
                                 R.string.widget_chapter_progress,
                                 state.chapterIndex.coerceAtLeast(0) + 1,
@@ -167,11 +181,13 @@ object PlaybackWidgetUpdater {
                 // average, poured into the white alpha gradient in drawable-v31. A flat grey slab
                 // beside a red-and-black cover read as two unrelated objects.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val tint = ColorStateList.valueOf(
-                        widgetPanelTint(
-                            source?.let(::averageColor) ?: fallbackBase(state.bookTitle),
-                        ),
-                    )
+                    val baseColor = if (source != null && state.artworkUri.isNotBlank()) {
+                        averageColorCache.get(state.artworkUri)
+                            ?: averageColor(source).also { averageColorCache.put(state.artworkUri, it) }
+                    } else {
+                        fallbackBase(state.bookTitle)
+                    }
+                    val tint = ColorStateList.valueOf(widgetPanelTint(baseColor))
                     setColorStateList(R.id.widget_panel, "setBackgroundTintList", tint)
                     // The plate behind the cover takes the same tint, so the few dp a fitted cover
                     // leaves over read as the panel's frame instead of letterboxing.
@@ -194,7 +210,13 @@ object PlaybackWidgetUpdater {
                     R.id.widget_play_pause,
                     context.getString(if (state.isPlaying) R.string.pause else R.string.play),
                 )
-                setOnClickPendingIntent(R.id.widget_root, openAppIntent(context))
+                setContentDescription(R.id.widget_previous, context.getString(
+                    if (state.isMusic) R.string.previous_track else R.string.previous_chapter))
+                setContentDescription(R.id.widget_next, context.getString(
+                    if (state.isMusic) R.string.next_track else R.string.next_chapter))
+                setContentDescription(R.id.widget_artwork, context.getString(
+                    if (state.isMusic) R.string.music_artwork else R.string.book_artwork))
+                setOnClickPendingIntent(R.id.widget_root, openAppIntent(context, state.isMusic))
                 setOnClickPendingIntent(
                     R.id.widget_previous,
                     controlIntent(context, PlaybackWidgetProvider.ACTION_PREVIOUS, REQUEST_PREVIOUS),
@@ -208,7 +230,8 @@ object PlaybackWidgetUpdater {
                     controlIntent(context, PlaybackWidgetProvider.ACTION_NEXT, REQUEST_NEXT),
                 )
             }
-            manager.updateAppWidget(appWidgetId, views)
+            runCatching { manager.updateAppWidget(appWidgetId, views) }
+                .onFailure { Log.w(TAG, "Widget update failed for id=$appWidgetId", it) }
         }
         requestArtwork(context, state)
     }
@@ -223,17 +246,26 @@ object PlaybackWidgetUpdater {
 
     private fun requestArtwork(context: Context, state: PlaybackWidgetSnapshot) {
         val artworkUri = state.artworkUri.takeIf { it.isNotBlank() } ?: return
-        if (sourceCache.get(artworkUri) != null || artworkUri in failedArtwork) return
+        if (sourceCache.get(artworkUri) != null) return
+        val now = SystemClock.elapsedRealtime()
+        val failedUntil = failedArtworkUntil[artworkUri]
+        if (failedUntil != null) {
+            if (now < failedUntil) return
+            failedArtworkUntil.remove(artworkUri, failedUntil)
+        }
         if (!pendingArtwork.add(artworkUri)) return
         val appContext = context.applicationContext
         artworkScope.launch {
             val bitmap = runCatching { decodeArtwork(appContext, artworkUri) }.getOrNull()
             pendingArtwork.remove(artworkUri)
             if (bitmap == null) {
-                failedArtwork.add(artworkUri)
+                if (failedArtworkUntil.size >= MAX_FAILED_ARTWORK) failedArtworkUntil.clear()
+                failedArtworkUntil[artworkUri] = SystemClock.elapsedRealtime() + ARTWORK_FAILURE_TTL_MS
                 return@launch
             }
+            failedArtworkUntil.remove(artworkUri)
             sourceCache.put(artworkUri, bitmap)
+            averageColorCache.put(artworkUri, averageColor(bitmap))
             val latest = PlaybackWidgetStateStore.load(appContext)
             if (latest.artworkUri == artworkUri) render(appContext, latest)
         }
@@ -402,10 +434,11 @@ object PlaybackWidgetUpdater {
     private fun fallbackBase(title: String): Int =
         FALLBACK_PALETTE[kotlin.math.abs(title.hashCode()) % FALLBACK_PALETTE.size]
 
-    private fun openAppIntent(context: Context): PendingIntent = PendingIntent.getActivity(
+    private fun openAppIntent(context: Context, music: Boolean): PendingIntent = PendingIntent.getActivity(
         context,
         REQUEST_OPEN_APP,
         Intent(context, MainActivity::class.java).apply {
+            putExtra("open_music", music)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -432,6 +465,9 @@ object PlaybackWidgetUpdater {
     // heights each layout actually gets (a one-cell strip ~87dp, two cells ~160dp).
     private const val COMPACT_COVER_WIDTH_DP = 64
     private const val EXPANDED_COVER_WIDTH_DP = 120
+    private const val TAG = "TingXiaWidget"
+    private const val ARTWORK_FAILURE_TTL_MS = 60_000L
+    private const val MAX_FAILED_ARTWORK = 64
     private const val COLOR_SAMPLE_SIZE = 16
 
     /** Mirrors [com.tingxia.app.ui.theme.CoverPalette]. */
@@ -477,11 +513,26 @@ internal fun widgetCoverSpec(
     slotHeightDp: Int,
     widthPx: Int = 330,
     cornerDp: Int = 14,
-): WidgetCoverSpec = WidgetCoverSpec(
-    widthPx = widthPx,
-    heightPx = Math.round(widthPx.toFloat() * slotHeightDp / slotWidthDp).coerceAtLeast(1),
-    radiusPx = widthPx.toFloat() * cornerDp / slotWidthDp,
-)
+): WidgetCoverSpec {
+    val safeW = slotWidthDp.coerceAtLeast(1)
+    val safeH = slotHeightDp.coerceAtLeast(1)
+    val baseW = widthPx.coerceAtLeast(1)
+    val rawH = Math.round(baseW.toFloat() * safeH / safeW).coerceAtLeast(1)
+    val baseRadius = baseW.toFloat() * cornerDp / safeW
+    if (rawH <= MAX_WIDGET_COVER_HEIGHT_PX) {
+        return WidgetCoverSpec(widthPx = baseW, heightPx = rawH, radiusPx = baseRadius)
+    }
+    // Keep RemoteViews ARGB_8888 bitmap safely below Binder's 1 MB transaction limit
+    // even when a launcher stretches the widget vertically or reports px as dp.
+    val scale = MAX_WIDGET_COVER_HEIGHT_PX.toFloat() / rawH
+    return WidgetCoverSpec(
+        widthPx = Math.round(baseW * scale).coerceAtLeast(1),
+        heightPx = MAX_WIDGET_COVER_HEIGHT_PX,
+        radiusPx = baseRadius * scale,
+    )
+}
+
+private const val MAX_WIDGET_COVER_HEIGHT_PX = 520
 
 /**
  * Chapter line: the chapter title with its position in the book appended, so the tall size can carry
@@ -546,6 +597,8 @@ private object PlaybackWidgetStateStore {
     fun save(context: Context, state: PlaybackWidgetSnapshot) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .edit()
+            .putInt("snapshot_version", 2)
+            .putBoolean("is_music", state.isMusic)
             .putBoolean(KEY_HAS_MEDIA, state.hasMedia)
             .putString(KEY_BOOK_TITLE, state.bookTitle)
             .putString(KEY_CHAPTER_TITLE, state.chapterTitle)
@@ -562,6 +615,7 @@ private object PlaybackWidgetStateStore {
         val values = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         return PlaybackWidgetSnapshot(
             hasMedia = values.getBoolean(KEY_HAS_MEDIA, false),
+            isMusic = values.getInt("snapshot_version", 1) >= 2 && values.getBoolean("is_music", false),
             bookTitle = values.getString(KEY_BOOK_TITLE, "").orEmpty(),
             chapterTitle = values.getString(KEY_CHAPTER_TITLE, "").orEmpty(),
             artworkUri = values.getString(KEY_ARTWORK_URI, "").orEmpty(),

@@ -10,8 +10,10 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.SimpleCache
+import com.tingxia.app.BuildConfig
 import com.tingxia.app.data.db.ChapterDao
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +43,7 @@ class CacheManager @Inject constructor(
     private val synchronizer = CacheStatusSynchronizer(
         entries = chapterDao::cacheEntries,
         isFullyCached = ::isFullyCached,
+        isProtected = { preserveLegacy || it in pinnedKeys },
         update = { entry, cached ->
             chapterDao.updateCachedRecording(
                 entry.chapterId, entry.audioBookId, entry.itemId, entry.toneId, cached,
@@ -53,12 +56,25 @@ class CacheManager @Inject constructor(
         addAll(pinPreferences.getStringSet("keys", emptySet()).orEmpty())
     }
 
-    @Volatile private var preserveLegacy = File(context.cacheDir, "audio_cache").exists()
+    @Volatile private var preserveLegacy =
+        pinPreferences.getBoolean(KEY_LEGACY_PENDING, false) || File(context.cacheDir, "audio_cache").exists()
+    private val legacyMigrationDone = CompletableDeferred<Unit>().apply {
+        if (!preserveLegacy) complete(Unit)
+    }
 
     val cache: Cache by lazy {
         val dir = File(context.filesDir, "audio_cache")
         val legacy = File(context.cacheDir, "audio_cache")
-        if (!dir.exists() && legacy.exists()) check(legacy.renameTo(dir)) { "无法迁移音频缓存" }
+        if (!dir.exists() && legacy.exists()) {
+            // Persist pending flag before moving files so a crash before pin migration
+            // never drops legacy protection on the next launch.
+            pinPreferences.edit().putBoolean(KEY_LEGACY_PENDING, true).commit()
+            preserveLegacy = true
+            if (!legacy.renameTo(dir)) {
+                check(legacy.copyRecursively(dir, overwrite = true)) { "无法迁移音频缓存" }
+                legacy.deleteRecursively()
+            }
+        }
         check(dir.exists() || dir.mkdirs()) { "无法创建音频缓存目录" }
         val lru = PinnedCacheEvictor(MAX_CACHE_BYTES) { preserveLegacy || pinnedKeys.contains(it) }
         val evictor = object : CacheEvictor by lru {
@@ -95,11 +111,20 @@ class CacheManager @Inject constructor(
                     }
                     synchronized(pinnedKeys) {
                         val updated = pinnedKeys.toSet() + oldDownloads
-                        check(pinPreferences.edit().putStringSet("keys", updated).commit()) { "无法迁移下载保护" }
+                        check(
+                            pinPreferences.edit()
+                                .putStringSet("keys", updated)
+                                .putBoolean(KEY_LEGACY_PENDING, false)
+                                .commit(),
+                        ) { "无法迁移下载保护" }
                         pinnedKeys.addAll(oldDownloads)
                     }
                     preserveLegacy = false
-                } catch (error: Exception) { Log.w("TingXiaCache", "Keeping legacy downloads protected", error) }
+                } catch (error: Exception) {
+                    Log.w("TingXiaCache", "Keeping legacy downloads protected", error)
+                } finally {
+                    legacyMigrationDone.complete(Unit)
+                }
             }
             for (request in refreshRequests) {
                 delay(250)
@@ -115,28 +140,49 @@ class CacheManager @Inject constructor(
         refreshRequests.trySend(Unit)
     }
 
+    suspend fun awaitLegacyMigration() {
+        legacyMigrationDone.await()
+    }
+
     /** Persist protection before writing bytes; Android cache cleanup cannot remove these files. */
     suspend fun pin(key: String) = withContext(Dispatchers.IO) {
         synchronized(pinnedKeys) {
+            if (key in pinnedKeys) return@withContext
             val updated = pinnedKeys.toSet() + key
             check(pinPreferences.edit().putStringSet("keys", updated).commit()) { "无法保存下载保护状态" }
             pinnedKeys.add(key)
         }
     }
 
-    private fun unpin(key: String) {
+    private fun unpinAll(keys: Collection<String>) {
+        if (keys.isEmpty()) return
         synchronized(pinnedKeys) {
-            val updated = pinnedKeys.toSet() - key
+            val targets = keys.filter { it in pinnedKeys }
+            if (targets.isEmpty()) return
+            val updated = pinnedKeys.toSet() - targets.toSet()
             check(pinPreferences.edit().putStringSet("keys", updated).commit()) { "无法清除下载保护状态" }
-            pinnedKeys.remove(key)
+            pinnedKeys.removeAll(targets.toSet())
         }
     }
+
+    fun upstreamHttpDataSourceFactory(
+        connectTimeoutMs: Int = DefaultHttpDataSource.DEFAULT_CONNECT_TIMEOUT_MILLIS,
+        readTimeoutMs: Int = DefaultHttpDataSource.DEFAULT_READ_TIMEOUT_MILLIS,
+    ): DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()
+        .setConnectTimeoutMs(connectTimeoutMs)
+        .setReadTimeoutMs(readTimeoutMs)
+        .apply {
+            val token = BuildConfig.FQ_API_TOKEN.trim()
+            if (token.isNotEmpty()) {
+                setDefaultRequestProperties(mapOf("X-Api-Key" to token))
+            }
+        }
 
     /** Cache data-source factory used by the player for remote items only. */
     fun cacheDataSourceFactory(): CacheDataSource.Factory =
         CacheDataSource.Factory()
             .setCache(cache)
-            .setUpstreamDataSourceFactory(DefaultHttpDataSource.Factory())
+            .setUpstreamDataSourceFactory(upstreamHttpDataSourceFactory())
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
     fun cacheKeyForChapter(
@@ -165,6 +211,32 @@ class CacheManager @Inject constructor(
         cache.cacheSpace
     }
 
+    fun protectedKeys(): Set<String> = pinnedKeys.toSet()
+
+    suspend fun cachedBytes(key: String): Long = withContext(Dispatchers.IO) {
+        cache.getCachedSpans(key).sumOf { it.length }
+    }
+
+    suspend fun temporaryBytes(): Long = withContext(Dispatchers.IO) {
+        cache.keys.filterNot { it in pinnedKeys }.sumOf { key -> cache.getCachedSpans(key).sumOf { it.length } }
+    }
+
+    suspend fun clearTemporary() = withContext(Dispatchers.IO) {
+        if (preserveLegacy) return@withContext
+        val candidates = cache.keys.toList()
+        try {
+            for (key in candidates) {
+                // Re-check pin state under lock so a concurrently started download can never be removed.
+                synchronized(pinnedKeys) {
+                    if (preserveLegacy || key in pinnedKeys) return@synchronized
+                    cache.removeResource(key)
+                }
+            }
+        } finally {
+            synchronizeCacheStatus()
+        }
+    }
+
     /** Fully cached keys for one book, used to render per-book cache status. */
     fun fullyCachedKeys(
         bookRemoteAudioBookId: String,
@@ -181,9 +253,16 @@ class CacheManager @Inject constructor(
     }
 
     suspend fun remove(keys: Collection<String>) = withContext(Dispatchers.IO) {
+        val unique = keys.distinct()
+        if (unique.isEmpty()) return@withContext
+        val removed = mutableListOf<String>()
         try {
-            keys.distinct().forEach { key -> cache.removeResource(key); unpin(key) }
+            for (key in unique) {
+                cache.removeResource(key)
+                removed += key
+            }
         } finally {
+            if (removed.isNotEmpty()) unpinAll(removed)
             // Partial failures must also leave the indicators consistent with disk.
             synchronizeCacheStatus()
         }
@@ -196,5 +275,6 @@ class CacheManager @Inject constructor(
     companion object {
         /** LRU cap for the whole audio cache. */
         const val MAX_CACHE_BYTES = 1L * 1024L * 1024L * 1024L // 1 GB
+        private const val KEY_LEGACY_PENDING = "legacy_migration_pending"
     }
 }

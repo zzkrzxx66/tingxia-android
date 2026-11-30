@@ -1,9 +1,12 @@
 package com.tingxia.app.data.remote
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -205,7 +208,7 @@ class FqNovelApi(
 
     /** Narrated editions plus TTS voices for one novel. */
     suspend fun voices(bookId: String): FqVoices = withContext(Dispatchers.IO) {
-        val data = get("/audio/voices/$bookId").optJSONObject("data") ?: JSONObject()
+        val data = get("/audio/voices/${seg(bookId)}").optJSONObject("data") ?: JSONObject()
         val audioBooks = buildList {
             val array = data.optJSONArray("audioBooks") ?: JSONArray()
             for (i in 0 until array.length()) {
@@ -255,24 +258,24 @@ class FqNovelApi(
         if (choice.isTts) novelChapters(choice.audioBookId) else audioChapters(choice.audioBookId)
 
     suspend fun audioChapters(audioBookId: String): List<FqAudioChapter> = withContext(Dispatchers.IO) {
-        val items = get("/audio/toc/$audioBookId").optJSONObject("data")?.optJSONArray("item_data_list")
+        val items = get("/audio/toc/${seg(audioBookId)}").optJSONObject("data")?.optJSONArray("item_data_list")
         items.toChapterList()
     }
 
     /** Text-novel table of contents; also the chapter list used by TTS playback. */
     suspend fun novelChapters(bookId: String): List<FqAudioChapter> = withContext(Dispatchers.IO) {
-        val items = get("/toc/$bookId").optJSONObject("data")?.optJSONArray("item_data_list")
+        val items = get("/toc/${seg(bookId)}").optJSONObject("data")?.optJSONArray("item_data_list")
         items.toChapterList()
     }
 
     /** TTS catalogue facts from the novel record returned by the existing tones API. */
     suspend fun novelMeta(bookId: String): FqAudioMeta? = withContext(Dispatchers.IO) {
-        val infos = get("/audio/tones/$bookId").optJSONObject("data")?.optJSONArray("book_infos")
+        val infos = get("/audio/tones/${seg(bookId)}").optJSONObject("data")?.optJSONArray("book_infos")
         val info = (0 until (infos?.length() ?: 0)).mapNotNull { infos?.optJSONObject(it) }
             .firstOrNull { it.optString("book_id") == bookId } ?: return@withContext null
         val finished = when {
-            info.has("finished") -> info.optBoolean("finished")
-            info.has("creation_status") -> info.optString("creation_status") == "0"
+            info.has("finished") && !info.isNull("finished") -> info.optBoolean("finished")
+            info.has("creation_status") && !info.isNull("creation_status") -> info.optString("creation_status") == "0"
             else -> null
         }
         FqAudioMeta(bookId, info.optString("book_name").takeIf { it.isNotBlank() }, null, null, null,
@@ -280,7 +283,7 @@ class FqNovelApi(
     }
 
     suspend fun audioMeta(audioBookId: String): FqAudioMeta? = withContext(Dispatchers.IO) {
-        val data = get("/audio/meta/$audioBookId").optJSONObject("data") ?: return@withContext null
+        val data = get("/audio/meta/${seg(audioBookId)}").optJSONObject("data") ?: return@withContext null
         FqAudioMeta(
             audioBookId = data.optString("audioBookId", audioBookId),
             bookName = data.optString("bookName").takeIf { it.isNotBlank() },
@@ -294,7 +297,7 @@ class FqNovelApi(
             lastChapterTitle = data.optString("lastChapterTitle").takeIf { it.isNotBlank() },
             lastChapterItemId = data.optString("lastChapterItemId").takeIf { it.isNotBlank() },
             lastChapterUpdateTime = data.optLong("lastChapterUpdateTime", 0L),
-            finished = if (data.has("finished")) data.optBoolean("finished") else null,
+            finished = if (data.has("finished") && !data.isNull("finished")) data.optBoolean("finished") else null,
             novelBookId = data.optString("novelBookId").takeIf { it.isNotBlank() },
         )
     }
@@ -305,12 +308,12 @@ class FqNovelApi(
         itemId: String,
         toneId: String = "0",
     ): Long = withContext(Dispatchers.IO) {
-        get("/audio/duration/$audioBookId/$itemId?toneId=$toneId").optLong("data", 0L)
+        get("/audio/duration/${seg(audioBookId)}/${seg(itemId)}?toneId=${seg(toneId)}").optLong("data", 0L)
     }
 
     /** Chapter text of the linked novel, for the read-along drawer. */
     suspend fun chapterText(bookId: String, itemId: String): FqChapterText? = withContext(Dispatchers.IO) {
-        val data = get("/chapter/$bookId/$itemId").optJSONObject("data") ?: return@withContext null
+        val data = get("/chapter/${seg(bookId)}/${seg(itemId)}").optJSONObject("data") ?: return@withContext null
         val text = data.optString("txtContent")
         if (text.isBlank()) return@withContext null
         FqChapterText(
@@ -332,7 +335,7 @@ class FqNovelApi(
         tts: Boolean,
     ): FqChapterTimeline? = withContext(Dispatchers.IO) {
         val type = if (tts) "tts" else "audio"
-        val data = get("/audio/timeline/$bookId/$itemId?toneId=$toneId&type=$type")
+        val data = get("/audio/timeline/${seg(bookId)}/${seg(itemId)}?toneId=${seg(toneId)}&type=$type")
             .optJSONObject("data") ?: return@withContext null
         val paragraphsArray = data.optJSONArray("paragraphs") ?: JSONArray()
         val paragraphs = buildList {
@@ -391,7 +394,7 @@ class FqNovelApi(
      */
     suspend fun warm(audioBookId: String, itemId: String, toneId: String = "0"): Boolean =
         withContext(Dispatchers.IO) {
-            runCatching { get("/audio/warm/$audioBookId/$itemId?toneId=$toneId", requireCode = false) }
+            runCatching { get("/audio/warm/${seg(audioBookId)}/${seg(itemId)}?toneId=${seg(toneId)}", requireCode = false) }
                 .isSuccess
         }
 
@@ -438,23 +441,41 @@ class FqNovelApi(
             ttsEnabled = item.optBoolean("ttsEnabled", true),
             score = item.optString("score").takeIf { it.isNotBlank() },
             listenCount = item.optLong("listenCount").coerceAtLeast(0L),
-            finished = if (item.has("finished")) item.optBoolean("finished") else null,
+            finished = if (item.has("finished") && !item.isNull("finished")) item.optBoolean("finished") else null,
             audioCoverUrl = item.optString("audioCoverUrl").takeIf { it.isNotBlank() },
         )
     }
 
-    private fun get(path: String, requireCode: Boolean = true): JSONObject {
-        val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+    private fun seg(value: String): String = FqEndpoints.encodeSegment(value)
+
+    private suspend fun get(path: String, requireCode: Boolean = true): JSONObject {
+        val connection = (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            instanceFollowRedirects = false
             connectTimeout = 15_000
             readTimeout = 45_000
             setRequestProperty("Accept", "application/json")
             if (apiToken.isNotBlank()) setRequestProperty("X-Api-Key", apiToken)
         }
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { connection.disconnect() }
+        }
         try {
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val body = stream?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_RESPONSE_BYTES) error("番茄服务返回内容过大")
+                    out.write(buf, 0, n)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }.orEmpty()
             if (status !in 200..299) error("番茄服务请求失败（$status）")
             val root = JSONObject(body)
             if (requireCode && (root.optInt("code", -1) != 0 || root.optBoolean("success", true).not())) {
@@ -462,7 +483,12 @@ class FqNovelApi(
             }
             return root
         } finally {
+            cancelHandle.dispose()
             connection.disconnect()
         }
+    }
+
+    private companion object {
+        const val MAX_RESPONSE_BYTES = 16 * 1024 * 1024
     }
 }

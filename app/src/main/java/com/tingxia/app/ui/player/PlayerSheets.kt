@@ -91,11 +91,11 @@ private fun PlayerPopupCard(
             contentAlignment = Alignment.BottomCenter,
         ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                shadowElevation = 16.dp,
+                shadowElevation = 4.dp,
                 modifier = modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -248,6 +248,8 @@ fun PlayerSleepPopup(
     onCustomDuration: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    endOfItemLabel: String = stringResource(R.string.end_of_chapter),
+    endOfItemStatusLabel: String = stringResource(R.string.sleep_timer_status_end_of_chapter),
 ) {
     if (!visible) return
     BackHandler(onBack = onDismiss)
@@ -273,7 +275,7 @@ fun PlayerSleepPopup(
                     text = if (sleepRemainingMs != null) {
                         stringResource(R.string.sleep_timer_status_counting, formatDuration(sleepRemainingMs))
                     } else {
-                        stringResource(R.string.sleep_timer_status_end_of_chapter)
+                        endOfItemStatusLabel
                     },
                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -308,7 +310,7 @@ fun PlayerSleepPopup(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PopupOptionChip(
-                label = stringResource(R.string.end_of_chapter),
+                label = endOfItemLabel,
                 isSelected = sleepMode is SleepTimerMode.EndOfChapter,
                 modifier = Modifier.weight(1f),
                 onClick = {
