@@ -207,19 +207,19 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             SettingsGroup(title = stringResource(R.string.appearance)) {
                 Column {
                     SettingsValueRow(title = "主题", value = themes.first { it.first == themeMode }.second,
                         onClick = { themeDialog = true })
                     if (dynamicColorSupported) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SettingsInsetDivider()
                         Row(Modifier.fillMaxWidth()
                             .toggleable(value = dynamicColor, role = Role.Switch,
                                 onValueChange = viewModel::setDynamicColor)
-                            .padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            .padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(stringResource(R.string.dynamic_color), style = MaterialTheme.typography.bodyLarge)
                                 Text(stringResource(R.string.dynamic_color_summary),
@@ -244,7 +244,7 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsInsetDivider()
                     Box {
                         SettingsValueRow(title = stringResource(R.string.playback_error_policy),
                             value = stringResource(if (errorPolicy == PlaybackErrorPolicy.STOP)
@@ -259,12 +259,12 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsInsetDivider()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .toggleable(value = updateCheck, role = Role.Switch, onValueChange = viewModel::setUpdateCheckEnabled)
-                            .padding(vertical = 16.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -297,11 +297,11 @@ fun SettingsScreen(
                 Column {
                     backupBusy?.let { label ->
                         androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(label, Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
+                        Text(label, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
                     }
                     Text(
                         if (lastBackupAt > 0) "上次成功导出：${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastBackupAt))}" else "尚未导出备份",
-                        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -314,7 +314,7 @@ fun SettingsScreen(
                                 role = Role.Checkbox,
                                 onValueChange = { viewModel.includeBackupCovers.value = it },
                             )
-                            .padding(vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         androidx.compose.material3.Checkbox(
@@ -329,20 +329,14 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
+                    SettingsInsetDivider()
                     SettingsActionRow(
                         title = stringResource(R.string.export_backup),
                         subtitle = stringResource(R.string.backup_restore_summary),
                         enabled = backupBusy == null,
                         onClick = { exportBackup.launch("tingxia-backup-${java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())}.json") },
                     )
-                    HorizontalDivider(
-                        modifier = Modifier,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
+                    SettingsInsetDivider()
                     SettingsActionRow(
                         title = stringResource(R.string.import_backup),
                         subtitle = null,
@@ -386,7 +380,7 @@ fun SettingsScreen(
 
             // About
             SettingsGroup(title = stringResource(R.string.about)) {
-                Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Text(stringResource(R.string.app_description), style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -394,7 +388,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     Text(
                         stringResource(R.string.about_battery_body),
                         style = MaterialTheme.typography.bodySmall,
@@ -408,6 +402,15 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsInsetDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
+    )
+}
+
+@Composable
 private fun SettingsGroup(
     title: String,
     content: @Composable () -> Unit,
@@ -417,10 +420,15 @@ private fun SettingsGroup(
             title,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 8.dp),
         )
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-        content()
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            content()
+        }
     }
 }
 
@@ -435,7 +443,7 @@ private fun SettingsActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 17.dp),
+            .padding(horizontal = 16.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -447,6 +455,7 @@ private fun SettingsActionRow(
                 overflow = TextOverflow.Ellipsis,
             )
             subtitle?.let {
+                Spacer(Modifier.height(2.dp))
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
@@ -458,6 +467,7 @@ private fun SettingsActionRow(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -465,21 +475,37 @@ private fun SettingsActionRow(
 
 @Composable
 private fun SettingsValueRow(title: String, value: String, onClick: () -> Unit, subtitle: String? = null) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 18.dp),
-        verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle != null) {
-                Spacer(Modifier.height(4.dp))
-                Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
-        Spacer(Modifier.width(16.dp))
-        Text(value, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.widthIn(max = 112.dp))
-        Spacer(Modifier.width(8.dp))
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
-            modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 112.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            null,
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

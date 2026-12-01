@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +83,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -123,6 +125,9 @@ import com.tingxia.app.ui.components.formatWordCount
 import com.tingxia.app.ui.theme.BookType
 import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
 import com.tingxia.app.ui.theme.CoverCorner
+import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.bookCoverShape
+import com.tingxia.app.ui.theme.contrastInk
 import com.tingxia.app.ui.theme.rememberCoverAccent
 import kotlinx.coroutines.launch
 
@@ -293,6 +298,8 @@ fun BookDetailScreen(
     }
 
     val chapterHeaderColor = MaterialTheme.colorScheme.background
+    val bookAccent = rememberCoverAccent(book?.coverPath)
+    val dark = LocalAppDarkTheme.current
 
     // Back leaves multi-select first; it should not drop the whole screen mid-selection.
     androidx.activity.compose.BackHandler(enabled = controls.selectionMode) {
@@ -349,17 +356,15 @@ fun BookDetailScreen(
                 .navigationBarsPadding(),
         ) {
             item {
-                // Whisper-soft cover-tinted atmospheric header wash fading cleanly into the page canvas.
-                val headerAccent = rememberCoverAccent(book?.coverPath)
-                val dark = com.tingxia.app.ui.theme.LocalAppDarkTheme.current
+                // Atmospheric cover-tinted gradient wash fading cleanly into the page canvas.
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         Modifier
                             .matchParentSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0f to headerAccent.copy(alpha = if (dark) 0.16f else 0.09f),
-                                    0.65f to headerAccent.copy(alpha = if (dark) 0.05f else 0.03f),
+                                    0f to bookAccent.copy(alpha = if (dark) 0.24f else 0.13f),
+                                    0.62f to bookAccent.copy(alpha = if (dark) 0.08f else 0.04f),
                                     1f to MaterialTheme.colorScheme.background,
                                 ),
                             ),
@@ -381,21 +386,21 @@ fun BookDetailScreen(
                                 Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more))
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 24.dp),
+                                .padding(horizontal = 20.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(CoverCorner.Detail),
-                                shadowElevation = 2.dp,
+                                shape = bookCoverShape(CoverCorner.Detail),
+                                shadowElevation = if (dark) 0.dp else 4.dp,
                             ) {
                                 BookCover(
                                     title = book?.title.orEmpty(),
                                     coverPath = book?.coverPath,
-                                    size = 96.dp,
+                                    size = 104.dp,
                                     ratio = COVER_RATIO_PORTRAIT,
                                     corner = CoverCorner.Detail,
                                     framed = true,
@@ -423,25 +428,26 @@ fun BookDetailScreen(
                                     Spacer(Modifier.height(8.dp))
                                     Surface(
                                         shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                                        color = bookAccent.copy(alpha = if (dark) 0.20f else 0.11f),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Icon(
                                                 if (isTts) Icons.Default.AutoAwesome else Icons.Default.Headphones,
                                                 contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
-                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.size(13.dp),
+                                                tint = bookAccent,
                                             )
-                                            Spacer(Modifier.width(6.dp))
+                                            Spacer(Modifier.width(5.dp))
                                             Text(
                                                 stringResource(
                                                     if (isTts) R.string.online_badge_tts_only else R.string.online_narrated,
                                                 ),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = bookAccent,
                                             )
                                         }
                                     }
@@ -473,7 +479,7 @@ fun BookDetailScreen(
                                     Spacer(Modifier.height(8.dp))
                                     Text(
                                         text = metaTags.joinToString(" · "),
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -483,67 +489,67 @@ fun BookDetailScreen(
                                     if (current.remoteNewChapterCount > 0) {
                                         Spacer(Modifier.height(8.dp))
                                         Surface(
-                                            shape = MaterialTheme.shapes.extraSmall,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            shape = CircleShape,
+                                            color = bookAccent,
                                         ) {
                                             Text(
                                                 stringResource(
                                                     R.string.book_new_chapters,
                                                     current.remoteNewChapterCount,
                                                 ),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = bookAccent.contrastInk(),
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                                             )
                                         }
                                     }
                                 }
                             }
                         }
-                        Spacer(Modifier.height(24.dp))
+                        Spacer(Modifier.height(20.dp))
                     }
                 }
 
-                Column(modifier = Modifier.padding(horizontal = 24.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                     book?.description?.takeIf { it.isNotBlank() }?.let { description ->
-                        Spacer(Modifier.height(8.dp))
                         var expanded by remember { mutableStateOf(false) }
-                        SectionCard(
-                            onClick = { expanded = !expanded },
-                            color = MaterialTheme.colorScheme.background,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth(),
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { expanded = !expanded }
+                                .padding(vertical = 4.dp),
                         ) {
-                            Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        stringResource(R.string.book_description),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Spacer(Modifier.weight(1f))
-                                    Text(
-                                        stringResource(if (expanded) R.string.collapse else R.string.expand),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
-                                    description.trim(),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = if (expanded) Int.MAX_VALUE else 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                    stringResource(R.string.book_description),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    stringResource(if (expanded) R.string.collapse else R.string.expand),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = bookAccent,
                                 )
                             }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                description.trim(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     if ((book?.lastPlayedAt ?: 0) > 0) {
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(14.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -558,25 +564,25 @@ fun BookDetailScreen(
                                     R.string.remaining_time,
                                     remainingMs?.let(::formatDuration) ?: "--:--",
                                 ),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(7.dp))
                         LinearProgressIndicator(
                             progress = { book?.progressFraction ?: 0f },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
+                                .height(5.dp)
                                 .clip(CircleShape),
-                            color = rememberCoverAccent(book?.coverPath),
+                            color = bookAccent,
                             trackColor = MaterialTheme.colorScheme.surfaceVariant,
                             strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
                             gapSize = 0.dp,
                             drawStopIndicator = {},
                         )
                     }
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(18.dp))
                     val continueLabel = book?.let { b ->
                         if (b.lastPlayedAt > 0 && b.currentChapterId != null) {
                             chapters.firstOrNull { it.id == b.currentChapterId }?.let { ch ->
@@ -592,9 +598,13 @@ fun BookDetailScreen(
                     }
                     Button(
                         onClick = onContinue,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
                         enabled = book?.needsReauth != true && !reauthing && !rescanning,
-                        shape = MaterialTheme.shapes.large,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = bookAccent,
+                            contentColor = bookAccent.contrastInk(),
+                        ),
                     ) {
                         Icon(
                             if (isBookPlaying) Icons.Default.Headphones else Icons.Default.PlayArrow,
@@ -611,6 +621,7 @@ fun BookDetailScreen(
                                     },
                                 ),
                                 style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             continueLabel?.let {
                                 Text(
@@ -622,7 +633,7 @@ fun BookDetailScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     val hasActiveDownloads = downloadSummary.activeKeys.isNotEmpty()
                     val hasSkip = (book?.skipIntroMs ?: 0L) > 0L || (book?.skipOutroMs ?: 0L) > 0L
                     val quickActions = buildList {
@@ -718,7 +729,7 @@ fun BookDetailScreen(
                             )
                         }
                     }
-                    BookQuickActionsRow(actions = quickActions)
+                    BookQuickActionsRow(actions = quickActions, accent = bookAccent)
                     if (book?.needsReauth == true && book?.isRemote != true) {
                         Spacer(Modifier.height(12.dp))
                         Surface(
@@ -783,17 +794,40 @@ fun BookDetailScreen(
                         SecondaryTabRow(
                             selectedTabIndex = selectedTab,
                             containerColor = MaterialTheme.colorScheme.background,
-                            divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) },
+                            indicator = {
+                                TabRowDefaults.SecondaryIndicator(
+                                    modifier = Modifier.tabIndicatorOffset(selectedTab, matchContentSize = false),
+                                    height = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            },
+                            divider = {
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                            },
                         ) {
                             Tab(
                                 selected = selectedTab == 0,
                                 onClick = { selectedTab = 0 },
-                                text = { Text(stringResource(R.string.chapters_with_count, chapters.size)) },
+                                selectedContentColor = MaterialTheme.colorScheme.onSurface,
+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = {
+                                    Text(
+                                        stringResource(R.string.chapters_with_count, chapters.size),
+                                        fontWeight = if (selectedTab == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
                             )
                             Tab(
                                 selected = selectedTab == 1,
                                 onClick = { selectedTab = 1 },
-                                text = { Text(stringResource(R.string.bookmarks_with_count, bookmarks.size)) },
+                                selectedContentColor = MaterialTheme.colorScheme.onSurface,
+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = {
+                                    Text(
+                                        stringResource(R.string.bookmarks_with_count, bookmarks.size),
+                                        fontWeight = if (selectedTab == 1) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
                             )
                         }
                         if (selectedTab == 0) {
@@ -845,12 +879,14 @@ fun BookDetailScreen(
                                         }
                                     },
                                     activeGroupIndex = activeGroupIndex,
+                                    accent = bookAccent,
                                     modifier = Modifier.padding(horizontal = 8.dp),
                                 )
                             }
                             if (pinned) {
                                 HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
                                 )
                             }
                         }
@@ -869,6 +905,7 @@ fun BookDetailScreen(
                     currentIsPlaying = isBookPlaying,
                     stickyGroupHeaders = false,
                     headerColor = chapterHeaderColor,
+                    accent = bookAccent,
                     onChapterClick = { chapter ->
                         if (controls.selectionMode) {
                             viewModel.toggleChapterSelection(chapter.id)
@@ -884,7 +921,7 @@ fun BookDetailScreen(
                             viewModel.cacheChapter(chapter)
                         }
                     },
-                    rowPadding = PaddingValues(horizontal = 24.dp),
+                    rowPadding = PaddingValues(horizontal = 20.dp),
                 )
                 if (visibleChapters.isEmpty()) {
                     item(key = "chapters-empty") {
@@ -892,7 +929,7 @@ fun BookDetailScreen(
                             stringResource(R.string.chapter_picker_empty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 28.dp),
                         )
                     }
                 }
@@ -910,7 +947,7 @@ fun BookDetailScreen(
                 item(key = "bookmark-card") {
                     ListSectionCard(
                         rowCount = bookmarks.size,
-                        modifier = Modifier.padding(horizontal = 24.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp),
                         dividerStartIndent = 34.dp,
                     ) { index ->
                         val bm = bookmarks[index]
@@ -1439,40 +1476,44 @@ private data class QuickActionSpec(
 )
 
 @Composable
-private fun BookQuickActionsRow(actions: List<QuickActionSpec>) {
+private fun BookQuickActionsRow(
+    actions: List<QuickActionSpec>,
+    accent: Color = MaterialTheme.colorScheme.primary,
+) {
     if (actions.isEmpty()) return
+    val dark = LocalAppDarkTheme.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         actions.forEach { action ->
             val container = if (action.active) {
-                MaterialTheme.colorScheme.surfaceContainerLow
+                accent.copy(alpha = if (dark) 0.16f else 0.09f)
             } else {
                 Color.Transparent
             }
             val content = when {
                 !action.enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                action.active -> MaterialTheme.colorScheme.onSurface
+                action.active -> accent
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             Surface(
                 onClick = action.onClick,
                 enabled = action.enabled,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = container,
                 contentColor = content,
                 modifier = Modifier.weight(1f),
             ) {
                 Column(
-                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
                         action.icon,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                     Text(
                         action.label,

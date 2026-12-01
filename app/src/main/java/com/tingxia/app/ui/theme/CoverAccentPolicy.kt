@@ -32,11 +32,13 @@ object CoverAccentPolicy {
             val g = ((argb shr 8) and 0xFF) / 255.0
             val b = (argb and 0xFF) / 255.0
             val (h, s, l) = rgbToHsl(r, g, b)
+            val chroma = maxOf(r, g, b) - minOf(r, g, b)
             // Ignore paper, ink and mud: they carry no identity and would average to grey.
-            if (s < 0.18 || l < 0.12 || l > 0.92) return@forEach
+            if (s < 0.18 || chroma < 0.08 || l < 0.12 || l > 0.92) return@forEach
             val bucket = ((h / 360.0) * BUCKETS).toInt().coerceIn(0, BUCKETS - 1)
-            // Saturated mid-tones describe a cover better than pale washes.
-            val weight = s * (1.0 - kotlin.math.abs(l - 0.5) * 1.2)
+            // Quadratic chroma weighting favours vivid focal art over pale cream/pastel paper washes,
+            // where HSL saturation alone is artificially inflated near white.
+            val weight = (chroma * chroma) * (1.0 - kotlin.math.abs(l - 0.5) * 1.2)
             if (weight <= 0.0) return@forEach
             weights[bucket] += weight
             val radians = Math.toRadians(h)

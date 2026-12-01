@@ -78,6 +78,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import com.tingxia.app.ui.components.playbackProgressSemantics
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -127,8 +128,11 @@ import com.tingxia.app.ui.components.formatDuration
 import com.tingxia.app.ui.theme.BookType
 import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
 import com.tingxia.app.ui.theme.CoverCorner
+import com.tingxia.app.ui.theme.LocalAppDarkTheme
 import com.tingxia.app.ui.theme.TingXiaTheme
+import com.tingxia.app.ui.theme.bookCoverShape
 import com.tingxia.app.ui.theme.playerScrim
+import com.tingxia.app.ui.theme.rememberCoverAccent
 
 /** Soft drop shadow for white text sitting on blurred artwork of unknown brightness. */
 private val onArtworkTextShadow = Shadow(
@@ -232,6 +236,12 @@ fun FullPlayerScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
     ) { innerPadding ->
+        CompositionLocalProvider(LocalAppDarkTheme provides true) {
+        val coverAccent by animateColorAsState(
+            targetValue = rememberCoverAccent(state.coverPath),
+            animationSpec = tween(450),
+            label = "fullPlayerCoverAccent",
+        )
         Box(modifier = Modifier.fillMaxSize()) {
             AmbientBackground(
                 coverPath = state.coverPath,
@@ -261,7 +271,9 @@ fun FullPlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onBack) {
@@ -272,60 +284,25 @@ fun FullPlayerScreen(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        text = stringResource(
-                            if (textAvailable && pagerState.currentPage == PAGE_TEXT) {
-                                R.string.chapter_text_title
-                            } else {
-                                R.string.now_playing
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.75f),
-                    )
-                    Spacer(Modifier.weight(1f))
-                    // Shortcut to the other page; swiping does the same thing.
                     if (textAvailable) {
-                        val onText = pagerState.currentPage == PAGE_TEXT
-                        IconButton(
-                            onClick = {
-                                scope.launch {
-                                    pagerState.animateScrollToPage(if (onText) PAGE_COVER else PAGE_TEXT)
-                                }
+                        PlayerSegmentedPill(
+                            leftLabel = stringResource(R.string.player_page_cover),
+                            rightLabel = stringResource(R.string.chapter_text_title),
+                            selectedIndex = pagerState.currentPage,
+                            onSelect = { target ->
+                                scope.launch { pagerState.animateScrollToPage(target) }
                             },
-                        ) {
-                            Icon(
-                                if (onText) Icons.Default.Album else Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = stringResource(
-                                    if (onText) R.string.player_page_cover else R.string.chapter_text_open,
-                                ),
-                                tint = Color.White,
-                            )
-                        }
+                        )
                     } else {
-                        // Balance the leading button so the title stays centred.
-                        Spacer(Modifier.size(48.dp))
+                        Text(
+                            text = stringResource(R.string.now_playing),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
                     }
-                }
-
-                if (textAvailable) {
-                    Row(
-                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        repeat(PAGE_COUNT) { page ->
-                            val selected = pagerState.currentPage == page
-                            Box(
-                                modifier = Modifier
-                                    .size(if (selected) 7.dp else 6.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Color.White.copy(alpha = if (selected) 0.9f else 0.35f),
-                                    ),
-                            )
-                        }
-                    }
+                    Spacer(Modifier.weight(1f))
+                    // Balance the leading button so the pill/title stays centred.
+                    Spacer(Modifier.size(48.dp))
                 }
 
                 HorizontalPager(
@@ -354,6 +331,7 @@ fun FullPlayerScreen(
                             onToggle = onToggle,
                             onPrev = onPrev,
                             onNext = onNext,
+                            accent = coverAccent,
                         )
                     } else {
                         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -362,7 +340,7 @@ fun FullPlayerScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                                .padding(horizontal = 20.dp),
+                                .padding(horizontal = 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Box(
@@ -388,13 +366,13 @@ fun FullPlayerScreen(
                                         label = "coverSettle",
                                     )
                                     val coverShadow by animateDpAsState(
-                                        targetValue = if (coverActive) 18.dp else 5.dp,
+                                        targetValue = if (coverActive) 20.dp else 6.dp,
                                         animationSpec = tween(320, easing = FastOutSlowInEasing),
                                         label = "coverShadow",
                                     )
                                     var dismissDrag by remember { mutableFloatStateOf(0f) }
                                     Surface(
-                                        shape = RoundedCornerShape(CoverCorner.Hero),
+                                        shape = bookCoverShape(CoverCorner.Hero),
                                         shadowElevation = coverShadow,
                                         modifier = Modifier
                                             .scale(coverScale)
@@ -423,13 +401,18 @@ fun FullPlayerScreen(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = state.bookTitle.orEmpty(),
-                                style = BookType.titleLarge.copy(fontSize = 24.sp, lineHeight = 32.sp, shadow = onArtworkTextShadow),
-                                color = Color.White.copy(alpha = 0.80f),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 21.sp,
+                                    lineHeight = 28.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    shadow = onArtworkTextShadow,
+                                ),
+                                color = Color.White,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.height(3.dp))
                             // Chapter changes cross-fade: swapping two lines of text instantly is what made
                             // 上一章/下一章 feel like a jump cut.
                             AnimatedContent(
@@ -444,8 +427,11 @@ fun FullPlayerScreen(
                             ) { title ->
                                 Text(
                                     text = title,
-                                    style = MaterialTheme.typography.bodyLarge.copy(shadow = onArtworkTextShadow),
-                                    color = Color.White.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 14.5.sp,
+                                        shadow = onArtworkTextShadow,
+                                    ),
+                                    color = Color.White.copy(alpha = 0.78f),
                                     fontWeight = FontWeight.Normal,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,
@@ -724,6 +710,7 @@ fun FullPlayerScreen(
                                     },
                                     modifier = Modifier.weight(1f),
                                     active = speedActive,
+                                    accent = coverAccent,
                                 )
                                 val sleepActive = state.sleepRemainingMs != null ||
                                     state.sleepMode is com.tingxia.app.player.SleepTimerMode.EndOfChapter
@@ -782,6 +769,7 @@ fun FullPlayerScreen(
                                     label = sleepLabel,
                                     modifier = Modifier.weight(1f),
                                     active = sleepActive,
+                                    accent = coverAccent,
                                 )
                                 val skipActive = state.skipIntroMs > 0L || state.skipOutroMs > 0L
                                 PlayerToolButton(
@@ -798,6 +786,7 @@ fun FullPlayerScreen(
                                     },
                                     modifier = Modifier.weight(1f),
                                     active = skipActive,
+                                    accent = coverAccent,
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
@@ -847,6 +836,7 @@ fun FullPlayerScreen(
                 onCustomDuration = { customSleepDialog = true },
                 onDismiss = { sleepSheetOpen = false },
             )
+        }
         }
     }
 
@@ -954,6 +944,58 @@ private fun PlayerPrimaryButton(
     }
 }
 
+/** Translucent segmented pill shared by Audiobook (封面 | 声文同步) and Music (封面 | 歌词) full players. */
+@Composable
+fun PlayerSegmentedPill(
+    leftLabel: String,
+    rightLabel: String,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color.White.copy(alpha = 0.12f),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(leftLabel, rightLabel).forEachIndexed { idx, label ->
+                val selected = selectedIndex == idx
+                val bg by animateColorAsState(
+                    targetValue = if (selected) Color.White.copy(alpha = 0.94f) else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "segPillBg",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (selected) Color(0xFF111315) else Color.White.copy(alpha = 0.74f),
+                    animationSpec = tween(180),
+                    label = "segPillFg",
+                )
+                Surface(
+                    onClick = { onSelect(idx) },
+                    shape = CircleShape,
+                    color = bg,
+                    contentColor = fg,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlayerToolButton(
@@ -964,16 +1006,17 @@ private fun PlayerToolButton(
     onLongClick: (() -> Unit)? = null,
     active: Boolean = false,
     enabled: Boolean = true,
+    accent: Color = Color.White,
 ) {
     val tint = when {
         !enabled -> Color.White.copy(alpha = 0.35f)
-        active -> Color.White
-        else -> Color.White.copy(alpha = 0.75f)
+        active -> accent
+        else -> Color.White.copy(alpha = 0.72f)
     }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .then(
                 if (enabled && onLongClick != null) {
                     Modifier.combinedClickable(
@@ -986,27 +1029,29 @@ private fun PlayerToolButton(
                     Modifier
                 }
             )
-            .padding(vertical = 2.dp),
+            .padding(vertical = 3.dp),
     ) {
         Surface(
             shape = CircleShape,
-            color = if (active) Color.White.copy(alpha = 0.22f) else Color.Transparent,
-            border = if (active) BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)) else null,
-            modifier = Modifier.size(40.dp),
+            color = if (active) accent.copy(alpha = 0.16f) else Color.Transparent,
+            modifier = Modifier.size(38.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     icon,
                     contentDescription = label,
                     tint = tint,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                fontFeatureSettings = "tnum",
+            ),
             color = tint,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

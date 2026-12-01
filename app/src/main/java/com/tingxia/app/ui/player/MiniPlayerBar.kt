@@ -1,8 +1,8 @@
 package com.tingxia.app.ui.player
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -54,8 +56,8 @@ import androidx.compose.ui.unit.dp
 import com.tingxia.app.R
 import com.tingxia.app.player.PlayerUiState
 import com.tingxia.app.ui.components.BookCover
-import com.tingxia.app.ui.theme.CoverCorner
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.contrastInk
 import com.tingxia.app.ui.theme.rememberCoverAccent
 
 @Composable
@@ -73,16 +75,15 @@ fun MiniPlayerBar(
         animationSpec = tween(400),
         label = "miniCoverAccent",
     )
-    val surface = if (dark) {
+    val baseSurface = if (dark) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+        MaterialTheme.colorScheme.surface
     }
-    val containerColor = lerp(surface, accent, if (dark) 0.18f else 0.12f)
-    // Yellow and other bright cover hues need darker controls against the light wash.
-    val controlColor = lerp(accent, MaterialTheme.colorScheme.onSurface, if (dark) 0.15f else 0.45f)
+    val containerColor = lerp(baseSurface, accent, if (dark) 0.20f else 0.11f)
+    val playDiscInk = accent.contrastInk()
     val progressColor = accent
-    val trackColor = accent.copy(alpha = 0.18f)
+    val trackColor = accent.copy(alpha = if (dark) 0.22f else 0.16f)
     val loading = state.isPreparing || state.isBuffering
     val smoothPosition = rememberSmoothPositionMs(
         targetMs = state.positionMs,
@@ -94,13 +95,13 @@ fun MiniPlayerBar(
     Surface(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(15.dp),
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        border = BorderStroke(0.5.dp, accent.copy(alpha = if (dark) 0.28f else 0.22f)),
+        shadowElevation = if (dark) 8.dp else 5.dp,
+        border = BorderStroke(0.75.dp, accent.copy(alpha = if (dark) 0.30f else 0.22f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .pointerInput(onNext, onPrevious) {
                 detectHorizontalDragGestures(
                     onDragStart = { hDrag = 0f },
@@ -134,17 +135,17 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 6.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BookCover(
                     title = state.bookTitle.orEmpty(),
                     coverPath = state.coverPath,
-                    size = 42.dp,
-                    corner = 6.dp,
+                    size = 40.dp,
+                    corner = 7.dp,
                     framed = true,
                 )
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = state.bookTitle.orEmpty(),
@@ -166,46 +167,70 @@ fun MiniPlayerBar(
                         label = "miniSubtitle",
                         modifier = Modifier.fillMaxWidth(),
                     ) { line ->
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (state.isPlaying && !loading) {
+                                Icon(
+                                    Icons.Default.GraphicEq,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .size(13.dp),
+                                )
+                            }
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-                IconButton(
-                    onClick = onToggle,
-                    modifier = Modifier.size(48.dp),
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable(onClick = onToggle),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Crossfade(targetState = loading, animationSpec = tween(180), label = "miniBusy") { busy ->
-                        if (busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = controlColor,
-                                strokeCap = StrokeCap.Round,
-                            )
-                        } else {
-                            PlayPauseGlyph(
-                                isPlaying = state.isPlaying,
-                                tint = controlColor,
-                                size = 26.dp,
-                            )
+                    Surface(
+                        shape = CircleShape,
+                        color = accent,
+                        contentColor = playDiscInk,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Crossfade(targetState = loading, animationSpec = tween(180), label = "miniBusy") { busy ->
+                                if (busy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = playDiscInk,
+                                        strokeCap = StrokeCap.Round,
+                                    )
+                                } else {
+                                    PlayPauseGlyph(
+                                        isPlaying = state.isPlaying,
+                                        tint = playDiscInk,
+                                        size = 22.dp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
                 if (onNext != null) {
                     IconButton(
                         onClick = onNext,
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             Icons.Default.SkipNext,
                             contentDescription = stringResource(R.string.next_chapter),
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -213,7 +238,7 @@ fun MiniPlayerBar(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp)
+                    .height(2.5.dp)
                     .background(trackColor)
                     .drawWithContent {
                         drawContent()

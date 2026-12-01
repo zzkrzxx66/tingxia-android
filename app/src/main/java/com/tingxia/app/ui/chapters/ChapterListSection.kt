@@ -67,6 +67,7 @@ fun ChapterToolbar(
     onJumpToGroup: (Int) -> Unit,
     modifier: Modifier = Modifier,
     activeGroupIndex: Int = 0,
+    accent: Color = MaterialTheme.colorScheme.primary,
 ) {
     var filterMenu by remember { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth()) {
@@ -95,7 +96,7 @@ fun ChapterToolbar(
                     if (controls.searchOpen) Icons.Default.Close else Icons.Default.Search,
                     contentDescription = stringResource(R.string.chapter_search),
                     tint = if (controls.query.isNotBlank()) {
-                        MaterialTheme.colorScheme.primary
+                        accent
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -106,7 +107,7 @@ fun ChapterToolbar(
                     Icons.AutoMirrored.Filled.Sort,
                     contentDescription = stringResource(R.string.chapter_order_toggle),
                     tint = if (controls.order == ChapterOrder.DESC) {
-                        MaterialTheme.colorScheme.primary
+                        accent
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -118,7 +119,7 @@ fun ChapterToolbar(
                         Icons.Default.FilterList,
                         contentDescription = stringResource(R.string.chapter_filter),
                         tint = if (controls.filter != ChapterFilter.ALL) {
-                            MaterialTheme.colorScheme.primary
+                            accent
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -166,8 +167,8 @@ fun ChapterToolbar(
                 onClear = { onQueryChange("") },
                 clearContentDescription = stringResource(R.string.online_search_clear),
                 focusRequester = focusRequester,
-                shape = RoundedCornerShape(14.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(12.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -282,6 +283,7 @@ fun LazyListScope.chapterGroupItems(
      */
     stickyGroupHeaders: Boolean = true,
     headerColor: Color,
+    accent: Color? = null,
     onChapterClick: (Chapter) -> Unit,
     onChapterLongClick: (Chapter) -> Unit,
     onCacheClick: (Chapter) -> Unit,
@@ -291,15 +293,19 @@ fun LazyListScope.chapterGroupItems(
         val label = group.label
         if (label != null) {
             val headerContent: @Composable () -> Unit = {
+                val resolvedAccent = accent ?: MaterialTheme.colorScheme.primary
                 Surface(color = headerColor, modifier = Modifier.fillMaxWidth()) {
                     Column {
                         Text(
                             stringResource(R.string.chapter_group_block, label.first, label.last),
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = resolvedAccent,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
                     }
                 }
             }
@@ -322,6 +328,7 @@ fun LazyListScope.chapterGroupItems(
                 cacheInProgress = chapter.id in cachingChapterIds,
                 selectionMode = controls.selectionMode,
                 selected = chapter.id in controls.selection,
+                accent = accent ?: MaterialTheme.colorScheme.primary,
                 onCacheClick = { onCacheClick(chapter) },
                 onClick = { onChapterClick(chapter) },
                 onLongClick = { onChapterLongClick(chapter) },

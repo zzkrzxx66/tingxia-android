@@ -87,7 +87,7 @@ internal fun MusicSearchPanel(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
     ) {
         item(key = "online_search_bar") {
             TxSearchField(
@@ -99,8 +99,8 @@ internal fun MusicSearchPanel(
                 searchEnabled = query.isNotBlank() && !state.loading,
                 clearContentDescription = "清除搜索词",
                 searchContentDescription = "搜索",
-                shape = RoundedCornerShape(10.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(12.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 14.dp),

@@ -115,6 +115,8 @@ import com.tingxia.app.ui.components.EmptyState
 import com.tingxia.app.ui.components.TxChip
 import com.tingxia.app.ui.components.TxSearchField
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.contrastInk
+import com.tingxia.app.ui.theme.rememberCoverAccent
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -175,7 +177,13 @@ fun MusicScreen(
     val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val shortScreen = LocalConfiguration.current.screenHeightDp < 440
 
-    BackHandler(selected != null) { viewModel.selectedPlaylist.value = null }
+    BackHandler(selected != null || online) {
+        if (selected != null) {
+            viewModel.selectedPlaylist.value = null
+        } else if (online) {
+            online = false
+        }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection),
@@ -194,30 +202,38 @@ fun MusicScreen(
                         IconButton(onClick = { viewModel.selectedPlaylist.value = null }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回音乐资料库")
                         }
+                    } else if (online) {
+                        IconButton(onClick = { online = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回音乐资料库")
+                        }
                     }
                 },
                 title = {
-                    if (selected != null) {
-                        Text(
+                    when {
+                        selected != null -> Text(
                             text = playlistName ?: "歌单",
                             style = MaterialTheme.typography.titleLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    } else {
-                        Text("音乐", style = MaterialTheme.typography.headlineSmall)
+                        online -> Text(
+                            text = "搜索音乐",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                        )
+                        else -> Text("音乐", style = MaterialTheme.typography.headlineSmall)
                     }
                 },
                 actions = {
-                    if (selected == null && shortScreen) {
-                        MusicSegmentedSwitch(
-                            options = listOf("资料库", "搜索"),
-                            selectedIndex = if (online) 1 else 0,
-                            onSelect = { online = it == 1 },
-                            modifier = Modifier
-                                .width(168.dp)
-                                .padding(end = 6.dp),
-                        )
+                    if (selected == null && !online) {
+                        IconButton(onClick = { online = true }) {
+                            Icon(
+                                AppIcons.Search,
+                                contentDescription = "搜索在线音乐",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                     if (selected != null && selected != MusicLibraryRepository.LIKES_ID) {
                         IconButton(
@@ -267,17 +283,6 @@ fun MusicScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            if (selected == null && !shortScreen) {
-                MusicSegmentedSwitch(
-                    options = listOf("资料库", "搜索"),
-                    selectedIndex = if (online) 1 else 0,
-                    onSelect = { online = it == 1 },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 4.dp),
-                )
-            }
-
             if (online && selected == null) {
                 MusicSearchPanel(
                     viewModel = viewModel,
@@ -308,9 +313,9 @@ fun MusicScreen(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 24.dp,
-                        end = 24.dp,
-                        top = 8.dp,
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 6.dp,
                         bottom = 28.dp,
                     ),
                 ) {
@@ -343,14 +348,14 @@ fun MusicScreen(
                             TxSearchField(
                                 value = query,
                                 onValueChange = { query = it },
-                                placeholder = if (selected == null) "搜索歌曲或歌手" else "筛选当前歌单",
+                                placeholder = if (selected == null) "筛选本地音乐" else "筛选当前歌单",
                                 onClear = { query = "" },
                                 clearContentDescription = "清除搜索",
-                                shape = RoundedCornerShape(10.dp),
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 18.dp),
+                                    .padding(bottom = 14.dp),
                             )
                         }
                     }
@@ -483,57 +488,118 @@ fun MusicScreen(
 
                     if (selected == null && (baseRows.isNotEmpty() || query.isNotBlank() || platform != null)) {
                         item(key = "songs_header") {
-                            Column(modifier = Modifier.padding(bottom = 10.dp)) {
+                            var libraryToolsMenu by remember { mutableStateOf(false) }
+                            Column(modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
                                         text = "歌曲 · ${rows.size}",
                                         modifier = Modifier.weight(1f),
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                     if (rows.isNotEmpty()) {
-                                        IconButton(onClick = { startPlayback { viewModel.play(rows); onOpenPlayer() } }) {
-                                            Icon(Icons.Default.PlayArrow, "播放全部", Modifier.size(22.dp))
+                                        Surface(
+                                            onClick = { startPlayback { viewModel.play(rows); onOpenPlayer() } },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp))
+                                                Text(
+                                                    "播放全部",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            }
                                         }
-                                        IconButton(onClick = { startPlayback { viewModel.playShuffled(rows); onOpenPlayer() } }) {
-                                            Icon(Icons.Default.Shuffle, "随机播放", Modifier.size(20.dp))
+                                        IconButton(
+                                            onClick = { startPlayback { viewModel.playShuffled(rows); onOpenPlayer() } },
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Shuffle,
+                                                "随机播放",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(19.dp),
+                                            )
                                         }
                                     }
                                     if (baseRows.isNotEmpty()) {
-                                        MusicCompactLibraryActions(
-                                            sort = librarySort,
-                                            onSort = { librarySort = it },
-                                            selecting = selectingTracks,
-                                            onToggleSelect = {
-                                                if (selectingTracks) {
-                                                    selectingTracks = false
-                                                    selectedTracks = emptySet()
-                                                } else {
-                                                    selectingTracks = true
+                                        Box {
+                                            IconButton(
+                                                onClick = { libraryToolsMenu = true },
+                                                enabled = !bulkBusy,
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.MoreHoriz,
+                                                    contentDescription = "排序与整理",
+                                                    tint = if (librarySort != 0 || selectingTracks || librarySearchOpen) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = libraryToolsMenu,
+                                                onDismissRequest = { libraryToolsMenu = false },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text(if (librarySearchOpen) "收起筛选" else "筛选歌曲") },
+                                                    leadingIcon = { Icon(AppIcons.Search, null, Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        libraryToolsMenu = false
+                                                        librarySearchOpen = !librarySearchOpen
+                                                        if (!librarySearchOpen) query = ""
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(if (selectingTracks) "结束批量整理" else "批量整理") },
+                                                    leadingIcon = { Icon(Icons.Default.CheckCircle, null, Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        libraryToolsMenu = false
+                                                        if (selectingTracks) {
+                                                            selectingTracks = false
+                                                            selectedTracks = emptySet()
+                                                        } else {
+                                                            selectingTracks = true
+                                                        }
+                                                    },
+                                                )
+                                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                                listOf("默认顺序", "按歌名排序", "按歌手排序").forEachIndexed { i, title ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(title) },
+                                                        leadingIcon = {
+                                                            if (librarySort == i) {
+                                                                Icon(Icons.Default.Check, null, Modifier.size(16.dp))
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            librarySort = i
+                                                            libraryToolsMenu = false
+                                                        },
+                                                    )
                                                 }
-                                            },
-                                            busy = bulkBusy,
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        librarySearchOpen = !librarySearchOpen
-                                        if (!librarySearchOpen) query = ""
-                                    }) {
-                                        Icon(
-                                            if (librarySearchOpen) Icons.Default.Close else AppIcons.Search,
-                                            contentDescription = if (librarySearchOpen) "收起资料库搜索" else "搜索资料库",
-                                            modifier = Modifier.size(20.dp),
-                                        )
+                                            }
+                                        }
                                     }
                                 }
 
                                 if (hasMultiplePlatforms || platform != null) {
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         TxChip(
                                             label = "全部",
                                             selected = platform == null,
@@ -858,29 +924,35 @@ private fun ResumeMusicQueueStrip(
     onResume: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    val dark = LocalAppDarkTheme.current
+    val accent = rememberCoverAccent(currentItem.cover)
+    Surface(
+        onClick = onResume,
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = if (dark) 0.16f else 0.08f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onResume)
-                .padding(vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MusicArt(
                 item = currentItem,
-                corner = 6.dp,
-                modifier = Modifier.size(42.dp),
+                corner = 7.dp,
+                modifier = Modifier.size(40.dp),
             )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = currentItem.title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(Modifier.height(2.dp))
                 val progressHint = if (positionMs > 0) " · ${musicTime(positionMs)}" else ""
                 Text(
                     text = "继续上次播放 · 共 $queueSize 首$progressHint",
@@ -890,16 +962,22 @@ private fun ResumeMusicQueueStrip(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Icon(
-                Icons.Default.PlayArrow,
-                contentDescription = "继续播放上次队列",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .padding(horizontal = 6.dp)
-                    .size(24.dp),
-            )
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = CircleShape,
+                color = accent,
+                contentColor = accent.contrastInk(),
+                modifier = Modifier.size(32.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "继续播放上次队列",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -912,24 +990,24 @@ private fun FavoritePlaylistShelfTile(
     val dark = LocalAppDarkTheme.current
     Column(
         modifier = Modifier
-            .width(104.dp)
+            .width(112.dp)
             .clickable(onClick = onClick),
     ) {
         if (covers.isNotEmpty()) {
-            Box(modifier = Modifier.size(104.dp)) {
+            Box(modifier = Modifier.size(112.dp)) {
                 MusicPlaylistMosaic(
                     name = "我喜欢",
                     covers = covers,
-                    corner = 6.dp,
+                    corner = 12.dp,
                     modifier = Modifier.fillMaxSize(),
                 )
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.54f),
+                    color = Color.Black.copy(alpha = 0.56f),
                     border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.24f)),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(6.dp)
+                        .padding(7.dp)
                         .size(24.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -944,13 +1022,13 @@ private fun FavoritePlaylistShelfTile(
             }
         } else {
             Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
                     0.5.dp,
                     if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f),
                 ),
-                modifier = Modifier.size(104.dp),
+                modifier = Modifier.size(112.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -962,11 +1040,11 @@ private fun FavoritePlaylistShelfTile(
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             text = "我喜欢",
-            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -987,20 +1065,20 @@ private fun UserPlaylistShelfTile(
 ) {
     Column(
         modifier = Modifier
-            .width(104.dp)
+            .width(112.dp)
             .clickable(onClick = onClick),
     ) {
         MusicPlaylistMosaic(
             name = name,
             covers = summary.covers,
-            corner = 6.dp,
-            modifier = Modifier.size(104.dp),
+            corner = 12.dp,
+            modifier = Modifier.size(112.dp),
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             text = name,
-            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1100,6 +1178,7 @@ internal fun MusicTrackRow(
     durationBadgeOnArt: Boolean = false,
     actions: @Composable RowScope.() -> Unit,
 ) {
+    val activeAccent = if (active) rememberCoverAccent(item.cover) else MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1108,12 +1187,12 @@ internal fun MusicTrackRow(
             modifier = Modifier
                 .weight(1f)
                 .clickable(onClick = onPlay)
-                .padding(vertical = 8.dp),
+                .padding(vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MusicArt(
                 item = item,
-                corner = 7.dp,
+                corner = 8.dp,
                 activeOverlay = active,
                 isPlaying = isPlaying,
                 durationBadge = if (durationBadgeOnArt && item.durationMs > 0) musicTime(item.durationMs) else null,
@@ -1126,8 +1205,8 @@ internal fun MusicTrackRow(
                     maxLines = if (durationBadgeOnArt) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (active) activeAccent else MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(2.dp))
                 Row(

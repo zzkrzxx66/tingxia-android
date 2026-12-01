@@ -1,13 +1,19 @@
 package com.tingxia.app.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.graphics.SolidColor
+import com.tingxia.app.ui.theme.bookCoverShape
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -110,17 +116,14 @@ fun BookCover(
     ratio: Float = 1f,
     framed: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(corner)
+    val isPortraitBook = ratio < 0.9f
+    val shape = if (isPortraitBook) bookCoverShape(corner) else RoundedCornerShape(corner)
     val sized = if (size != null) {
         modifier.width(size).height(size / ratio)
     } else {
         modifier.aspectRatio(ratio)
     }
-    val boxMod = sized
-    BoxWithConstraints(boxMod.clearAndSetSemantics { }.clip(shape)) {
-        // Compact treatment follows the measured width, not the optional size argument: grid tiles
-        // lay themselves out with fillMaxWidth, so they used to get the full paperback treatment
-        // (6dp spine, page block, cut-page hairlines) on a 118dp cover, which just read as stripes.
+    BoxWithConstraints(sized.clearAndSetSemantics { }.clip(shape)) {
         val compact = maxWidth < 104.dp
         val model: Any? = when {
             coverPath.isNullOrBlank() -> null
@@ -137,21 +140,45 @@ fun BookCover(
                 contentScale = ContentScale.Crop,
             )
         }
-        if (framed) CoverFinish()
+        if (framed) CoverFinish(isPortraitBook = isPortraitBook)
     }
 }
 
-/** A single fine edge keeps pale artwork visible without covering it with effects. */
+/** Subtle physical spine crease (for portrait books) and a fine 0.5dp rim. */
 @Composable
-private fun CoverFinish(modifier: Modifier = Modifier) {
-    val edge = if (LocalAppDarkTheme.current) Color.White.copy(alpha = 0.12f)
-        else Color.Black.copy(alpha = 0.10f)
-    Box(modifier.fillMaxSize().drawBehind {
-        val stroke = 0.5.dp.toPx()
-        drawRect(edge, Offset(stroke / 2, stroke / 2),
-            androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
-    })
+private fun CoverFinish(
+    isPortraitBook: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val dark = LocalAppDarkTheme.current
+    val edge = if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.12f)
+    Box(modifier.fillMaxSize()) {
+        if (isPortraitBook) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.20f),
+                            0.025f to Color.White.copy(alpha = 0.16f),
+                            0.045f to Color.Black.copy(alpha = 0.06f),
+                            0.08f to Color.Transparent,
+                        ),
+                    ),
+            )
+        }
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                val stroke = 0.5.dp.toPx()
+                drawRect(
+                    edge,
+                    Offset(stroke / 2, stroke / 2),
+                    androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke),
+                )
+            },
+        )
+    }
 }
 
 internal fun extractCoverInitial(title: String): String? =
@@ -160,36 +187,63 @@ internal fun extractCoverInitial(title: String): String? =
 @Composable
 private fun FallbackCover(title: String, compact: Boolean, modifier: Modifier = Modifier) {
     val base = CoverPalette[(title.hashCode() and Int.MAX_VALUE) % CoverPalette.size]
-    Box(modifier.background(base), contentAlignment = Alignment.Center) {
-        Column(Modifier.fillMaxWidth().padding(if (compact) 10.dp else 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = if (compact) extractCoverInitial(title)
-                    ?: stringResource(R.string.cover_fallback_character) else title,
-                color = Color.White.copy(alpha = 0.92f),
-                fontSize = if (compact) 22.sp else 18.sp,
-                lineHeight = if (compact) 26.sp else 26.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = FontFamily.Serif,
-                textAlign = TextAlign.Center,
-                maxLines = if (compact) 1 else 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!compact) {
-                Spacer(Modifier.height(18.dp))
-                HorizontalDivider(Modifier.width(24.dp), color = Color.White.copy(alpha = 0.35f))
+    val accentBar = lerp(base, Color.White, 0.55f)
+    Box(modifier.background(base)) {
+        if (compact) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = extractCoverInitial(title)
+                        ?: stringResource(R.string.cover_fallback_character),
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Serif,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.Top,
+            ) {
+                Box(
+                    Modifier
+                        .width(20.dp)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(accentBar.copy(alpha = 0.85f)),
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = title,
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontSize = 15.sp,
+                    lineHeight = 21.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Serif,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
 }
 
-/** Quiet filmic tonal backdrop derived from the cover's dominant hue, with steady contrast for white controls. */
+/**
+ * Filmic blurred-artwork atmospheric backdrop for full-screen players.
+ * Uses real Gaussian-blurred cover photography on Android 12+ (API 31+) and falls back to a
+ * smooth cover-accent studio wash on older API levels.
+ */
 @Composable
 fun AmbientBackground(
     coverPath: String?,
     title: String,
     modifier: Modifier = Modifier,
-    scrim: Color = Color.Black.copy(alpha = 0.34f),
+    scrim: Color = Color.Black.copy(alpha = 0.30f),
 ) {
     val fallback = CoverPalette[(title.hashCode() and Int.MAX_VALUE) % CoverPalette.size]
     val accent by animateColorAsState(
@@ -197,17 +251,49 @@ fun AmbientBackground(
         animationSpec = tween(550),
         label = "playerCoverAccent",
     )
-    val base = Color(0xFF141715)
+    val base = Color(0xFF0E0F12)
+    val model: Any? = when {
+        coverPath.isNullOrBlank() -> null
+        coverPath.startsWith("content:") || coverPath.startsWith("file:") ||
+            coverPath.startsWith("http") -> coverPath
+        else -> File(coverPath)
+    }
     Box(
         modifier.background(
             Brush.verticalGradient(
-                0f to lerp(base, accent, 0.44f),
-                0.52f to lerp(base, accent, 0.24f),
-                1f to lerp(base, accent, 0.08f),
+                0f to lerp(base, accent, 0.42f),
+                0.50f to lerp(base, accent, 0.22f),
+                1f to lerp(base, accent, 0.06f),
             ),
         ),
     ) {
-        Box(Modifier.fillMaxSize().background(scrim))
+        if (model != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.24f
+                        scaleY = 1.24f
+                        alpha = 0.72f
+                    }
+                    .blur(56.dp),
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color(0xFF0A0B0E).copy(alpha = 0.34f),
+                        0.46f to Color(0xFF0A0B0E).copy(alpha = 0.48f),
+                        1f to Color(0xFF0A0B0E).copy(alpha = 0.84f),
+                    ),
+                ),
+        )
+        Box(Modifier.fillMaxSize().background(scrim.copy(alpha = (scrim.alpha * 0.45f).coerceIn(0f, 0.4f))))
     }
 }
 
@@ -250,7 +336,7 @@ fun SectionCard(
     }
 }
 
-/** Text filters share the same understated selection mark as page tabs. */
+/** Clean native underline tab for shelf, catalog, and stats filters. */
 @Composable
 fun TxChip(
     label: String,
@@ -264,13 +350,25 @@ fun TxChip(
         color = Color.Transparent,
         contentColor = if (selected) MaterialTheme.colorScheme.onSurface
             else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.heightIn(min = 48.dp).semantics { this.selected = selected },
+        modifier = modifier.heightIn(min = 44.dp).semantics { this.selected = selected },
     ) {
-        Box(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
-            if (selected) Box(Modifier.align(Alignment.BottomCenter).width(16.dp).height(2.dp)
-                .background(MaterialTheme.colorScheme.onSurface))
+        Box(Modifier.padding(horizontal = 6.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+            )
+            if (selected) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .width(20.dp)
+                        .height(2.2.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurface),
+                )
+            }
         }
     }
 }
@@ -426,18 +524,27 @@ fun BookGridTile(
     /** Small coloured tag rendered before [subtitle], e.g. 在线. */
     subtitleTag: String? = null,
     titleStyle: TextStyle = BookType.title,
-    coverElevation: Dp = 0.dp,
+    coverElevation: Dp = 3.dp,
+    /** Optional per-book cover-coloured progress line rendered cleanly below the author line. */
+    progressFraction: Float? = null,
+    progressColor: Color = MaterialTheme.colorScheme.primary,
+    progressLabel: String? = null,
+    highlightProgressLabel: Boolean = false,
     overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
+    val coverShape = bookCoverShape(CoverCorner.Grid)
     Column(
-        // No rounded clip on the whole tile: the artwork clips itself, and a 14dp radius at the
-        // bottom corners was shaving the first characters off the author line.
         modifier = modifier.clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier
-                .shadow(coverElevation, RoundedCornerShape(CoverCorner.Grid))
-                .clip(RoundedCornerShape(CoverCorner.Grid)),
+                .shadow(
+                    elevation = if (LocalAppDarkTheme.current) 0.dp else coverElevation,
+                    shape = coverShape,
+                    ambientColor = Color.Black.copy(alpha = 0.24f),
+                    spotColor = Color.Black.copy(alpha = 0.20f),
+                )
+                .clip(coverShape),
         ) {
             BookCover(
                 title = title,
@@ -449,37 +556,66 @@ fun BookGridTile(
             )
             if (overlay != null) overlay()
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(9.dp))
         Text(
             title,
             style = titleStyle,
-            // No reserved second line: a grid row already levels its tiles, so single-line
-            // titles used to leave a visible blank gap above the subtitle for nothing.
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (subtitleTag != null) {
-                Text(
-                    subtitleTag,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    " · ",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                )
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Text(
+                        subtitleTag,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
             }
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                // Author sits clearly behind the title instead of competing with it.
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (progressFraction != null) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                LinearProgressIndicator(
+                    progress = { progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(2.5.dp)
+                        .clip(CircleShape),
+                    color = progressColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    strokeCap = StrokeCap.Round,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
+                )
+                if (!progressLabel.isNullOrBlank()) {
+                    Text(
+                        text = progressLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        fontWeight = if (highlightProgressLabel) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (highlightProgressLabel) progressColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -616,13 +752,13 @@ fun TxSearchField(
     clearContentDescription: String? = null,
     searchContentDescription: String? = null,
     focusRequester: FocusRequester? = null,
-    shape: Shape = RoundedCornerShape(10.dp),
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    shape: Shape = RoundedCornerShape(12.dp),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
 ) {
     Surface(
         shape = shape,
         color = containerColor,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = 44.dp),
     ) {
         Row(
             modifier = Modifier.padding(start = 12.dp, end = 4.dp),

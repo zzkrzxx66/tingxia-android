@@ -132,50 +132,53 @@ private fun ReadAlongParagraph(
     }
     val baseStyle = if (isTitle) {
         MaterialTheme.typography.titleMedium.copy(
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+            fontWeight = FontWeight.Bold,
             fontSize = (fontSize + 2f).sp,
             lineHeight = ((fontSize + 2f) * 1.6f).sp,
         )
     } else {
         MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
             fontSize = fontSize.sp,
-            lineHeight = (fontSize * 1.75f).sp,
+            lineHeight = (fontSize * 1.85f).sp,
         )
     }
     val containerWash = if (dimInactive) {
-        Color.White.copy(alpha = 0.08f)
+        Color.White.copy(alpha = 0.09f)
     } else {
         highlightColor.copy(alpha = 0.08f)
     }
-    val barColor = highlightColor.copy(alpha = 0.85f)
+    val barColor = highlightColor.copy(alpha = 0.92f)
     val baseModifier = if (hasActive) {
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(containerWash)
             .drawBehind {
                 val barW = 2.5.dp.toPx()
-                val vInset = 6.dp.toPx()
+                val vInset = 10.dp.toPx()
                 val hgt = (size.height - vInset * 2f).coerceAtLeast(barW)
                 drawRoundRect(
                     color = barColor,
-                    topLeft = Offset(3.dp.toPx(), vInset),
+                    topLeft = Offset(4.dp.toPx(), vInset),
                     size = Size(barW, hgt),
                     cornerRadius = CornerRadius(barW / 2f, barW / 2f),
                 )
             }
-            .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
+            .padding(start = 15.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
     } else {
         Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
+            .padding(start = 15.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
     }
     Text(
         annotated,
         style = baseStyle,
         color = when {
             onColor == Color.Unspecified -> Color.Unspecified
-            dimInactive && !hasActive -> onColor.copy(alpha = 0.64f)
-            dimInactive && hasActive -> onColor.copy(alpha = 0.76f)
+            dimInactive && !hasActive -> onColor.copy(alpha = 0.44f)
+            dimInactive && hasActive -> onColor.copy(alpha = 0.94f)
             else -> onColor
         },
         onTextLayout = { layout = it },

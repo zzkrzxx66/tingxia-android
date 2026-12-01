@@ -37,6 +37,18 @@ class CoverAccentPolicyTest {
     }
 
     @Test
+    fun pick_prefersVividFocalArtOverPalePaperBackground() {
+        // 75% warm pale parchment + 25% vivid cinnabar focal art should pick crimson, not pale ochre.
+        val pixels = IntArray(64) { index ->
+            if (index < 48) argb(235, 224, 200) else argb(176, 48, 38)
+        }
+
+        val hue = hueOf(CoverAccentPolicy.pick(pixels, dark = false)!!)
+
+        assertTrue("expected crimson focal hue, got $hue", hue < 25.0 || hue > 340.0)
+    }
+
+    @Test
     fun pick_survivesTheRedSeam() {
         // Hues straddling 0°: naive averaging lands on cyan, circular mean stays red.
         val pixels = IntArray(64) { index ->

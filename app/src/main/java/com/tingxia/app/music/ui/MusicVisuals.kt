@@ -1,8 +1,6 @@
 package com.tingxia.app.music.ui
 
-import androidx.compose.foundation.layout.widthIn
-
-import androidx.compose.animation.Crossfade
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -13,12 +11,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
@@ -42,10 +37,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -58,8 +55,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -67,12 +64,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
-import coil.compose.rememberAsyncImagePainter
-import coil.request.ImageRequest
 import com.tingxia.app.music.model.MusicItem
 import com.tingxia.app.ui.theme.CoverPalette
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
-import kotlin.math.abs
 
 /** Studio crimson-rose reserved for liked songs. */
 internal val LikedHeartColor = Color(0xFFB96056)
@@ -350,31 +344,52 @@ internal fun AnimatedEqualizerBars(
 }
 
 /**
- * Quiet matte studio backdrop softly tinted by the album's dominant hue.
+ * Blurred album-art ambient backdrop (Apple Music style) on API 31+, with a velvety
+ * cover-accent gradient fallback on API <31 or while artwork is loading.
  */
 @Composable
 internal fun MusicPlayerBackdrop(
-    @Suppress("UNUSED_PARAMETER") coverUrl: String,
+    coverUrl: String,
     title: String,
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
     val fallback = CoverPalette[(title.hashCode() and Int.MAX_VALUE) % CoverPalette.size]
     val resolvedAccent = if (accent == MaterialTheme.colorScheme.primary) fallback else accent
-    val base = Color(0xFF141715)
+    val base = Color(0xFF0E1012)
     Box(
-        modifier.background(
-            Brush.verticalGradient(
-                0f to lerp(base, resolvedAccent, 0.34f),
-                0.52f to lerp(base, resolvedAccent, 0.18f),
-                1f to lerp(base, resolvedAccent, 0.06f),
+        modifier = modifier
+            .clip(RoundedCornerShape(0.dp))
+            .background(
+                Brush.verticalGradient(
+                    0f to lerp(base, resolvedAccent, 0.44f),
+                    0.48f to lerp(base, resolvedAccent, 0.22f),
+                    1f to lerp(base, resolvedAccent, 0.08f),
+                ),
             ),
-        ),
     ) {
+        if (coverUrl.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AsyncImage(
+                model = coverUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scale(1.24f)
+                    .blur(56.dp)
+                    .alpha(0.68f),
+            )
+        }
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.26f)),
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.42f),
+                        0.5f to Color.Black.copy(alpha = 0.54f),
+                        1f to Color.Black.copy(alpha = 0.80f),
+                    ),
+                ),
         )
     }
 }

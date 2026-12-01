@@ -233,7 +233,7 @@ fun TingXiaNavHost(
                         )
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.background,
-                            modifier = Modifier.navigationBarsPadding().height(64.dp),
+                            modifier = Modifier.navigationBarsPadding().height(62.dp),
                             windowInsets = WindowInsets(0, 0, 0, 0),
                             tonalElevation = 0.dp,
                         ) {
@@ -373,6 +373,7 @@ fun TingXiaNavHost(
                                 }
                             },
                             playingBookId = playerState.bookId,
+                            miniPlayerBookId = if (musicState.hasMedia) null else playerState.bookId,
                             isPlaying = playerState.isPlaying,
                             onPlayBook = { id ->
                                 // Same book already loaded: the shelf button is a play/pause

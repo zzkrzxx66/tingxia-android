@@ -1,42 +1,13 @@
 package com.tingxia.app.ui.shelf
 
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import kotlinx.coroutines.launch
-
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.text.font.FontFamily
-
-import com.tingxia.app.ui.components.AppIcons
-
-import androidx.compose.material.icons.outlined.TravelExplore
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.unit.Dp
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.ui.graphics.Brush
-import com.tingxia.app.ui.components.TxChip
-import com.tingxia.app.ui.components.TxSearchField
-import com.tingxia.app.ui.theme.BookType
-import com.tingxia.app.ui.theme.rememberCoverAccent
-import com.tingxia.app.ui.components.SectionCard
-import com.tingxia.app.ui.components.BookCover
-import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
-import com.tingxia.app.ui.theme.CoverCorner
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,43 +21,35 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.Icons.Outlined
-import androidx.compose.material3.TextButton
-import com.tingxia.app.ui.components.LibraryWelcome
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -94,23 +57,26 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -119,10 +85,21 @@ import com.tingxia.app.R
 import com.tingxia.app.data.model.Book
 import com.tingxia.app.data.model.ShelfFilter
 import com.tingxia.app.data.model.ShelfSort
+import com.tingxia.app.ui.components.AppIcons
+import com.tingxia.app.ui.components.BookCover
 import com.tingxia.app.ui.components.BookGridTile
 import com.tingxia.app.ui.components.EmptyState
+import com.tingxia.app.ui.components.LibraryWelcome
+import com.tingxia.app.ui.components.TxChip
+import com.tingxia.app.ui.components.TxSearchField
 import com.tingxia.app.ui.components.formatDuration
+import com.tingxia.app.ui.theme.BookType
+import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
+import com.tingxia.app.ui.theme.CoverCorner
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.contrastInk
+import com.tingxia.app.ui.theme.rememberCoverAccent
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,6 +109,7 @@ fun ShelfScreen(
     onGoOnline: () -> Unit,
     onPlayBook: (Long) -> Unit = {},
     playingBookId: Long? = null,
+    miniPlayerBookId: Long? = playingBookId,
     isPlaying: Boolean = false,
     viewModel: ShelfViewModel = hiltViewModel(),
 ) {
@@ -274,12 +252,12 @@ fun ShelfScreen(
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(
-                                start = 24.dp,
-                                end = 24.dp,
-                                top = 6.dp,
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = 4.dp,
                                 bottom = 24.dp,
                             ),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             if (searchOpen || query.isNotBlank()) item(key = "search_bar") {
@@ -289,14 +267,14 @@ fun ShelfScreen(
                                     placeholder = stringResource(R.string.search_books_hint),
                                     onClear = { viewModel.setQuery("") },
                                     clearContentDescription = stringResource(R.string.clear_search),
-                                    shape = RoundedCornerShape(10.dp),
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                 )
                             }
                             recent
                                 ?.takeIf { query.isBlank() && filter == ShelfFilter.ALL }
-                                ?.takeIf { it.id != playingBookId && books.size >= 3 }
+                                ?.takeIf { it.id != miniPlayerBookId }
                                 ?.let { book ->
                                     item(key = "continue_bar") {
                                         ContinueListeningBar(
@@ -338,11 +316,6 @@ fun ShelfScreen(
                             }
                         }
                     } else {
-                        // Search, hero card and filter row scroll with the grid, so the shelf reads as
-                        // one continuous surface instead of a fixed toolbar stack.
-                        // Explicit column counts: GridCells.Adaptive divides with integer
-                        // truncation, so a 108dp minimum silently produced two half-screen tiles
-                        // on a normal phone instead of three.
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val columns = when {
                             maxWidth < 360.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f -> 2
@@ -354,13 +327,13 @@ fun ShelfScreen(
                             state = gridState,
                             columns = GridCells.Fixed(columns),
                             contentPadding = PaddingValues(
-                                start = 24.dp,
-                                end = 24.dp,
-                                top = 6.dp,
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = 4.dp,
                                 bottom = 24.dp,
                             ),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             if (searchOpen || query.isNotBlank()) item(key = "search_bar", span = { GridItemSpan(maxLineSpan) }) {
@@ -370,17 +343,17 @@ fun ShelfScreen(
                                     placeholder = stringResource(R.string.search_books_hint),
                                     onClear = { viewModel.setQuery("") },
                                     clearContentDescription = stringResource(R.string.clear_search),
-                                    shape = RoundedCornerShape(10.dp),
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
-                            // Skipped when the bottom capsule is already showing this book (a
-                            // loaded session means the mini player is on screen), and on a shelf
-                            // small enough to see the book itself without a shortcut.
+                            // Only show the compact resume strip when the bottom mini-player is NOT
+                            // already presenting this book (e.g., cold start or music mode), avoiding
+                            // duplicate book cards on the shelf screen.
                             recent
                                 ?.takeIf { query.isBlank() && filter == ShelfFilter.ALL }
-                                ?.takeIf { it.id != playingBookId && books.size >= 3 }
+                                ?.takeIf { it.id != miniPlayerBookId }
                                 ?.let { book ->
                                     item(key = "continue_bar", span = { GridItemSpan(maxLineSpan) }) {
                                         ContinueListeningBar(
@@ -496,21 +469,26 @@ private fun BookGridItem(
     onClick: () -> Unit,
     onPlay: () -> Unit = {},
 ) {
-    // Fixed 28dp: scaling it with the tile put a 44dp disc over the focal point of the artwork.
-    val playSize = 28.dp
     val accent = rememberCoverAccent(book.coverPath)
+    val hasProgress = book.lastPlayedAt > 0 && book.totalDurationMs > 0
+    val pct = (book.progressFraction * 100).toInt().coerceIn(0, 100)
     BookGridTile(
         title = book.title,
         coverPath = book.coverPath,
         subtitle = book.author?.takeIf { it.isNotBlank() }
             ?: book.totalDurationMs.takeIf { it > 0 }?.let(::formatDuration).orEmpty(),
-        // The tag rides with the author line now: cover art is the one thing a shelf is for, and
-        // it was carrying a badge, a play button and a progress line at once.
-        subtitleTag = if (book.isRemote) stringResource(R.string.online_badge) else null,
         onClick = onClick,
         framed = true,
-        titleStyle = BookType.title.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-        coverElevation = 0.dp,
+        titleStyle = BookType.title.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+        coverElevation = 3.dp,
+        progressFraction = if (hasProgress) book.progressFraction else null,
+        progressColor = accent,
+        progressLabel = if (hasProgress) {
+            if (pct >= 100) "完" else "$pct%"
+        } else {
+            null
+        },
+        highlightProgressLabel = isCurrent,
         overlay = {
             if (book.needsReauth && !book.isRemote) {
                 Surface(
@@ -530,60 +508,42 @@ private fun BookGridItem(
                     )
                 }
             }
-            // Only darken the bottom edge when a progress bar or active play control needs contrast.
-            if (isCurrent || (book.lastPlayedAt > 0 && book.totalDurationMs > 0)) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(if (isCurrent) 42.dp else 22.dp)
-                        .clip(
-                            RoundedCornerShape(
-                                bottomStart = CoverCorner.Grid,
-                                bottomEnd = CoverCorner.Grid,
-                            ),
-                        )
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = if (isCurrent) 0.36f else 0.24f),
-                            ),
-                        ),
-                )
-            }
             if (isCurrent && !book.needsReauth) {
-                // Keep inactive book covers clean and unobstructed; only the live book carries
-                // an on-artwork play/pause toggle so the active session stands out immediately.
-                ShelfPlayButton(
+                Surface(
                     onClick = onPlay,
-                    isPlaying = isPlaying,
-                    isCurrent = true,
-                    size = playSize,
-                    hitTargetSize = 48.dp,
-                    accent = accent,
-                    onArtwork = true,
-                    contentDescription = stringResource(R.string.shelf_play_book, book.title),
+                    shape = CircleShape,
+                    color = accent,
+                    contentColor = accent.contrastInk(),
+                    shadowElevation = 3.dp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 3.dp, bottom = 8.dp),
-                )
-            }
-            if (book.lastPlayedAt > 0 && book.totalDurationMs > 0) {
-                // Inset from the curved edge so the cover keeps a clean silhouette.
-                LinearProgressIndicator(
-                    progress = { book.progressFraction },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                        .fillMaxWidth()
-                        .height(2.5.dp)
-                        .clip(CircleShape),
+                        .padding(6.dp)
+                        .size(26.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (isPlaying) Icons.Default.GraphicEq else Icons.Default.PlayArrow,
+                            contentDescription = stringResource(R.string.shelf_play_book, book.title),
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            } else if (book.remoteNewChapterCount > 0) {
+                Surface(
+                    shape = CircleShape,
                     color = accent,
-                    trackColor = Color.White.copy(alpha = 0.28f),
-                    strokeCap = StrokeCap.Butt,
-                    gapSize = 0.dp,
-                    drawStopIndicator = {},
-                )
+                    contentColor = accent.contrastInk(),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp),
+                ) {
+                    Text(
+                        text = "+${book.remoteNewChapterCount}章",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
             }
         },
     )
@@ -620,15 +580,15 @@ private fun BookListItem(
                 if (isCurrent) {
                     Surface(
                         shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.42f),
+                        color = accent,
+                        contentColor = accent.contrastInk(),
                         modifier = Modifier
-                            .align(Alignment.TopStart)
+                            .align(Alignment.BottomEnd)
                             .padding(4.dp),
                     ) {
                         Icon(
                             Icons.Default.GraphicEq,
                             contentDescription = stringResource(R.string.now_playing_badge),
-                            tint = Color.White,
                             modifier = Modifier
                                 .padding(3.dp)
                                 .size(11.dp),
@@ -659,6 +619,7 @@ private fun BookListItem(
                 Text(
                     text = book.title,
                     style = BookType.title,
+                    color = if (isCurrent) accent else MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -733,85 +694,69 @@ private fun sortLabel(sort: ShelfSort): String = when (sort) {
     ShelfSort.PROGRESS -> stringResource(R.string.progress)
 }
 
-/** The last book is an editorial lead, with artwork separate from the controls. */
+/** Compact single-row cover-tinted resume strip, shown only when the bottom mini player is showing something else. */
 @Composable
 private fun ContinueListeningBar(book: Book, remainingMs: Long?, onOpen: () -> Unit, onPlay: () -> Unit) {
     val dark = LocalAppDarkTheme.current
     val accent = rememberCoverAccent(book.coverPath)
-    val actionColor = lerp(accent, MaterialTheme.colorScheme.onSurface, if (dark) 0.15f else 0.45f)
-    Column {
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = if (dark) 0.16f else 0.08f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Row(
-            Modifier
+            modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpen)
-                .padding(vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "上次收听",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    book.title,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 23.sp,
-                    lineHeight = 30.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "已听 ${(book.progressFraction * 100).toInt()}%" +
-                        (remainingMs?.let { " · 剩余 ${formatDuration(it)}" } ?: ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (book.totalDurationMs > 0) {
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { book.progressFraction },
-                        modifier = Modifier
-                            .fillMaxWidth(0.84f)
-                            .height(2.5.dp)
-                            .clip(CircleShape),
-                        color = accent,
-                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                        strokeCap = StrokeCap.Butt,
-                        gapSize = 0.dp,
-                        drawStopIndicator = {},
-                    )
-                }
-                Row(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .clickable(onClick = onPlay),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp), tint = actionColor)
-                    Spacer(Modifier.width(6.dp))
-                    Text("继续播放", style = MaterialTheme.typography.labelLarge, color = actionColor)
-                }
-            }
-            Spacer(Modifier.width(20.dp))
             BookCover(
                 title = book.title,
                 coverPath = book.coverPath,
-                size = 76.dp,
+                size = 40.dp,
                 ratio = COVER_RATIO_PORTRAIT,
-                corner = 3.dp,
+                corner = CoverCorner.Mini,
                 framed = true,
             )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    book.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "上次听到 · ${(book.progressFraction * 100).toInt()}%" +
+                        (remainingMs?.let { " · 剩 ${formatDuration(it)}" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Surface(
+                onClick = onPlay,
+                shape = CircleShape,
+                color = accent,
+                contentColor = accent.contrastInk(),
+            ) {
+                Text(
+                    "继续听",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
-/** Lightweight filters and the layout switch, kept visible even for an empty result. */
+/** Lightweight underline filters and layout/sort switches with a single crisp hairline baseline. */
 @Composable
 private fun ShelfFilterRow(
     filter: ShelfFilter,
@@ -825,44 +770,56 @@ private fun ShelfFilterRow(
     var optionsOpen by remember { mutableStateOf(false) }
     val filterOptions = buildList {
         add(ShelfFilter.ALL to stringResource(R.string.filter_all))
-        add(ShelfFilter.NOT_STARTED to stringResource(R.string.filter_not_started))
         add(ShelfFilter.IN_PROGRESS to stringResource(R.string.filter_in_progress))
+        add(ShelfFilter.NOT_STARTED to stringResource(R.string.filter_not_started))
         add(ShelfFilter.COMPLETED to stringResource(R.string.filter_completed))
-        // Only offered when something actually lost its folder permission; otherwise it was a
-        // permanent fifth chip hanging half off the screen edge.
         if (showReauthFilter || filter == ShelfFilter.NEEDS_REAUTH) {
             add(ShelfFilter.NEEDS_REAUTH to stringResource(R.string.needs_reauthorization))
         }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LazyRow(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            contentPadding = PaddingValues(end = 4.dp),
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            items(filterOptions, key = { it.first.name }) { (value, label) ->
-                TxChip(label = label, selected = filter == value, onClick = { onFilterChange(value) })
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(end = 6.dp),
+            ) {
+                items(filterOptions, key = { it.first.name }) { (value, label) ->
+                    TxChip(label = label, selected = filter == value, onClick = { onFilterChange(value) })
+                }
             }
-        }
-        Box {
-            IconButton(onClick = { optionsOpen = true }) {
-                Icon(Icons.AutoMirrored.Filled.Sort, "排序与视图", Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(onClick = onToggleView, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    if (isListView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+                    contentDescription = stringResource(if (isListView) R.string.view_grid else R.string.view_list),
+                    modifier = Modifier.size(19.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            DropdownMenu(expanded = optionsOpen, onDismissRequest = { optionsOpen = false }) {
-                DropdownMenuItem(text = { Text(stringResource(if (isListView) R.string.view_grid else R.string.view_list)) },
-                    onClick = { optionsOpen = false; onToggleView() })
-                HorizontalDivider()
-                listOf(ShelfSort.RECENT, ShelfSort.IMPORTED, ShelfSort.TITLE, ShelfSort.PROGRESS).forEach { option ->
-                    DropdownMenuItem(text = { Text(sortLabel(option)) },
-                        leadingIcon = { if (sort == option) Icon(Icons.Default.Check, null) },
-                        onClick = { optionsOpen = false; onSortChange(option) })
+            Box {
+                IconButton(onClick = { optionsOpen = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Sort,
+                        contentDescription = "排序",
+                        modifier = Modifier.size(19.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(expanded = optionsOpen, onDismissRequest = { optionsOpen = false }) {
+                    listOf(ShelfSort.RECENT, ShelfSort.IMPORTED, ShelfSort.TITLE, ShelfSort.PROGRESS).forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(sortLabel(option)) },
+                            leadingIcon = { if (sort == option) Icon(Icons.Default.Check, null) },
+                            onClick = { optionsOpen = false; onSortChange(option) },
+                        )
+                    }
                 }
             }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -880,7 +837,7 @@ private fun ShelfPlayButton(
 ) {
     val useAccent = !onArtwork || isCurrent
     val background = if (useAccent) accent else Color.Black.copy(alpha = 0.50f)
-    val foreground = if (!useAccent || accent.luminance() <= 0.22f) Color.White else Color(0xFF141816)
+    val foreground = if (useAccent) accent.contrastInk() else Color.White
     val border = when {
         onArtwork && isCurrent -> BorderStroke(1.dp, Color.White.copy(alpha = 0.65f))
         onArtwork -> BorderStroke(0.5.dp, Color.White.copy(alpha = 0.25f))

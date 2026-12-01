@@ -109,10 +109,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tingxia.app.music.playback.MusicPlaybackState
 import com.tingxia.app.player.SleepTimerMode
 import com.tingxia.app.ui.player.PlayPauseGlyph
+import com.tingxia.app.ui.player.PlayerSegmentedPill
 import com.tingxia.app.ui.player.PlayerSleepPopup
 import com.tingxia.app.ui.player.rememberSmoothPositionMs
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
 import com.tingxia.app.ui.theme.TingXiaTheme
+import com.tingxia.app.ui.theme.contrastInk
 import com.tingxia.app.ui.theme.rememberCoverAccent
 import kotlinx.coroutines.delay
 
@@ -265,12 +267,21 @@ fun MusicPlayerScreen(
                                 )
                             }
                             Spacer(Modifier.weight(1f))
-                            Text(
-                                text = if (lyrics) "歌词" else "正在播放",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color.White.copy(alpha = 0.70f),
-                                maxLines = 1,
-                            )
+                            if (item != null && state.hasMedia) {
+                                PlayerSegmentedPill(
+                                    leftLabel = "封面",
+                                    rightLabel = "歌词",
+                                    selectedIndex = if (lyrics) 1 else 0,
+                                    onSelect = { idx -> lyrics = idx == 1 },
+                                )
+                            } else {
+                                Text(
+                                    text = "正在播放",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White.copy(alpha = 0.70f),
+                                    maxLines = 1,
+                                )
+                            }
                             Spacer(Modifier.weight(1f))
                             Spacer(Modifier.size(40.dp))
                         }
@@ -699,7 +710,7 @@ private fun QueueModeChip(
 }
 
 /**
- * Sleek neutral floating Music Mini Player bar unified with [com.tingxia.app.ui.player.MiniPlayerBar].
+ * Cover-tinted floating Music Mini Player capsule unified with [com.tingxia.app.ui.player.MiniPlayerBar].
  */
 @Composable
 fun MusicMiniPlayer(
@@ -722,12 +733,12 @@ fun MusicMiniPlayer(
     val baseSurface = if (dark) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+        MaterialTheme.colorScheme.surface
     }
-    val containerColor = lerp(baseSurface, accent, if (dark) 0.18f else 0.12f)
-    val controlColor = lerp(accent, MaterialTheme.colorScheme.onSurface, if (dark) 0.15f else 0.45f)
+    val containerColor = lerp(baseSurface, accent, if (dark) 0.20f else 0.11f)
+    val playDiscInk = accent.contrastInk()
     val progressColor = accent
-    val trackColor = accent.copy(alpha = 0.18f)
+    val trackColor = accent.copy(alpha = if (dark) 0.22f else 0.16f)
     val smoothPosition = rememberSmoothPositionMs(
         targetMs = state.positionMs,
         animate = state.isPlaying,
@@ -739,13 +750,13 @@ fun MusicMiniPlayer(
     Surface(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(15.dp),
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        border = BorderStroke(0.5.dp, accent.copy(alpha = if (dark) 0.28f else 0.22f)),
+        shadowElevation = if (dark) 8.dp else 5.dp,
+        border = BorderStroke(0.75.dp, accent.copy(alpha = if (dark) 0.30f else 0.22f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .pointerInput(state.canNext, state.canPrevious) {
                 detectHorizontalDragGestures(
                     onDragStart = { swipeDrag = 0f },
@@ -779,15 +790,15 @@ fun MusicMiniPlayer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 6.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MusicArt(
                     item = item,
-                    corner = 6.dp,
-                    modifier = Modifier.size(42.dp),
+                    corner = 7.dp,
+                    modifier = Modifier.size(40.dp),
                 )
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.title,
@@ -809,38 +820,60 @@ fun MusicMiniPlayer(
                         label = "musicMiniSubtitle",
                         modifier = Modifier.fillMaxWidth(),
                     ) { line ->
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (state.error != null) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (state.isPlaying && !state.isPreparing && state.error == null) {
+                                AnimatedEqualizerBars(
+                                    isPlaying = true,
+                                    color = accent,
+                                    modifier = Modifier
+                                        .padding(end = 5.dp)
+                                        .size(11.dp),
+                                )
+                            }
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.error != null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-
-                IconButton(
-                    onClick = onToggle,
-                    modifier = Modifier.size(48.dp),
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable(onClick = onToggle),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Crossfade(targetState = state.isPreparing, animationSpec = tween(180), label = "musicMiniBusy") { busy ->
-                        if (busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = controlColor,
-                                strokeCap = StrokeCap.Round,
-                            )
-                        } else {
-                            PlayPauseGlyph(
-                                isPlaying = state.isPlaying,
-                                tint = controlColor,
-                                size = 26.dp,
-                            )
+                    Surface(
+                        shape = CircleShape,
+                        color = accent,
+                        contentColor = playDiscInk,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Crossfade(targetState = state.isPreparing, animationSpec = tween(180), label = "musicMiniBusy") { busy ->
+                                if (busy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = playDiscInk,
+                                        strokeCap = StrokeCap.Round,
+                                    )
+                                } else {
+                                    PlayPauseGlyph(
+                                        isPlaying = state.isPlaying,
+                                        tint = playDiscInk,
+                                        size = 22.dp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -848,7 +881,7 @@ fun MusicMiniPlayer(
                 IconButton(
                     onClick = onNext,
                     enabled = state.canNext,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
                         Icons.Default.SkipNext,
@@ -856,14 +889,14 @@ fun MusicMiniPlayer(
                         tint = MaterialTheme.colorScheme.onSurface.copy(
                             alpha = if (state.canNext) 1f else 0.35f,
                         ),
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp)
+                    .height(2.5.dp)
                     .background(trackColor)
                     .drawWithContent {
                         drawContent()

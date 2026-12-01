@@ -10,7 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,8 +60,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,12 +80,15 @@ import com.tingxia.app.ui.components.BookGridTile
 import com.tingxia.app.ui.components.EmptyState
 import com.tingxia.app.ui.components.SectionCard
 import com.tingxia.app.ui.components.ShimmerTile
-import com.tingxia.app.ui.components.TxChip
 import com.tingxia.app.ui.components.TxSearchField
 import com.tingxia.app.ui.components.formatWordCount
 import com.tingxia.app.ui.theme.BookType
 import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
 import com.tingxia.app.ui.theme.CoverCorner
+import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.bookCoverShape
+import com.tingxia.app.ui.theme.contrastInk
+import com.tingxia.app.ui.theme.rememberCoverAccent
 import java.util.Locale
 
 /** Top-level online catalogue destination, sharing the shelf's view model. */
@@ -264,11 +268,11 @@ fun FqNovelCatalog(
                     searchEnabled = query.isNotBlank() && !loading,
                     clearContentDescription = stringResource(R.string.online_search_clear),
                     searchContentDescription = stringResource(R.string.online_search_submit),
-                    shape = RoundedCornerShape(10.dp),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 6.dp),
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                 )
 
                 // Fixed-height slot so appearing progress never nudges the list down.
@@ -292,12 +296,14 @@ fun FqNovelCatalog(
                     hasSearched && searchResults.isEmpty() && !loading -> OnlineEmpty(query)
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         item {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -316,6 +322,7 @@ fun FqNovelCatalog(
                             OnlineBookCard(book = book, onClick = { onSelectBook(book) })
                         }
                         item {
+                            Spacer(Modifier.height(10.dp))
                             when {
                                 loadingMore -> Row(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -361,7 +368,7 @@ private fun OnlineWelcome(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 96.dp),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -386,51 +393,170 @@ private fun OnlineWelcome(
         return
     }
 
+    val spotlightBook = remember(sections, hotBooks) {
+        sections.firstOrNull()?.books?.firstOrNull() ?: hotBooks.firstOrNull()
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         if (history.isNotEmpty()) {
-            item {
-                Box(Modifier.padding(horizontal = 24.dp)) {
+            item(key = "history") {
+                Box(Modifier.padding(horizontal = 20.dp)) {
                     SearchHistoryRow(history, onSearch, onClearHistory)
                 }
             }
         }
-        if (sections.isEmpty()) {
-            item {
-                Column(Modifier.padding(horizontal = 24.dp)) {
-                    Text(stringResource(R.string.online_hot_books), style = MaterialTheme.typography.titleMedium)
-                }
-            }
-            item {
-                DiscoverRow(hotBooks, onSelectBook)
-            }
-        } else {
-            items(sections, key = { it.title }) { section ->
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(section.title, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { onSearch(section.query) }) {
-                            Text(stringResource(R.string.online_section_more))
-                        }
-                    }
-                    DiscoverRow(section.books, onSelectBook)
+        spotlightBook?.let { featured ->
+            item(key = "spotlight-${featured.bookId}") {
+                Box(Modifier.padding(horizontal = 20.dp)) {
+                    FeaturedDiscoverSpotlight(
+                        book = featured,
+                        onClick = { onSelectBook(featured) },
+                    )
                 }
             }
         }
-        item {
+        if (sections.isEmpty()) {
+            val remainingHot = hotBooks.filter { it.bookId != spotlightBook?.bookId }
+            if (remainingHot.isNotEmpty()) {
+                item(key = "hot-header") {
+                    Column(Modifier.padding(horizontal = 20.dp)) {
+                        Text(stringResource(R.string.online_hot_books), style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                item(key = "hot-row") {
+                    DiscoverRow(remainingHot, onSelectBook)
+                }
+            }
+        } else {
+            items(sections, key = { it.title }) { section ->
+                val rowBooks = if (section == sections.firstOrNull() && section.books.size > 1) {
+                    section.books.drop(1)
+                } else {
+                    section.books
+                }
+                if (rowBooks.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(section.title, style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { onSearch(section.query) }) {
+                                Text(stringResource(R.string.online_section_more))
+                            }
+                        }
+                        DiscoverRow(rowBooks, onSelectBook)
+                    }
+                }
+            }
+        }
+        item(key = "footer") {
             Text(
                 stringResource(R.string.online_shelf_summary),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 24.dp),
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
+        }
+    }
+}
+
+/** Cover-tinted flat tonal spotlight card highlighting the lead recommendation on the Discover tab. */
+@Composable
+private fun FeaturedDiscoverSpotlight(
+    book: FqSearchBook,
+    onClick: () -> Unit,
+) {
+    val dark = LocalAppDarkTheme.current
+    val accent = rememberCoverAccent(book.displayCoverUrl)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = accent.copy(alpha = if (dark) 0.18f else 0.08f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Surface(
+                shape = bookCoverShape(CoverCorner.Detail),
+                shadowElevation = if (dark) 0.dp else 3.dp,
+            ) {
+                BookCover(
+                    title = book.title,
+                    coverPath = book.displayCoverUrl,
+                    size = 82.dp,
+                    ratio = COVER_RATIO_PORTRAIT,
+                    corner = CoverCorner.Detail,
+                    framed = true,
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    book.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                val meta = buildList {
+                    add(book.author?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_author))
+                    book.score?.takeIf { it.isNotBlank() }?.let { add("${it}分") }
+                    add(
+                        stringResource(
+                            if (book.hasRealAudio) R.string.online_tag_human else R.string.online_badge_tts_only,
+                        ),
+                    )
+                }.joinToString(" · ")
+                Text(
+                    meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                book.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        desc.replace('\n', ' ').trim(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = accent,
+                        contentColor = accent.contrastInk(),
+                    ) {
+                        Text(
+                            stringResource(R.string.online_pick_edition),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -438,19 +564,19 @@ private fun OnlineWelcome(
 @Composable
 private fun DiscoverRow(books: List<FqSearchBook>, onSelectBook: (FqSearchBook) -> Unit) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 24.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         items(books, key = { it.bookId }) { book ->
-            Box(Modifier.width(108.dp)) {
+            Box(Modifier.width(104.dp)) {
                 BookGridTile(
                     title = book.title,
                     coverPath = book.displayCoverUrl,
                     subtitle = book.author?.takeIf { it.isNotBlank() }
                         ?: stringResource(R.string.unknown_author),
                     subtitleTag = if (book.hasRealAudio) stringResource(R.string.online_tag_human) else null,
-                    titleStyle = BookType.title.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                    coverElevation = 0.dp,
+                    titleStyle = BookType.title.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                    coverElevation = 3.dp,
                     onClick = { onSelectBook(book) },
                     framed = true,
                 )
@@ -509,17 +635,20 @@ private fun OnlineEmpty(query: String) {
 
 @Composable
 private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
-    SectionCard(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
+    val dark = LocalAppDarkTheme.current
+    val accent = rememberCoverAccent(book.displayCoverUrl)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
             BookCover(
                 title = book.title,
                 coverPath = book.displayCoverUrl,
-                size = 76.dp,
+                size = 72.dp,
                 ratio = COVER_RATIO_PORTRAIT,
                 corner = CoverCorner.Card,
                 framed = true,
@@ -538,14 +667,14 @@ private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
                     // Which of the two listening modes this book supports is the single
                     // most useful thing to know before opening it.
                     val badgeContainer = if (book.hasRealAudio) {
-                        MaterialTheme.colorScheme.primaryContainer
+                        accent.copy(alpha = if (dark) 0.20f else 0.11f)
                     } else {
-                        MaterialTheme.colorScheme.secondaryContainer
+                        MaterialTheme.colorScheme.surfaceContainerHigh
                     }
                     val badgeContent = if (book.hasRealAudio) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
+                        accent
                     } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Surface(
                         shape = CircleShape,
@@ -567,6 +696,7 @@ private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
                                     if (book.hasRealAudio) R.string.live_narration else R.string.online_badge_tts_only,
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                             )
                         }
@@ -597,7 +727,7 @@ private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
                             Icon(
                                 Icons.Default.Star,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
+                                tint = accent,
                                 modifier = Modifier.size(13.dp),
                             )
                             Spacer(Modifier.width(2.dp))
@@ -605,7 +735,7 @@ private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
                                 score,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.secondary,
+                                color = accent,
                             )
                         }
                         if (book.score != null && book.listenCount > 0) {
@@ -624,7 +754,7 @@ private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
                         }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(5.dp))
                 Text(
                     book.description?.replace('\n', ' ').orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
@@ -636,6 +766,7 @@ private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
                 )
             }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -670,8 +801,8 @@ private fun FqVoicePicker(
         }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
                 SectionCard(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
@@ -808,7 +939,11 @@ private fun VoiceRow(
     onImport: () -> Unit,
     preview: @Composable () -> Unit,
 ) {
-    SectionCard(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Row(
             modifier = Modifier.padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

@@ -81,6 +81,7 @@ fun PlayerTextPage(
     fontSize: Float = 17f,
     onFontSizeChange: (Float) -> Unit = {},
     onRetry: () -> Unit = {},
+    accent: Color = Color(0xFFE7D3A3),
 ) {
     var follow by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
@@ -113,7 +114,7 @@ fun PlayerTextPage(
         runCatching { listState.animateScrollToItem(paragraph.coerceAtLeast(0), offset) }
     }
 
-    val activeAccent = Color(0xFFE7D3A3)
+    val activeAccent = accent
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
@@ -208,7 +209,7 @@ fun PlayerTextPage(
                     listState = listState,
                     dimInactive = synced,
                     onColor = Color.White.copy(alpha = 0.92f),
-                    highlightColor = Color(0xFFFFF8E8),
+                    highlightColor = activeAccent,
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
                     onTapSentence = if (!synced) {
                         null
@@ -235,11 +236,11 @@ fun PlayerTextPage(
                     progress = { chapterFraction },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.dp)
+                        .height(2.5.dp)
                         .clip(CircleShape),
-                    color = Color.White.copy(alpha = 0.78f),
+                    color = activeAccent,
                     trackColor = Color.White.copy(alpha = 0.14f),
-                    strokeCap = StrokeCap.Butt,
+                    strokeCap = StrokeCap.Round,
                     gapSize = 0.dp,
                     drawStopIndicator = {},
                 )

@@ -110,13 +110,13 @@ fun StatsScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Column {
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     listOf("全部", "听书", "音乐").forEachIndexed { index, label ->
                         TxChip(
@@ -153,17 +153,23 @@ fun StatsScreen(
                             body = "开始收听后，这里会显示实际收听时长。",
                         )
                     } else {
-                        if (filter == 1) {
-                            OverviewRow(report.books)
-                        } else {
-                            StatsMetricsGrid(
-                                totalMs = totals.totalListenedMs,
-                                weekMs = totals.weekListenedMs,
-                                todayMs = totals.todayListenedMs,
-                                modifier = Modifier.padding(vertical = 4.dp),
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+                                if (filter == 1) {
+                                    OverviewRow(report.books)
+                                } else {
+                                    StatsMetricsGrid(
+                                        totalMs = totals.totalListenedMs,
+                                        weekMs = totals.weekListenedMs,
+                                        todayMs = totals.todayListenedMs,
+                                    )
+                                }
+                            }
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         WeekChart(totals.daily, report.todayStartMs)
                         if (filter != 2 && report.books.topBooks.isNotEmpty()) {
                             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -188,15 +194,15 @@ private fun StatsLoadingSkeleton() {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
-                .clip(RoundedCornerShape(4.dp))
+                .height(84.dp)
+                .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerLow),
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(140.dp)
-                .clip(RoundedCornerShape(4.dp))
+                .height(148.dp)
+                .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerLow),
         )
     }
@@ -204,52 +210,52 @@ private fun StatsLoadingSkeleton() {
 
 @Composable
 private fun OverviewRow(s: ListeningStats) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            StatsMetricsGrid(
-                totalMs = s.totalListenedMs,
-                weekMs = s.weekListenedMs,
-                todayMs = s.todayListenedMs,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        StatsMetricsGrid(
+            totalMs = s.totalListenedMs,
+            weekMs = s.weekListenedMs,
+            todayMs = s.todayListenedMs,
+        )
+        if (s.totalBooks > 0) {
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 14.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
             )
-            if (s.totalBooks > 0) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 14.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    stringResource(R.string.stats_books_completed, s.completedBooks, s.totalBooks),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        stringResource(R.string.stats_books_completed, s.completedBooks, s.totalBooks),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "${(s.completedBooks * 100 / s.totalBooks)}%",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { (s.completedBooks.toFloat() / s.totalBooks.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.outlineVariant,
-                    strokeCap = StrokeCap.Round,
-                    gapSize = 0.dp,
-                    drawStopIndicator = {},
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${(s.completedBooks * 100 / s.totalBooks)}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
+            Spacer(Modifier.height(7.dp))
+            LinearProgressIndicator(
+                progress = { (s.completedBooks.toFloat() / s.totalBooks.toFloat()).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.outlineVariant,
+                strokeCap = StrokeCap.Round,
+                gapSize = 0.dp,
+                drawStopIndicator = {},
+            )
         }
+    }
 }
 
 @Composable
@@ -356,11 +362,7 @@ private fun StatItem(
             StatDurationUnit.MINUTES -> R.string.minutes
         },
     )
-    val valueColor = if (highlight) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
+    val valueColor = MaterialTheme.colorScheme.onSurface
     Column(modifier = modifier) {
         Text(
             label,
@@ -384,11 +386,11 @@ private fun StatItem(
                 }
             },
             style = MaterialTheme.typography.headlineSmall.copy(
-                fontSize = 25.sp,
-                lineHeight = 32.sp,
+                fontSize = if (highlight) 28.sp else 23.sp,
+                lineHeight = if (highlight) 34.sp else 30.sp,
                 fontFeatureSettings = "tnum",
             ),
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.Bold,
             color = valueColor,
             maxLines = if (allowWrap) 2 else 1,
         )
@@ -464,23 +466,23 @@ private fun WeekChart(daily: List<DailyListening>, today: Long) {
                         Spacer(Modifier.height(6.dp))
                         Box(
                             modifier = Modifier
-                                .width(14.dp)
-                                .height(88.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                .width(18.dp)
+                                .height(92.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow),
                             contentAlignment = Alignment.BottomCenter,
                         ) {
                             if (animatedFraction > 0.01f) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height((88.dp * animatedFraction).coerceAtLeast(if (ms > 0) 6.dp else 0.dp))
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .height((92.dp * animatedFraction).coerceAtLeast(if (ms > 0) 6.dp else 0.dp))
+                                        .clip(RoundedCornerShape(6.dp))
                                         .background(
                                             when {
                                                 isSelected -> MaterialTheme.colorScheme.primary
-                                                isToday -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                                                isToday -> MaterialTheme.colorScheme.primary.copy(alpha = 0.60f)
+                                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
                                             },
                                         ),
                                 )
@@ -605,9 +607,9 @@ private fun TopBooksSection(
                     Text(
                         text = "${index + 1}",
                         style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (index < 3) {
-                            MaterialTheme.colorScheme.primary
+                        fontWeight = if (index == 0) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (index == 0) {
+                            accent
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -629,15 +631,15 @@ private fun TopBooksSection(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(5.dp))
+                        Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(
                             progress = { fraction },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(3.dp)
+                                .height(4.dp)
                                 .clip(CircleShape),
                             color = accent,
-                            trackColor = MaterialTheme.colorScheme.outlineVariant,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
                             strokeCap = StrokeCap.Round,
                             gapSize = 0.dp,
                             drawStopIndicator = {},

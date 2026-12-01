@@ -248,24 +248,7 @@ internal fun MusicPlayerContent(
                     }
                 }
 
-                // Subtle pager dots indicate swipeable Cover <-> Lyrics pages.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = if (compact) 4.dp else 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    repeat(2) { idx ->
-                        val activeDot = pagerState.currentPage == idx
-                        Box(
-                            modifier = Modifier
-                                .size(width = if (activeDot) 14.dp else 5.dp, height = 5.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = if (activeDot) 0.78f else 0.26f)),
-                        )
-                    }
-                }
+                Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
 
                 val controlsMaxHeight = if (lyrics) containerMaxHeight * 0.38f else containerMaxHeight * 0.50f
                 MusicTransportConsole(
@@ -423,11 +406,10 @@ private fun MusicTransportConsole(
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleLarge.copy(
-                                fontFamily = FontFamily.Serif,
-                                fontSize = if (compact) 20.sp else 24.sp,
-                                lineHeight = if (compact) 27.sp else 32.sp,
+                                fontSize = if (compact) 19.sp else 22.sp,
+                                lineHeight = if (compact) 25.sp else 29.sp,
+                                fontWeight = FontWeight.Bold,
                             ),
-                            fontWeight = FontWeight.Normal,
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -567,6 +549,7 @@ private fun MusicTransportConsole(
                 label = null,
                 contentDescription = if (lyricsActive) "切换回封面" else "查看歌词",
                 active = lyricsActive,
+                accent = accent,
                 onClick = onToggleLyrics,
             )
             MusicDockIconButton(
@@ -574,6 +557,7 @@ private fun MusicTransportConsole(
                 label = sleepShortLabel,
                 contentDescription = sleepAccessibilityLabel,
                 active = sleepActive,
+                accent = accent,
                 onClick = onSleep,
             )
             MusicDockIconButton(
@@ -581,6 +565,7 @@ private fun MusicTransportConsole(
                 label = null,
                 contentDescription = "待播清单，共 ${state.queue.size} 首",
                 active = false,
+                accent = accent,
                 onClick = onQueue,
             )
         }
@@ -951,12 +936,13 @@ private fun MusicDockIconButton(
     label: String?,
     contentDescription: String,
     active: Boolean,
+    accent: Color = Color.White,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
-        color = if (active) Color.White.copy(alpha = 0.20f) else Color.Transparent,
+        color = if (active) accent.copy(alpha = 0.18f) else Color.Transparent,
         modifier = Modifier.height(38.dp),
     ) {
         Row(
@@ -967,7 +953,7 @@ private fun MusicDockIconButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (active) Color.White else Color.White.copy(alpha = 0.62f),
+                tint = if (active) accent else Color.White.copy(alpha = 0.64f),
                 modifier = Modifier.size(21.dp),
             )
             if (!label.isNullOrBlank()) {
@@ -976,7 +962,7 @@ private fun MusicDockIconButton(
                     text = label,
                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
+                    color = if (active) accent else Color.White,
                     maxLines = 1,
                 )
             }
