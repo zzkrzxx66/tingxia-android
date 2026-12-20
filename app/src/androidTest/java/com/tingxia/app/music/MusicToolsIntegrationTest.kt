@@ -93,16 +93,21 @@ class MusicToolsIntegrationTest {
             val song = MusicItem(MusicPlatform.LOCAL, "a".repeat(64), "mp3", title = "Export ${UUID.randomUUID()}", artist = "Test")
             val row = MusicDownloadTask("test", song, "high", MusicDownloadState.Completed, bytes.size.toLong(), file = file.name)
             val files = MusicLocalFiles(context, db, audio)
-            exported = files.export(row)
-            assertArrayEquals(bytes, context.contentResolver.openInputStream(exported)!!.use { it.readBytes() })
-            context.contentResolver.query(exported, arrayOf(MediaStore.Audio.Media.IS_PENDING, MediaStore.Audio.Media.RELATIVE_PATH), null, null, null)!!.use {
-                assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)); assertEquals("Music/TingXia/", it.getString(1))
-            }
             val custom = File(context.filesDir, "saved.mp3")
             files.export(row, Uri.fromFile(custom)); assertArrayEquals(bytes, custom.readBytes())
-            val before = context.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "title=?", arrayOf(song.title), null)!!.use { it.count }
-            try { files.export(row.copy(state = MusicDownloadState.Running)); fail("Partial download exported") } catch (_: IllegalArgumentException) { }
-            assertEquals(before, context.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "title=?", arrayOf(song.title), null)!!.use { it.count })
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                exported = files.export(row)
+                assertArrayEquals(bytes, context.contentResolver.openInputStream(exported)!!.use { it.readBytes() })
+                context.contentResolver.query(exported, arrayOf(MediaStore.Audio.Media.IS_PENDING, MediaStore.Audio.Media.RELATIVE_PATH), null, null, null)!!.use {
+                    assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)); assertEquals("Music/TingXia/", it.getString(1))
+                }
+                val before = context.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "title=?", arrayOf(song.title), null)!!.use { it.count }
+                try { files.export(row.copy(state = MusicDownloadState.Running)); fail("Partial download exported") } catch (_: IllegalArgumentException) { }
+                assertEquals(before, context.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "title=?", arrayOf(song.title), null)!!.use { it.count })
+            } else {
+                try { files.export(row); fail("API < 29 requires explicit target URI") } catch (_: IllegalStateException) { }
+                try { files.export(row.copy(state = MusicDownloadState.Running), Uri.fromFile(custom)); fail("Partial download exported") } catch (_: IllegalArgumentException) { }
+            }
         } finally { exported?.let { context.contentResolver.delete(it, null, null) }; db.close(); context.filesDir.deleteRecursively() }
     }
     @Test fun individualPlaylistImportIsAtomicAndSharesOnlyItsOwnMetadata() = runBlocking<Unit> {

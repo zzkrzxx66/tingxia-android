@@ -225,6 +225,80 @@ class PluginHttp private constructor(
             }
             return false
         }
+
+        /**
+         * Checks the literal URL hostname before DNS resolution (applied to both the initial request and every
+         * redirect hop). Blocks local hostnames (`localhost`, `*.local`) and any IP literal targeting a private,
+         * loopback, link-local, benchmark/Fake-IP, CGNAT, multicast, unspecified, or IPv6 ULA range.
+         */
+        fun isBlockedHost(rawHost: String, allowLoopback: Boolean = false): Boolean {
+            val host = rawHost.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+            if (host.isEmpty()) return true
+            if (host == "localhost" || host.endsWith(".localhost")) return !allowLoopback
+            if (host.endsWith(".local") || host.endsWith(".home.arpa")) return true
+            if (looksLikeIpLiteral(host)) {
+                val parsed = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return true
+                return isBlockedAddress(parsed, allowLoopback)
+            }
+            return false
+        }
+
+        /**
+         * Validates a DNS-resolved IP for [hostname]. When [hostname] is a literal IP or local hostname, full
+         * [isBlockedAddress] rules apply. For normal public domain names, Android VPN TUN clients (Clash/Mihomo,
+         * sing-box, Shadowrocket, Surge, Tailscale, etc.) routinely return Fake-IP addresses in `198.18.0.0/15`,
+         * `10.0.0.0/8`, `172.16.0.0/12`, `100.64.0.0/10`, or `fc00::/7`; those proxy ranges are permitted for public
+         * hostnames while loopback (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0/8`, `::`), link-local / metadata
+         * (`169.254.0.0/16`, `fe80::/10`), multicast, reserved (`240.0.0.0/4`), and home LAN (`192.168.0.0/16`)
+         * remain blocked.
+         */
+        fun isBlockedResolvedAddress(
+            hostname: String,
+            address: InetAddress,
+            allowLoopback: Boolean = false,
+        ): Boolean {
+            val host = hostname.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+            if (host.isEmpty() || host == "localhost" || host.endsWith(".localhost") ||
+                host.endsWith(".local") || host.endsWith(".home.arpa") || looksLikeIpLiteral(host)
+            ) {
+                return isBlockedAddress(address, allowLoopback)
+            }
+            if (allowLoopback && address.isLoopbackAddress) return false
+            if (address.isLoopbackAddress ||
+                address.isLinkLocalAddress ||
+                address.isAnyLocalAddress ||
+                address.isMulticastAddress
+            ) return true
+            val bytes = address.address
+            if (bytes.size == 4) {
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                if (b0 == 0 || b0 >= 240) return true
+                if (b0 == 192 && b1 == 168) return true
+                return false
+            } else if (bytes.size == 16) {
+                val ipv4Mapped = (0..9).all { bytes[it] == 0.toByte() } &&
+                    bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
+                if (ipv4Mapped) {
+                    val mapped = InetAddress.getByAddress(bytes.copyOfRange(12, 16))
+                    return isBlockedResolvedAddress(hostname, mapped, allowLoopback)
+                }
+            }
+            return false
+        }
+
+        private fun looksLikeIpLiteral(host: String): Boolean {
+            if (host.contains(':')) return true
+            val parts = host.split('.')
+            if (parts.isEmpty() || parts.size > 4) return false
+            return parts.all { part ->
+                part.isNotEmpty() && (
+                    part.all { it in '0'..'9' } ||
+                        (part.startsWith("0x") && part.length > 2 &&
+                            part.substring(2).all { it in '0'..'9' || it in 'a'..'f' })
+                )
+            }
+        }
     }
 }
 
@@ -233,10 +307,13 @@ private class SafeDns(
     private val allowLoopback: Boolean,
 ) : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
+        if (PluginHttp.isBlockedHost(hostname, allowLoopback)) {
+            throw UnknownHostException("Blocked private or local host: $hostname")
+        }
         val addresses = delegate.lookup(hostname)
         if (addresses.isEmpty()) throw UnknownHostException("No addresses for $hostname")
         for (address in addresses) {
-            if (PluginHttp.isBlockedAddress(address, allowLoopback)) {
+            if (PluginHttp.isBlockedResolvedAddress(hostname, address, allowLoopback)) {
                 throw UnknownHostException("Blocked private or local address for $hostname")
             }
         }
@@ -251,8 +328,11 @@ private class SsrfNetworkInterceptor(val allowLoopback: Boolean) : Interceptor {
         if (scheme != "http" && scheme != "https") {
             throw IOException("Unsupported URL scheme: $scheme")
         }
+        if (PluginHttp.isBlockedHost(request.url.host, allowLoopback)) {
+            throw IOException("Blocked private or local host: ${request.url.host}")
+        }
         val remoteAddress = chain.connection()?.socket()?.inetAddress
-        if (remoteAddress != null && PluginHttp.isBlockedAddress(remoteAddress, allowLoopback)) {
+        if (remoteAddress != null && PluginHttp.isBlockedResolvedAddress(request.url.host, remoteAddress, allowLoopback)) {
             throw IOException("Blocked private or local address: ${request.url.host}")
         }
         return chain.proceed(request)

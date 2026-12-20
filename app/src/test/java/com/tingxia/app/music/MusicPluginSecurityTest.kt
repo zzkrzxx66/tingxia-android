@@ -80,6 +80,40 @@ class MusicPluginSecurityTest {
     }
 
     @Test
+    fun ssrfAllowsVpnFakeIpForPublicDomainsWhileStillBlockingIpLiteralsAndDangerousTargets() {
+        // Android TUN VPN Fake-IP ranges (Clash/Mihomo/sing-box/Surge/Tailscale) must work for public hostnames.
+        val vpnFakeIps = listOf("198.18.0.1", "198.19.255.254", "10.0.0.2", "172.16.0.5", "100.64.0.5", "fc00::1")
+        for (ip in vpnFakeIps) {
+            val addr = InetAddress.getByName(ip)
+            assertFalse(
+                "Public domain via VPN Fake-IP $ip should be allowed",
+                PluginHttp.isBlockedResolvedAddress("hebijunge.github.io", addr, allowLoopback = false),
+            )
+            assertTrue(
+                "Direct IP literal $ip must still be blocked",
+                PluginHttp.isBlockedHost(ip, allowLoopback = false),
+            )
+            assertTrue(
+                "Resolved check for IP literal $ip must still be blocked",
+                PluginHttp.isBlockedResolvedAddress(ip, addr, allowLoopback = false),
+            )
+        }
+        // Loopback, metadata link-local, home LAN, unspecified, and multicast remain blocked even for public domains.
+        val alwaysBlocked = listOf("127.0.0.1", "169.254.169.254", "192.168.1.1", "0.0.0.0", "224.0.0.1", "::1", "fe80::1")
+        for (ip in alwaysBlocked) {
+            val addr = InetAddress.getByName(ip)
+            assertTrue(
+                "Dangerous address $ip must remain blocked even for public domain",
+                PluginHttp.isBlockedResolvedAddress("hebijunge.github.io", addr, allowLoopback = false),
+            )
+        }
+        assertTrue(PluginHttp.isBlockedHost("localhost", allowLoopback = false))
+        assertTrue(PluginHttp.isBlockedHost("router.local", allowLoopback = false))
+        assertTrue(PluginHttp.isBlockedHost("0x7f000001", allowLoopback = false))
+        assertFalse(PluginHttp.isBlockedHost("hebijunge.github.io", allowLoopback = false))
+    }
+
+    @Test
     fun pluginHttpBlocksLoopbackByDefaultAndBlocksRedirectsToPrivateTargets(): Unit = runBlocking {
         val baseClient = OkHttpClient()
         MockWebServer().use { server ->

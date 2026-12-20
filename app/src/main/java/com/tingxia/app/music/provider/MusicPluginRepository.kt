@@ -73,8 +73,14 @@ class MusicPluginRepository private constructor(
                     check(seedPreferences.edit().putBoolean("common-v1", true).commit())
                     builtin.value = builtin.value.copy(installing = false, installed = true)
                 } else {
+                    val subscriptionFailed = results.size == 1 &&
+                        results.single().let { it is InstallResult.Failed && it.source == url }
                     builtin.value = builtin.value.copy(installing = false, error =
-                        if (results.isEmpty()) "内置订阅未返回音乐源，请稍后重试" else "$failed 个内置音乐源安装失败，可重试或在管理页更新订阅")
+                        when {
+                            results.isEmpty() -> "内置订阅未返回音乐源，请稍后重试"
+                            subscriptionFailed -> "内置订阅下载失败，请检查网络或代理后重试"
+                            else -> "$failed 个内置音乐源安装失败，可重试或在管理页更新订阅"
+                        })
                 }
             } catch (cancelled: CancellationException) {
                 seedAttempted = false
