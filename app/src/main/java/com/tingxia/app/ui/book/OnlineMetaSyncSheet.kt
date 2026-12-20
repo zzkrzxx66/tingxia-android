@@ -1,6 +1,5 @@
 package com.tingxia.app.ui.book
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,21 +16,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +42,8 @@ import com.tingxia.app.ui.components.SectionCard
 import com.tingxia.app.ui.components.TxChip
 import com.tingxia.app.ui.components.TxSearchField
 import com.tingxia.app.ui.components.formatWordCount
+import com.tingxia.app.ui.designsystem.TxAlertDialog
+import com.tingxia.app.ui.designsystem.TxModalSheet
 import com.tingxia.app.ui.theme.BookType
 import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
 import com.tingxia.app.ui.theme.CoverCorner
@@ -94,7 +94,7 @@ fun OnlineMetaSyncSheet(
 ) {
     if (!state.visible) return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    TxModalSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Text(
                 stringResource(R.string.meta_sync_title),
@@ -138,9 +138,12 @@ fun OnlineMetaSyncSheet(
                     onClick = { onToggleChapterTitles(!state.syncChapterTitles) },
                 )
             }
-            Box(modifier = Modifier.fillMaxWidth().height(3.dp).padding(top = 8.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp)) {
                 if (state.loading || state.applying) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        trackColor = Color.Transparent,
+                    )
                 }
             }
             if (state.searched && state.candidates.isEmpty() && !state.loading) {
@@ -195,7 +198,7 @@ private fun ChapterAlignmentDialog(
     onDismiss: () -> Unit,
 ) {
     val plan = alignment.plan
-    AlertDialog(
+    TxAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.meta_sync_align_title)) },
         text = {
@@ -300,7 +303,10 @@ private fun MetaCandidateCard(
     enabled: Boolean,
     onApply: () -> Unit,
 ) {
-    SectionCard(modifier = Modifier.fillMaxWidth()) {
+    SectionCard(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
             BookCover(
                 title = candidate.title,
@@ -350,9 +356,14 @@ private fun MetaCandidateCard(
                     )
                     Spacer(Modifier.weight(1f))
                     if (enabled) {
-                        FilledTonalButton(
+                        Button(
                             onClick = onApply,
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.onBackground,
+                                contentColor = MaterialTheme.colorScheme.background,
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier.height(32.dp),
                         ) {

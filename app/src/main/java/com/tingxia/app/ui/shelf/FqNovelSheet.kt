@@ -1,6 +1,10 @@
 package com.tingxia.app.ui.shelf
 
 import com.tingxia.app.ui.components.AppIcons
+import com.tingxia.app.ui.designsystem.TxMediaHairlineDivider
+import com.tingxia.app.ui.designsystem.TxSectionBand
+import com.tingxia.app.ui.designsystem.TxSnackbarHost
+import com.tingxia.app.ui.designsystem.rememberBottomBarClearance
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -10,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,26 +34,19 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,10 +59,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,25 +80,30 @@ import com.tingxia.app.data.remote.FqVoices
 import com.tingxia.app.ui.components.BookCover
 import com.tingxia.app.ui.components.BookGridTile
 import com.tingxia.app.ui.components.EmptyState
-import com.tingxia.app.ui.components.SectionCard
 import com.tingxia.app.ui.components.ShimmerTile
 import com.tingxia.app.ui.components.TxSearchField
 import com.tingxia.app.ui.components.formatWordCount
+import com.tingxia.app.ui.designsystem.TxDetailTopBar
 import com.tingxia.app.ui.theme.BookType
-import com.tingxia.app.ui.theme.COVER_RATIO_PORTRAIT
+import com.tingxia.app.ui.theme.COVER_RATIO_AUDIO
 import com.tingxia.app.ui.theme.CoverCorner
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
 import com.tingxia.app.ui.theme.bookCoverShape
-import com.tingxia.app.ui.theme.contrastInk
 import com.tingxia.app.ui.theme.rememberCoverAccent
 import java.util.Locale
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.rounded.GraphicEq
 
 /** Top-level online catalogue destination, sharing the shelf's view model. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FqNovelCatalogScreen(
     onOpenBook: (Long) -> Unit,
+    embedded: Boolean = false,
     viewModel: ShelfViewModel = hiltViewModel(),
+    externalSearchOpen: Boolean? = null,
+    onExternalSearchOpenChange: ((Boolean) -> Unit)? = null,
 ) {
     val catalogError by viewModel.error.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -125,53 +132,30 @@ fun FqNovelCatalogScreen(
         viewModel.loadFqDiscover()
     }
 
-    androidx.activity.compose.BackHandler(enabled = fqSelectedBook != null || fqHasSearched) {
+    androidx.activity.compose.BackHandler(enabled = fqSelectedBook != null || fqHasSearched || externalSearchOpen == true) {
         if (fqSelectedBook != null) {
             viewModel.clearFqSelection()
-        } else {
+        } else if (fqHasSearched) {
             viewModel.clearFqSearch()
+        } else {
+            onExternalSearchOpenChange?.invoke(false)
         }
     }
 
     Scaffold(
         modifier = Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection),
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { TxSnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                modifier = Modifier.padding(horizontal = 8.dp),
-                scrollBehavior = topBarScrollBehavior,
-                navigationIcon = {
-                    if (fqSelectedBook != null) {
-                        IconButton(
-                            onClick = viewModel::clearFqSelection,
-                            enabled = !fqImporting,
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.back_to_results),
-                            )
-                        }
-                    }
-                },
-                title = {
-                    if (fqSelectedBook != null) {
-                        Text(
-                            stringResource(R.string.online_pick_edition),
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                    } else {
-                        Text(
-                            stringResource(R.string.nav_online),
-                            style = MaterialTheme.typography.headlineSmall,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
+            if (!embedded || fqSelectedBook != null) {
+                TxDetailTopBar(
+                    title = stringResource(if (fqSelectedBook != null) R.string.online_pick_edition else R.string.nav_online),
+                    onBack = if (fqSelectedBook != null && !fqImporting) viewModel::clearFqSelection else null,
+                    applyStatusBarsPadding = !embedded,
+                    showDivider = fqSelectedBook != null,
+                )
+            }
         },
     ) { innerPadding ->
         Box(
@@ -193,10 +177,14 @@ fun FqNovelCatalogScreen(
                 sections = fqSections,
                 history = fqHistory,
                 discoverError = discoverError,
+                searchOpen = externalSearchOpen ?: !embedded,
                 onRetryDiscover = viewModel::loadFqDiscover,
                 onQueryChange = viewModel::setFqQuery,
                 onSearch = viewModel::searchFqNovel,
-                onClearSearch = viewModel::clearFqSearch,
+                onClearSearch = {
+                    viewModel.clearFqSearch()
+                    onExternalSearchOpenChange?.invoke(false)
+                },
                 onLoadMore = viewModel::loadMoreFqNovel,
                 onClearHistory = viewModel::clearFqHistory,
                 onSelectBook = viewModel::selectFqBook,
@@ -225,6 +213,7 @@ fun FqNovelCatalog(
     sections: List<FqDiscoverSection> = emptyList(),
     history: List<String> = emptyList(),
     discoverError: String? = null,
+    searchOpen: Boolean = true,
     onRetryDiscover: () -> Unit = {},
     onQueryChange: (String) -> Unit,
     onSearch: (String) -> Unit,
@@ -259,26 +248,29 @@ fun FqNovelCatalog(
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                TxSearchField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    placeholder = stringResource(R.string.online_search_hint),
-                    onClear = onClearSearch,
-                    onSearch = { onSearch(query) },
-                    searchEnabled = query.isNotBlank() && !loading,
-                    clearContentDescription = stringResource(R.string.online_search_clear),
-                    searchContentDescription = stringResource(R.string.online_search_submit),
-                    shape = RoundedCornerShape(12.dp),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                )
+                val showSearchField = searchOpen || hasSearched || query.isNotBlank()
+                if (showSearchField) {
+                    TxSearchField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        placeholder = stringResource(R.string.online_search_hint),
+                        onClear = onClearSearch,
+                        onSearch = { onSearch(query) },
+                        searchEnabled = query.isNotBlank() && !loading,
+                        clearContentDescription = stringResource(R.string.online_search_clear),
+                        searchContentDescription = stringResource(R.string.online_search_submit),
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                }
 
                 // Fixed-height slot so appearing progress never nudges the list down.
-                Box(modifier = Modifier.fillMaxWidth().height(3.dp)) {
+                Box(modifier = Modifier.fillMaxWidth().height(2.dp)) {
                     if (loading) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                     }
                 }
 
@@ -286,7 +278,7 @@ fun FqNovelCatalog(
                     !hasSearched && searchResults.isEmpty() -> OnlineWelcome(
                         hotBooks = hotBooks,
                         sections = sections,
-                        history = history,
+                        history = if (showSearchField) history else emptyList(),
                         onSelectBook = onSelectBook,
                         onSearch = onSearch,
                         onClearHistory = onClearHistory,
@@ -296,53 +288,62 @@ fun FqNovelCatalog(
                     hasSearched && searchResults.isEmpty() && !loading -> OnlineEmpty(query)
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = rememberBottomBarClearance(24.dp)),
                     ) {
                         item {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 8.dp),
+                                    .padding(bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     stringResource(R.string.online_search_results),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.2).sp,
+                                    ),
                                 )
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     stringResource(R.string.online_result_count, searchResults.size),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
-                        items(searchResults, key = { it.bookId }) { book ->
+                        itemsIndexed(searchResults, key = { _, it -> it.bookId }) { index, book ->
+                            if (index > 0) {
+                                TxMediaHairlineDivider(startIndent = 78.dp, endIndent = 0.dp)
+                            }
                             OnlineBookCard(book = book, onClick = { onSelectBook(book) })
                         }
                         item {
-                            Spacer(Modifier.height(10.dp))
-                            when {
-                                loadingMore -> Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when {
+                                    loadingMore -> CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    hasMore -> TextButton(onClick = onLoadMore) {
+                                        Text(
+                                            stringResource(R.string.online_load_more),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                        )
+                                    }
+                                    else -> Text(
+                                        stringResource(R.string.online_no_more),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
-                                hasMore -> OutlinedButton(
-                                    onClick = onLoadMore,
-                                    shape = CircleShape,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(stringResource(R.string.online_load_more))
-                                }
-                                else -> Text(
-                                    stringResource(R.string.online_no_more),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                )
                             }
                         }
                     }
@@ -368,7 +369,7 @@ private fun OnlineWelcome(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 96.dp),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = rememberBottomBarClearance(24.dp)),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -381,11 +382,25 @@ private fun OnlineWelcome(
                 Text(stringResource(R.string.online_hot_books), style = MaterialTheme.typography.titleMedium)
             }
             if (error != null) item(span = { GridItemSpan(maxLineSpan) }) {
-                SectionCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(6.dp))
-                        TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(onClick = onRetry) {
+                        Text(
+                            stringResource(R.string.retry),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
                     }
                 }
             } else items(6) { ShimmerTile() }
@@ -399,8 +414,8 @@ private fun OnlineWelcome(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = rememberBottomBarClearance(24.dp)),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         if (history.isNotEmpty()) {
             item(key = "history") {
@@ -411,11 +426,12 @@ private fun OnlineWelcome(
         }
         spotlightBook?.let { featured ->
             item(key = "spotlight-${featured.bookId}") {
-                Box(Modifier.padding(horizontal = 20.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     FeaturedDiscoverSpotlight(
                         book = featured,
                         onClick = { onSelectBook(featured) },
                     )
+                    TxSectionBand()
                 }
             }
         }
@@ -439,15 +455,39 @@ private fun OnlineWelcome(
                     section.books
                 }
                 if (rowBooks.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(section.title, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = section.title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                            )
                             Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { onSearch(section.query) }) {
-                                Text(stringResource(R.string.online_section_more))
+                            Row(
+                                modifier = Modifier
+                                    .clickable { onSearch(section.query) }
+                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.online_section_more),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(16.dp),
+                                )
                             }
                         }
                         DiscoverRow(rowBooks, onSelectBook)
@@ -466,93 +506,124 @@ private fun OnlineWelcome(
     }
 }
 
-/** Cover-tinted flat tonal spotlight card highlighting the lead recommendation on the Discover tab. */
+/** V4.5 Open Pure Editorial spotlight — zero grey box, whisper-soft cover tint, 1:1 graphic artwork. */
 @Composable
 private fun FeaturedDiscoverSpotlight(
     book: FqSearchBook,
     onClick: () -> Unit,
 ) {
     val dark = LocalAppDarkTheme.current
-    val accent = rememberCoverAccent(book.displayCoverUrl)
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = accent.copy(alpha = if (dark) 0.18f else 0.08f),
-        modifier = Modifier.fillMaxWidth(),
+    val coverAccent = rememberCoverAccent(book.displayCoverUrl)
+    val coverShape = RoundedCornerShape(CoverCorner.Grid)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0f to coverAccent.copy(alpha = if (dark) 0.14f else 0.06f),
+                    0.7f to coverAccent.copy(alpha = if (dark) 0.04f else 0.015f),
+                    1f to Color.Transparent,
+                ),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Surface(
-                shape = bookCoverShape(CoverCorner.Detail),
-                shadowElevation = if (dark) 0.dp else 3.dp,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                BookCover(
-                    title = book.title,
-                    coverPath = book.displayCoverUrl,
-                    size = 82.dp,
-                    ratio = COVER_RATIO_PORTRAIT,
-                    corner = CoverCorner.Detail,
-                    framed = true,
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    book.title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(3.dp))
-                val meta = buildList {
-                    add(book.author?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_author))
-                    book.score?.takeIf { it.isNotBlank() }?.let { add("${it}分") }
-                    add(
-                        stringResource(
-                            if (book.hasRealAudio) R.string.online_tag_human else R.string.online_badge_tts_only,
-                        ),
-                    )
-                }.joinToString(" · ")
-                Text(
-                    meta,
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "编辑精选",
+                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.4.sp),
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
-                book.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                    Spacer(Modifier.height(6.dp))
+                book.score?.takeIf { it.isNotBlank() }?.let { score ->
                     Text(
-                        desc.replace('\n', ' ').trim(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                        text = "$score 分",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.shadow(
+                        elevation = if (dark) 0.dp else 10.dp,
+                        shape = coverShape,
+                        ambientColor = coverAccent.copy(alpha = 0.26f),
+                        spotColor = coverAccent.copy(alpha = 0.30f),
+                    ),
+                ) {
+                    BookCover(
+                        title = book.title,
+                        coverPath = book.displayCoverUrl,
+                        size = 108.dp,
+                        ratio = COVER_RATIO_AUDIO,
+                        corner = CoverCorner.Grid,
+                        framed = true,
+                    )
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        book.title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = accent,
-                        contentColor = accent.contrastInk(),
-                    ) {
+                    Spacer(Modifier.height(4.dp))
+                    val meta = buildList {
+                        add(book.author?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_author))
+                        add(
+                            stringResource(
+                                if (book.hasRealAudio) R.string.online_tag_human else R.string.online_badge_tts_only,
+                            ),
+                        )
+                    }.joinToString(" · ")
+                    Text(
+                        meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    book.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            desc.replace('\n', ' ').trim(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             stringResource(R.string.online_pick_edition),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -563,23 +634,34 @@ private fun FeaturedDiscoverSpotlight(
 
 @Composable
 private fun DiscoverRow(books: List<FqSearchBook>, onSelectBook: (FqSearchBook) -> Unit) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        items(books, key = { it.bookId }) { book ->
-            Box(Modifier.width(104.dp)) {
-                BookGridTile(
-                    title = book.title,
-                    coverPath = book.displayCoverUrl,
-                    subtitle = book.author?.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.unknown_author),
-                    subtitleTag = if (book.hasRealAudio) stringResource(R.string.online_tag_human) else null,
-                    titleStyle = BookType.title.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
-                    coverElevation = 3.dp,
-                    onClick = { onSelectBook(book) },
-                    framed = true,
-                )
+        books.take(6).chunked(3).forEach { rowBooks ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                rowBooks.forEach { book ->
+                    val authorText = book.author?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_author)
+                    BookGridTile(
+                        title = book.title,
+                        coverPath = book.displayCoverUrl,
+                        subtitle = authorText,
+                        coverRatio = COVER_RATIO_AUDIO,
+                        titleStyle = BookType.title.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                        coverElevation = 2.dp,
+                        onClick = { onSelectBook(book) },
+                        framed = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                repeat(3 - rowBooks.size) {
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
     }
@@ -626,7 +708,7 @@ private fun SearchHistoryRow(
 @Composable
 private fun OnlineEmpty(query: String) {
     EmptyState(
-        icon = Icons.Default.Search,
+        icon = AppIcons.Search,
         title = stringResource(R.string.online_empty_title),
         body = stringResource(R.string.online_empty_hint, query),
         modifier = Modifier.fillMaxSize(),
@@ -635,138 +717,79 @@ private fun OnlineEmpty(query: String) {
 
 @Composable
 private fun OnlineBookCard(book: FqSearchBook, onClick: () -> Unit) {
-    val dark = LocalAppDarkTheme.current
-    val accent = rememberCoverAccent(book.displayCoverUrl)
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            BookCover(
-                title = book.title,
-                coverPath = book.displayCoverUrl,
-                size = 72.dp,
-                ratio = COVER_RATIO_PORTRAIT,
-                corner = CoverCorner.Card,
-                framed = true,
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        book.title,
-                        style = BookType.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    // Which of the two listening modes this book supports is the single
-                    // most useful thing to know before opening it.
-                    val badgeContainer = if (book.hasRealAudio) {
-                        accent.copy(alpha = if (dark) 0.20f else 0.11f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    }
-                    val badgeContent = if (book.hasRealAudio) {
-                        accent
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = badgeContainer,
-                        contentColor = badgeContent,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                if (book.hasRealAudio) Icons.Default.Headphones else Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(11.dp),
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                stringResource(
-                                    if (book.hasRealAudio) R.string.live_narration else R.string.online_badge_tts_only,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                val metaParts = buildList {
-                    add(book.author?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_author))
-                    book.category?.takeIf { it.isNotBlank() }?.let(::add)
-                    book.wordCount.takeIf { it > 0 }?.let {
-                        add(stringResource(R.string.word_count_wan, formatWordCount(it)))
-                    }
-                    book.finished?.let {
-                        add(stringResource(if (it) R.string.book_finished else R.string.book_serial))
-                    }
-                }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        BookCover(
+            title = book.title,
+            coverPath = book.displayCoverUrl,
+            size = 64.dp,
+            ratio = COVER_RATIO_AUDIO,
+            corner = 8.dp,
+            framed = true,
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    metaParts.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    book.title,
+                    style = BookType.title.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                if (book.score != null || book.listenCount > 0) {
-                    Spacer(Modifier.height(3.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        book.score?.let { score ->
-                            Icon(
-                                Icons.Default.Star,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Text(
-                                score,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = accent,
-                            )
-                        }
-                        if (book.score != null && book.listenCount > 0) {
-                            Text(
-                                " · ",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (book.listenCount > 0) {
-                            Text(
-                                stringResource(R.string.online_listen_count, formatCount(book.listenCount)),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    book.description?.replace('\n', ' ').orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                    // Reserved whether or not a blurb exists, so rows line up.
-                    minLines = 2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    text = stringResource(
+                        if (book.hasRealAudio) R.string.live_narration else R.string.online_badge_tts_only,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (book.hasRealAudio) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (book.hasRealAudio) {
+                        MaterialTheme.colorScheme.onBackground
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
                 )
             }
+            Spacer(Modifier.height(4.dp))
+            val metaParts = buildList {
+                add(book.author?.takeIf { it.isNotBlank() } ?: stringResource(R.string.unknown_author))
+                book.category?.takeIf { it.isNotBlank() }?.let(::add)
+                book.wordCount.takeIf { it > 0 }?.let {
+                    add(stringResource(R.string.word_count_wan, formatWordCount(it)))
+                }
+                book.finished?.let {
+                    add(stringResource(if (it) R.string.book_finished else R.string.book_serial))
+                }
+                book.score?.let { add("${it}分") }
+                if (book.listenCount > 0) {
+                    add(stringResource(R.string.online_listen_count, formatCount(book.listenCount)))
+                }
+            }
+            Text(
+                metaParts.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                book.description?.replace('\n', ' ').orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                minLines = 2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -792,76 +815,117 @@ private fun FqVoicePicker(
     val ttsTones = voices?.ttsTones.orEmpty()
     val recommended = voices?.recommendToneId
 
+    val dark = LocalAppDarkTheme.current
+    val coverUrl = book.displayCoverUrl ?: voices?.coverUrl
+    val coverAccent = rememberCoverAccent(coverUrl)
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (previewState.owner == previewOwner) previewState.message?.let { Text(it, Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall) }
-        Box(modifier = Modifier.fillMaxWidth().height(3.dp)) {
+        Box(modifier = Modifier.fillMaxWidth().height(2.dp)) {
             if (loading || importing) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
         }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = rememberBottomBarClearance(24.dp)),
         ) {
             item {
-                SectionCard(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.Top) {
-                        BookCover(
-                            title = book.title,
-                            coverPath = book.displayCoverUrl ?: voices?.coverUrl,
-                            size = 96.dp,
-                            ratio = COVER_RATIO_PORTRAIT,
-                            corner = CoverCorner.Detail,
-                            framed = true,
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to coverAccent.copy(alpha = if (dark) 0.15f else 0.075f),
+                                0.55f to coverAccent.copy(alpha = if (dark) 0.04f else 0.02f),
+                                1f to MaterialTheme.colorScheme.background,
+                            ),
                         )
-                        Spacer(Modifier.width(16.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                book.title,
-                                style = BookType.titleLarge,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
+                        .padding(horizontal = 24.dp, vertical = 18.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            modifier = Modifier.shadow(
+                                elevation = if (dark) 0.dp else 14.dp,
+                                shape = bookCoverShape(CoverCorner.Detail),
+                                ambientColor = coverAccent.copy(alpha = 0.28f),
+                                spotColor = coverAccent.copy(alpha = 0.34f),
+                            ),
+                        ) {
+                            BookCover(
+                                title = book.title,
+                                coverPath = coverUrl,
+                                size = 168.dp,
+                                ratio = COVER_RATIO_AUDIO,
+                                corner = CoverCorner.Detail,
+                                framed = true,
                             )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            book.title,
+                            style = BookType.titleLarge.copy(
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            book.author ?: stringResource(R.string.unknown_author),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        val metaLine = buildList {
+                            book.category?.takeIf { it.isNotBlank() }?.let(::add)
+                            if (book.wordCount > 0) {
+                                add(stringResource(R.string.word_count_wan, formatWordCount(book.wordCount)))
+                            }
+                            book.score?.let { add(stringResource(R.string.online_score, it)) }
+                        }
+                        if (metaLine.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                book.author ?: stringResource(R.string.unknown_author),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                metaLine.joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
+                                textAlign = TextAlign.Center,
                             )
-                            val metaLine = buildList {
-                                book.category?.takeIf { it.isNotBlank() }?.let(::add)
-                                if (book.wordCount > 0) {
-                                    add(stringResource(R.string.word_count_wan, formatWordCount(book.wordCount)))
-                                }
-                                book.score?.let { add(stringResource(R.string.online_score, it)) }
-                            }
-                            if (metaLine.isNotEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    metaLine.joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            book.description?.let {
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    it.replace('\n', ' '),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                        }
+                        book.description?.takeIf { it.isNotBlank() }?.let {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                it.replace('\n', ' ').trim(),
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
+                TxSectionBand()
             }
 
             item {
-                Column(Modifier.padding(top = 4.dp)) {
-                    Text(stringResource(R.string.online_tones_title), style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp)) {
+                    Text(
+                        stringResource(R.string.online_tones_title),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.2).sp,
+                        ),
+                    )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         stringResource(
                             if (audioBooks.isEmpty() && !loading) {
@@ -875,9 +939,10 @@ private fun FqVoicePicker(
                     )
                 }
             }
-            items(audioBooks, key = { it.audioBookId }) { tone ->
+            itemsIndexed(audioBooks, key = { _, it -> it.audioBookId }) { idx, tone ->
+                if (idx > 0) TxMediaHairlineDivider(startIndent = 52.dp)
                 VoiceRow(
-                    icon = Icons.Default.Headphones,
+                    icon = Icons.Outlined.Headphones,
                     title = stringResource(R.string.live_narrator),
                     subtitle = tone.title.removePrefix("主播:").trim().ifEmpty {
                         stringResource(R.string.tone_info_missing)
@@ -892,8 +957,16 @@ private fun FqVoicePicker(
 
             if (ttsTones.isNotEmpty()) {
                 item {
-                    Column(Modifier.padding(top = 8.dp)) {
-                        Text(stringResource(R.string.online_tts_title), style = MaterialTheme.typography.titleMedium)
+                    TxSectionBand(modifier = Modifier.padding(top = 8.dp))
+                    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp)) {
+                        Text(
+                            stringResource(R.string.online_tts_title),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.2).sp,
+                            ),
+                        )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             stringResource(R.string.online_tts_hint),
                             style = MaterialTheme.typography.bodySmall,
@@ -901,9 +974,10 @@ private fun FqVoicePicker(
                         )
                     }
                 }
-                items(ttsTones, key = { it.toneId }) { tone ->
+                itemsIndexed(ttsTones, key = { _, it -> it.toneId }) { idx, tone ->
+                    if (idx > 0) TxMediaHairlineDivider(startIndent = 52.dp)
                     VoiceRow(
-                        icon = if (tone.multiRole) Icons.Default.RecordVoiceOver else Icons.Default.AutoAwesome,
+                        icon = if (tone.multiRole) Icons.Outlined.RecordVoiceOver else Icons.Rounded.GraphicEq,
                         title = tone.title,
                         subtitle = tone.description ?: stringResource(R.string.online_tts_generic),
                         badge = if (tone.toneId == recommended) stringResource(R.string.online_tts_recommended) else null,
@@ -921,6 +995,7 @@ private fun FqVoicePicker(
                         stringResource(R.string.online_voices_none),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                     )
                 }
             }
@@ -939,86 +1014,73 @@ private fun VoiceRow(
     onImport: () -> Unit,
     preview: @Composable () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.secondaryContainer,
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(8.dp).size(18.dp),
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.titleSmall)
-                    if (badge != null) {
-                        Spacer(Modifier.width(6.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Default.Star,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(10.dp),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.width(2.dp))
-                                Text(
-                                    badge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
                 )
-            }
-            Spacer(Modifier.width(10.dp))
-            preview()
-            if (importing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                FilledTonalButton(
-                    onClick = onImport,
-                    enabled = enabled,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    modifier = Modifier.height(34.dp),
-                ) {
+                if (badge != null) {
                     Text(
-                        stringResource(R.string.add_to_shelf),
-                        style = MaterialTheme.typography.labelMedium,
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        preview()
+        if (importing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Button(
+                onClick = onImport,
+                enabled = enabled,
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.onBackground,
+                    contentColor = MaterialTheme.colorScheme.background,
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp),
+            ) {
+                Text(
+                    stringResource(R.string.add_to_shelf),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }

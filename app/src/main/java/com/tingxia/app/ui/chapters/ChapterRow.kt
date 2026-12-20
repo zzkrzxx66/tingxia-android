@@ -23,16 +23,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.DonutLarge
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,7 +46,13 @@ import androidx.compose.ui.unit.sp
 import com.tingxia.app.R
 import com.tingxia.app.data.model.Chapter
 import com.tingxia.app.ui.components.formatDuration
+import com.tingxia.app.ui.designsystem.TxCheckCircle
+import com.tingxia.app.ui.designsystem.TxMediaHairlineDivider
+import com.tingxia.app.ui.designsystem.TxProgressBar
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDownload
+import com.tingxia.app.ui.components.AppIcons
 
 /**
  * One chapter row, shared by the book-detail list and the player's chapter picker.
@@ -94,8 +93,8 @@ fun ChapterRow(
                 .clip(RoundedCornerShape(10.dp))
                 .background(
                     when {
-                        selected -> accent.copy(alpha = if (dark) 0.22f else 0.12f)
-                        isCurrent -> accent.copy(alpha = if (dark) 0.16f else 0.08f)
+                        selected -> MaterialTheme.colorScheme.onSurface.copy(alpha = if (dark) 0.10f else 0.055f)
+                        isCurrent -> accent.copy(alpha = if (dark) 0.12f else 0.065f)
                         else -> Color.Transparent
                     },
                 )
@@ -108,8 +107,8 @@ fun ChapterRow(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (selectionMode) {
-                    Checkbox(checked = selected, onCheckedChange = { onClick() })
-                    Spacer(Modifier.width(4.dp))
+                    TxCheckCircle(checked = selected, onCheckedChange = { onClick() })
+                    Spacer(Modifier.width(10.dp))
                 } else {
                     ChapterIndexSlot(
                         number = chapter.index + 1,
@@ -158,7 +157,7 @@ fun ChapterRow(
                             modifier = Modifier.size(32.dp),
                         ) {
                             Icon(
-                                if (chapter.isCached) Icons.Default.CloudDone else Icons.Default.CloudDownload,
+                                if (chapter.isCached) AppIcons.DownloadDone else AppIcons.Download,
                                 contentDescription = stringResource(
                                     if (chapter.isCached) R.string.delete_chapter_download else R.string.download_chapter,
                                 ),
@@ -172,7 +171,7 @@ fun ChapterRow(
                 if (!selectionMode && (completed || (inProgress && !isCurrent))) {
                     Spacer(Modifier.width(4.dp))
                     Icon(
-                        if (completed) Icons.Default.CheckCircle else Icons.Default.DonutLarge,
+                        if (completed) AppIcons.CheckCircleThin else AppIcons.ProgressArc,
                         contentDescription = stringResource(
                             if (completed) R.string.filter_completed else R.string.filter_in_progress,
                         ),
@@ -184,24 +183,18 @@ fun ChapterRow(
             // Only the live chapter can show a real percentage.
             progressFraction?.takeIf { isCurrent && it > 0f }?.let { fraction ->
                 Spacer(Modifier.height(7.dp))
-                LinearProgressIndicator(
-                    progress = { fraction.coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(999.dp)),
+                TxProgressBar(
+                    progress = fraction.coerceIn(0f, 1f),
                     color = accent,
-                    trackColor = accent.copy(alpha = 0.18f),
-                    strokeCap = StrokeCap.Round,
-                    gapSize = 0.dp,
-                    drawStopIndicator = {},
+                    trackColor = accent.copy(alpha = 0.16f),
+                    height = 2.5.dp,
                 )
             }
         }
         if (!isCurrent && !selected) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
+            TxMediaHairlineDivider(
+                startIndent = if (selectionMode) 36.dp else 46.dp,
+                endIndent = 4.dp,
             )
         }
     }

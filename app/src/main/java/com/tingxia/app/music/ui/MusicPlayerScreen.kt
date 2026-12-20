@@ -3,19 +3,10 @@ package com.tingxia.app.music.ui
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -37,36 +28,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -84,39 +57,57 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tingxia.app.music.model.*
 import com.tingxia.app.music.playback.MusicPlaybackState
 import com.tingxia.app.player.SleepTimerMode
-import com.tingxia.app.ui.player.PlayPauseGlyph
+import com.tingxia.app.ui.components.AmbientBackground
+import com.tingxia.app.ui.designsystem.TxAlertDialog
+import com.tingxia.app.ui.designsystem.TxDropdownDivider
+import com.tingxia.app.ui.designsystem.TxDropdownMenu
+import com.tingxia.app.ui.designsystem.TxDropdownMenuItem
+import com.tingxia.app.ui.designsystem.TxModalSheet
+import com.tingxia.app.ui.designsystem.TxOptionRow
+import com.tingxia.app.ui.designsystem.TxSheetActionRow
+import com.tingxia.app.ui.designsystem.TxSheetDivider
+import com.tingxia.app.ui.designsystem.TxSheetGroup
+import com.tingxia.app.ui.designsystem.TxSheetHeader
+import com.tingxia.app.ui.designsystem.TxTextField
+import com.tingxia.app.ui.player.MiniCarouselItem
 import com.tingxia.app.ui.player.PlayerSegmentedPill
 import com.tingxia.app.ui.player.PlayerSleepPopup
+import com.tingxia.app.ui.player.UnifiedCarouselMiniPlayer
 import com.tingxia.app.ui.player.rememberSmoothPositionMs
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
-import com.tingxia.app.ui.theme.TingXiaTheme
-import com.tingxia.app.ui.theme.contrastInk
 import com.tingxia.app.ui.theme.rememberCoverAccent
 import kotlinx.coroutines.delay
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.SkipNext
+import com.tingxia.app.ui.components.AppIcons
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -128,7 +119,13 @@ fun MusicPlayerScreen(
     sleepMode: SleepTimerMode = SleepTimerMode.Off,
     sleepRemainingMs: Long? = null,
     onExtendSleep: () -> Unit = {},
+    extras: MusicExtrasViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
+    val primaryInk = Color(0xFFF6F7FA)
+    val secondaryInk = Color.White.copy(alpha = 0.76f)
+    val tertiaryInk = Color.White.copy(alpha = 0.62f)
+
+    val panel by viewModel.musicExtraPanel.collectAsStateWithLifecycle()
     val state by viewModel.playback.collectAsStateWithLifecycle()
     val liked by viewModel.liked.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
@@ -140,7 +137,9 @@ fun MusicPlayerScreen(
     var lyrics by rememberSaveable { mutableStateOf(false) }
     var correction by remember { mutableStateOf(false) }
     val track by viewModel.metadata.track.collectAsStateWithLifecycle()
-    var sourceError by remember { mutableStateOf<String?>(null) }
+    var qualityDialog by remember { mutableStateOf(false) }
+    val defaultQuality by viewModel.defaultQuality.collectAsStateWithLifecycle()
+    val cellularQuality by viewModel.cellularQuality.collectAsStateWithLifecycle()
     var diagnosticsCopied by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -160,7 +159,6 @@ fun MusicPlayerScreen(
         }
     }
 
-    val uriHandler = LocalUriHandler.current
     val item = track?.takeIf { it.id == state.item?.stableId }?.item() ?: state.item
     val accent by animateColorAsState(
         targetValue = rememberCoverAccent(item?.cover),
@@ -193,80 +191,72 @@ fun MusicPlayerScreen(
         else -> null
     }
 
-    val openSourceVideo: () -> Unit = {
-        item?.let {
-            try {
-                uriHandler.openUri(it.webUrl)
-            } catch (_: Exception) {
-                sourceError = "没有可用的浏览器"
-            }
-        }
-    }
+    Scaffold(
+        containerColor = Color(0xFF0E0F12),
+        contentColor = primaryInk,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { innerPadding ->
+        androidx.compose.runtime.CompositionLocalProvider(LocalAppDarkTheme provides true) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Immersive cover-colored atmospheric stage with blurred artwork & studio depth
+            AmbientBackground(
+                coverPath = item?.cover?.takeIf { it.isNotBlank() }?.secureMusicArtworkUrl(),
+                title = item?.title ?: "音乐",
+                scrim = Color.Black.copy(alpha = 0.18f),
+                modifier = Modifier.fillMaxSize(),
+            )
 
-    TingXiaTheme(darkTheme = true, dynamicColor = false) {
-        val activeAccent = rememberCoverAccent(item?.cover)
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentColor = Color.White,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        ) { innerPadding ->
-            Box(modifier = Modifier.fillMaxSize()) {
-                MusicPlayerBackdrop(
-                    coverUrl = item?.cover.orEmpty(),
-                    title = item?.title ?: "音乐",
-                    accent = accent,
-                    modifier = Modifier.fillMaxSize(),
-                )
-
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = innerPadding.calculateBottomPadding())
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                var dismissDrag by remember { mutableFloatStateOf(0f) }
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = innerPadding.calculateBottomPadding())
-                        .statusBarsPadding()
-                        .navigationBarsPadding(),
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragStart = { dismissDrag = 0f },
+                                onVerticalDrag = { _, dragAmount -> dismissDrag += dragAmount },
+                                onDragEnd = {
+                                    if (dismissDrag > 36.dp.toPx()) onBack()
+                                    dismissDrag = 0f
+                                },
+                            )
+                        },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Clean modal top bar with grabber + contextual source label & collapse affordance
-                    var dismissDrag by remember { mutableFloatStateOf(0f) }
-                    Column(
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 10.dp, bottom = 4.dp)
+                            .size(width = 34.dp, height = 3.5.dp)
+                            .clip(CircleShape)
+                            .background(primaryInk.copy(alpha = 0.16f)),
+                    )
+                    // Clean bare top bar: collapse chevron · bare typographic 封面/歌词 · bare quality tap
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .pointerInput(Unit) {
-                                detectVerticalDragGestures(
-                                    onDragStart = { dismissDrag = 0f },
-                                    onVerticalDrag = { _, dragAmount -> dismissDrag += dragAmount },
-                                    onDragEnd = {
-                                        if (dismissDrag > 36.dp.toPx()) onBack()
-                                        dismissDrag = 0f
-                                    },
-                                )
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
                     ) {
-                        Box(
+                        IconButton(
+                            onClick = onBack,
                             modifier = Modifier
-                                .padding(top = 6.dp, bottom = 2.dp)
-                                .size(width = 36.dp, height = 4.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.24f)),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .align(Alignment.CenterStart)
+                                .size(40.dp),
                         ) {
-                            IconButton(
-                                onClick = onBack,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "收起播放器",
-                                    tint = Color.White.copy(alpha = 0.85f),
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
+                            Icon(
+                                Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "收起播放器",
+                                tint = primaryInk,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Box(modifier = Modifier.align(Alignment.Center)) {
                             if (item != null && state.hasMedia) {
                                 PlayerSegmentedPill(
                                     leftLabel = "封面",
@@ -277,154 +267,277 @@ fun MusicPlayerScreen(
                             } else {
                                 Text(
                                     text = "正在播放",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = Color.White.copy(alpha = 0.70f),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = secondaryInk,
                                     maxLines = 1,
                                 )
                             }
-                            Spacer(Modifier.weight(1f))
-                            Spacer(Modifier.size(40.dp))
                         }
-                    }
-
-                    if (item == null || !state.hasMedia) {
-                        Column(
+                        val qualityEnabled = item != null &&
+                            item.platform != MusicPlatform.LOCAL &&
+                            state.hasMedia &&
+                            !state.qualitySwitching
+                        val qualityText = if (item?.platform == MusicPlatform.LOCAL) {
+                            "本地"
+                        } else if (state.qualitySwitching) {
+                            "切换中"
+                        } else {
+                            MusicQuality.fromKey(state.requestedQuality ?: defaultQuality)?.label ?: "音质"
+                        }
+                        Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+                                .align(Alignment.CenterEnd)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = qualityEnabled,
+                                ) { qualityDialog = true }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            if (state.isPreparing) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(32.dp),
-                                )
-                                Spacer(Modifier.height(16.dp))
-                            }
                             Text(
-                                text = if (state.isPreparing) "正在准备音乐…" else "暂未播放音乐",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White.copy(alpha = 0.90f),
+                                text = qualityText,
+                                color = if (qualityEnabled) secondaryInk else tertiaryInk,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
                             )
-                            state.error?.let {
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = it,
-                                    color = Color(0xFFFFB4AB),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            TextButton(onClick = onBack) {
-                                Text("返回资料库", color = Color.White)
-                            }
                         }
-                    } else {
-                        MusicPlayerContent(
-                            viewModel = viewModel,
-                            state = state,
-                            item = item,
-                            liked = item.stableId in liked,
-                            lyrics = lyrics,
-                            onLyrics = { lyrics = it },
-                            lyricFontSize = lyricFontSize,
-                            accent = activeAccent,
-                            sleepActive = sleepActive,
-                            sleepShortLabel = sleepShortLabel,
-                            sleepAccessibilityLabel = sleepLabel,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            onCorrect = { correction = true },
-                            onAddToPlaylist = { playlist = true },
-                            onSource = openSourceVideo,
-                            onSleep = { sleep = true },
-                            onQueue = { queue = true },
-                            onCopyDiagnostics = copyDiagnostics,
-                            diagnosticsCopied = diagnosticsCopied,
-                        )
                     }
                 }
 
-                PlayerSleepPopup(
-                    visible = sleep,
-                    sleepRemainingMs = sleepRemainingMs,
-                    sleepMode = sleepMode,
-                    bottomOffsetDp = 72f,
-                    onSleepMinutes = { minutes -> onSleep(minutes) },
-                    onSleepEndOfChapter = { onSleep(-1) },
-                    onExtendSleep = onExtendSleep,
-                    onCustomDuration = { customSleepDialog = true },
-                    onDismiss = { sleep = false },
-                    endOfItemLabel = "本曲结束",
-                    endOfItemStatusLabel = "本曲播完后暂停",
-                )
-            }
-        }
-
-        if (queue) {
-            MusicQueueSheet(state = state, viewModel = viewModel) { queue = false }
-        }
-        if (correction && item != null) {
-            MusicMetadataSheet(
-                viewModel = viewModel,
-                lyricFontSize = lyricFontSize,
-                onLyricFontSizeChange = onLyricFontSizeChange,
-                onDismiss = { correction = false },
-            )
-        }
-        if (playlist && item != null) {
-            PlaylistPicker(playlists, { playlist = false }) {
-                viewModel.addToPlaylist(it, item)
-                playlist = false
-            }
-        }
-        if (customSleepDialog) {
-            val parsed = customSleepMinutes.toIntOrNull()
-            val valid = parsed != null && parsed in 1..1440
-            AlertDialog(
-                onDismissRequest = { customSleepDialog = false },
-                title = { Text("自定义睡眠定时") },
-                text = {
-                    OutlinedTextField(
-                        value = customSleepMinutes,
-                        onValueChange = { v -> if (v.all(Char::isDigit)) customSleepMinutes = v.take(4) },
-                        label = { Text("分钟（1–1440）") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        isError = customSleepMinutes.isNotEmpty() && !valid,
+                if (item == null || !state.hasMedia) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        if (state.isPreparing) {
+                            CircularProgressIndicator(
+                                color = primaryInk,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(32.dp),
+                            )
+                            Spacer(Modifier.height(16.dp))
+                        }
+                        Text(
+                            text = if (state.isPreparing) "正在准备音乐…" else "暂未播放音乐",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = primaryInk,
+                        )
+                        state.error?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = it,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        TextButton(onClick = onBack) {
+                            Text("返回资料库", color = primaryInk)
+                        }
+                    }
+                } else {
+                    MusicPlayerContent(
+                        viewModel = viewModel,
+                        state = state,
+                        item = item,
+                        liked = item.stableId in liked,
+                        lyrics = lyrics,
+                        onLyrics = { lyrics = it },
+                        lyricFontSize = lyricFontSize,
+                        accent = accent,
+                        sleepActive = sleepActive,
+                        sleepShortLabel = sleepShortLabel,
+                        sleepAccessibilityLabel = sleepLabel,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        onCorrect = { correction = true },
+                        onAddToPlaylist = { playlist = true },
+                        onSleep = { sleep = true },
+                        onQueue = { queue = true },
+                        onCopyDiagnostics = copyDiagnostics,
+                        diagnosticsCopied = diagnosticsCopied,
                     )
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = valid,
-                        onClick = {
-                            if (parsed != null) onSleep(parsed)
-                            customSleepDialog = false
-                        },
-                    ) { Text("开始") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { customSleepDialog = false }) { Text("取消") }
-                },
+                }
+            }
+
+            PlayerSleepPopup(
+                visible = sleep,
+                sleepRemainingMs = sleepRemainingMs,
+                sleepMode = sleepMode,
+                bottomOffsetDp = 72f,
+                onSleepMinutes = { minutes -> onSleep(minutes) },
+                onSleepEndOfChapter = { onSleep(-1) },
+                onExtendSleep = onExtendSleep,
+                onCustomDuration = { customSleepDialog = true },
+                onDismiss = { sleep = false },
+                endOfItemLabel = "本曲结束",
+                endOfItemStatusLabel = "本曲播完后暂停",
             )
         }
-        sourceError?.let { error ->
-            AlertDialog(
-                onDismissRequest = { sourceError = null },
-                text = { Text(error) },
-                confirmButton = {
-                    TextButton(onClick = { sourceError = null }) { Text("知道了") }
-                },
+        }
+    }
+
+    if (queue) {
+        MusicQueueSheet(state = state, viewModel = viewModel) { queue = false }
+    }
+    if (correction && item != null) {
+        MusicMetadataSheet(
+            viewModel = viewModel,
+            lyricFontSize = lyricFontSize,
+            onLyricFontSizeChange = onLyricFontSizeChange,
+            onDismiss = { correction = false },
+        )
+    }
+    if (playlist && item != null) {
+        PlaylistPicker(playlists, { playlist = false }) {
+            viewModel.addToPlaylist(it, item)
+            playlist = false
+        }
+    }
+    if (customSleepDialog) {
+        val parsed = customSleepMinutes.toIntOrNull()
+        val valid = parsed != null && parsed in 1..1440
+        TxAlertDialog(
+            onDismissRequest = { customSleepDialog = false },
+            title = { Text("自定义睡眠定时") },
+            text = {
+                TxTextField(
+                    value = customSleepMinutes,
+                    onValueChange = { v -> if (v.all(Char::isDigit)) customSleepMinutes = v.take(4) },
+                    label = "分钟（1–1440）",
+                    placeholder = "例如 20",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    isError = customSleepMinutes.isNotEmpty() && !valid,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = valid,
+                    onClick = {
+                        if (parsed != null) onSleep(parsed)
+                        customSleepDialog = false
+                    },
+                ) { Text("开始") }
+            },
+            dismissButton = {
+                TextButton(onClick = { customSleepDialog = false }) { Text("取消") }
+            },
+        )
+    }
+    if (panel == "audio") MusicAudioToolsSheet(onDismiss = { viewModel.openExtraPanel(null) })
+    if (panel == "download" && item != null) MusicDownloadQualitySheet(listOf(item), viewModel) { viewModel.openExtraPanel(null) }
+    if (panel in listOf("lyrics", "comments") && item != null) MusicExtrasSheet(panel!!, extras, item.title) { viewModel.openExtraPanel(null) }
+    if (qualityDialog && item != null) {
+        val advertised = item.advertisedQualities()
+        val selected = state.requestedQuality ?: defaultQuality
+        val options = (advertised.ifEmpty {
+            listOf(
+                MusicQuality.LOW,
+                MusicQuality.STANDARD,
+                MusicQuality.HIGH,
+                MusicQuality.LOSSLESS,
             )
+        } + listOfNotNull(MusicQuality.fromKey(selected)))
+            .distinct().sortedByDescending { it.rank }
+        com.tingxia.app.ui.designsystem.TxModalSheet(
+            onDismissRequest = { qualityDialog = false },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 18.dp, end = 18.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val wifiQualityLabel = MusicQuality.fromKey(defaultQuality)?.label ?: defaultQuality
+                val cellularQualityLabel = MusicQuality.fromKey(cellularQuality)?.label ?: cellularQuality
+                val networkDefaultMeta = "Wi-Fi 默认：$wifiQualityLabel · 移动网络：$cellularQualityLabel"
+                val formatMeta = buildList {
+                    add("当前歌曲最高 ${item.highestQualityLabel}")
+                    state.actualAudioFormat?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }.joinToString(" · ")
+                TxSheetHeader(
+                    title = "播放音质",
+                    subtitle = networkDefaultMeta,
+                    onClose = { qualityDialog = false },
+                )
+                Text(
+                    text = formatMeta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 2.dp),
+                )
+                state.qualityError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (state.qualitySwitching) {
+                    Text("正在切换音质…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                TxSheetGroup {
+                    options.forEachIndexed { idx, option ->
+                        if (idx > 0) TxSheetDivider(startIndent = 14.dp)
+                        TxOptionRow(
+                            title = option.label,
+                            subtitle = when {
+                                option.key == selected && !state.actualAudioFormat.isNullOrBlank() -> "当前播放 · ${state.actualAudioFormat}"
+                                option == options.first() && advertised.isNotEmpty() -> "当前歌曲最高可用档位"
+                                else -> null
+                            },
+                            selected = selected == option.key,
+                            enabled = !state.qualitySwitching,
+                            onClick = {
+                                viewModel.switchQuality(option.key)
+                                qualityDialog = false
+                            },
+                        )
+                    }
+                }
+                var cellularMenuExpanded by remember { mutableStateOf(false) }
+                TxSheetGroup {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        TxSheetActionRow(
+                            icon = Icons.Rounded.SignalCellularAlt,
+                            title = "移动网络默认音质",
+                            trailingText = cellularQualityLabel,
+                            onClick = { cellularMenuExpanded = true },
+                        )
+                        TxDropdownMenu(
+                            expanded = cellularMenuExpanded,
+                            onDismissRequest = { cellularMenuExpanded = false },
+                        ) {
+                            NETWORK_QUALITY_OPTIONS.forEach { option ->
+                                TxDropdownMenuItem(
+                                    text = option.label,
+                                    selected = cellularQuality == option.key,
+                                    onClick = {
+                                        cellularMenuExpanded = false
+                                        viewModel.setCellularQuality(option.key)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 /**
- * Subtle circular `•••` menu button shared between Cover track header and Lyrics top strip.
+ * Bare `•••` menu button shared between Cover track header and Lyrics top strip (zero grey disc).
  */
 @Composable
 internal fun MusicPlayerMoreMenuButton(
@@ -432,55 +545,85 @@ internal fun MusicPlayerMoreMenuButton(
     diagnosticsCopied: Boolean,
     onOpenMetadata: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onOpenSource: () -> Unit,
     onRetrySource: () -> Unit,
     onCopyDiagnostics: () -> Unit,
+    onDownload: (() -> Unit)? = null,
+    onComments: (() -> Unit)? = null,
+    onLyricSearch: (() -> Unit)? = null,
+    onAudio: (() -> Unit)? = null,
 ) {
+    val isDark = LocalAppDarkTheme.current
+    val iconTint = if (isDark) Color.White.copy(alpha = 0.80f) else Color(0xFF686D76)
     var expanded by remember { mutableStateOf(false) }
     Box {
-        Surface(
+        IconButton(
             onClick = { expanded = true },
-            shape = CircleShape,
-            color = Color.White.copy(alpha = 0.10f),
-            modifier = Modifier.size(32.dp),
+            modifier = Modifier.size(36.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Default.MoreHoriz,
-                    contentDescription = "更多操作",
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = "更多操作",
+                tint = iconTint,
+                modifier = Modifier.size(20.dp),
+            )
         }
-        DropdownMenu(
+        TxDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
-            DropdownMenuItem(
-                text = { Text("歌词与封面") },
-                leadingIcon = { Icon(Icons.Default.Lyrics, contentDescription = null) },
+            val hasExtras = onAudio != null || onDownload != null || onComments != null || onLyricSearch != null
+            onAudio?.let { action ->
+                TxDropdownMenuItem(
+                    text = "音效与桌面歌词",
+                    leadingIcon = Icons.Rounded.Equalizer,
+                    onClick = { expanded = false; action() },
+                )
+            }
+            onDownload?.let { action ->
+                TxDropdownMenuItem(
+                    text = "下载歌曲",
+                    leadingIcon = AppIcons.Download,
+                    enabled = hasMedia,
+                    onClick = { expanded = false; action() },
+                )
+            }
+            onComments?.let { action ->
+                TxDropdownMenuItem(
+                    text = "歌曲评论",
+                    leadingIcon = Icons.Outlined.Forum,
+                    enabled = hasMedia,
+                    onClick = { expanded = false; action() },
+                )
+            }
+            onLyricSearch?.let { action ->
+                TxDropdownMenuItem(
+                    text = "从其他来源选歌词",
+                    leadingIcon = AppIcons.Search,
+                    enabled = hasMedia,
+                    onClick = { expanded = false; action() },
+                )
+            }
+            if (hasExtras) TxDropdownDivider()
+            TxDropdownMenuItem(
+                text = "歌词与封面",
+                leadingIcon = AppIcons.LyricsLines,
                 onClick = { expanded = false; onOpenMetadata() },
             )
-            DropdownMenuItem(
-                text = { Text("加入歌单") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
+            TxDropdownMenuItem(
+                text = "加入歌单",
+                leadingIcon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                 onClick = { expanded = false; onAddToPlaylist() },
             )
-            DropdownMenuItem(
-                text = { Text("打开原视频") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
-                onClick = { expanded = false; onOpenSource() },
-            )
-            DropdownMenuItem(
-                text = { Text("重新解析音源") },
-                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+            TxDropdownDivider()
+            TxDropdownMenuItem(
+                text = "重新解析音源",
+                leadingIcon = Icons.Rounded.Refresh,
                 onClick = { expanded = false; onRetrySource() },
                 enabled = hasMedia,
             )
-            DropdownMenuItem(
-                text = { Text(if (diagnosticsCopied) "诊断已复制" else "复制播放诊断") },
-                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+            TxDropdownMenuItem(
+                text = if (diagnosticsCopied) "诊断已复制" else "复制播放诊断",
+                leadingIcon = Icons.Outlined.ContentCopy,
                 onClick = { expanded = false; onCopyDiagnostics() },
             )
         }
@@ -488,7 +631,7 @@ internal fun MusicPlayerMoreMenuButton(
 }
 
 /**
- * Dark Up-Next Queue Sheet with flush borderless rows and inline playback mode controls.
+ * Theme-aware Up-Next Queue Sheet with flush borderless rows and inline playback mode controls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -497,6 +640,7 @@ private fun MusicQueueSheet(
     viewModel: MusicViewModel,
     onDismiss: () -> Unit,
 ) {
+    val isDark = LocalAppDarkTheme.current
     val listState = rememberLazyListState()
     val currentIdx = remember(state.queue, state.currentId) {
         state.queue.indexOfFirst { it.id == state.currentId }
@@ -507,47 +651,38 @@ private fun MusicQueueSheet(
         }
     }
 
-    ModalBottomSheet(
+    TxModalSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        DarkSheetSystemBars()
+        if (isDark) DarkSheetSystemBars()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "待播清单",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "共 ${state.queue.size} 首",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        viewModel.clearQueue()
-                        onDismiss()
-                    },
-                ) {
-                    Icon(
-                        Icons.Default.DeleteSweep,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("清空")
-                }
-            }
+            TxSheetHeader(
+                title = "待播清单",
+                subtitle = "共 ${state.queue.size} 首",
+                trailing = {
+                    TextButton(
+                        onClick = {
+                            viewModel.clearQueue()
+                            onDismiss()
+                        },
+                    ) {
+                        Icon(
+                            Icons.Outlined.DeleteSweep,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("清空")
+                    }
+                },
+                onClose = onDismiss,
+            )
 
             Spacer(Modifier.height(12.dp))
 
@@ -556,14 +691,14 @@ private fun MusicQueueSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 QueueModeChip(
-                    icon = if (state.repeatMode == 1) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                    icon = if (state.repeatMode == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                     label = repeatLabel(state.repeatMode),
                     active = state.repeatMode != 0,
                     onClick = viewModel::cycleRepeat,
                     modifier = Modifier.weight(1f),
                 )
                 QueueModeChip(
-                    icon = Icons.Default.Shuffle,
+                    icon = Icons.Rounded.Shuffle,
                     label = if (state.shuffleEnabled) "随机播放 · 开" else "随机播放",
                     active = state.shuffleEnabled,
                     onClick = viewModel::shuffle,
@@ -634,28 +769,30 @@ private fun MusicQueueSheet(
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    Icons.Default.MoreHoriz,
+                                    Icons.Rounded.MoreHoriz,
                                     contentDescription = "队列第 ${index + 1} 首的操作",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("上移") },
-                                    leadingIcon = { Icon(Icons.Default.ArrowUpward, contentDescription = null) },
+                            TxDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                TxDropdownMenuItem(
+                                    text = "上移",
+                                    leadingIcon = Icons.Rounded.ArrowUpward,
                                     enabled = index > 0,
                                     onClick = { menu = false; viewModel.move(entry.id, -1) },
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("下移") },
-                                    leadingIcon = { Icon(Icons.Default.ArrowDownward, contentDescription = null) },
+                                TxDropdownMenuItem(
+                                    text = "下移",
+                                    leadingIcon = Icons.Rounded.ArrowDownward,
                                     enabled = index < state.queue.lastIndex,
                                     onClick = { menu = false; viewModel.move(entry.id, 1) },
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("移出清单") },
-                                    leadingIcon = { Icon(Icons.Default.Close, contentDescription = null) },
+                                TxDropdownDivider()
+                                TxDropdownMenuItem(
+                                    text = "移出清单",
+                                    leadingIcon = Icons.Rounded.Close,
+                                    destructive = true,
                                     onClick = { menu = false; viewModel.remove(entry.id) },
                                 )
                             }
@@ -710,7 +847,8 @@ private fun QueueModeChip(
 }
 
 /**
- * Cover-tinted floating Music Mini Player capsule unified with [com.tingxia.app.ui.player.MiniPlayerBar].
+ * Flush Music Mini Player unified with [com.tingxia.app.ui.player.MiniPlayerBar],
+ * featuring carousel horizontal track-peek swiping and an anchored hairline progress edge.
  */
 @Composable
 fun MusicMiniPlayer(
@@ -723,199 +861,94 @@ fun MusicMiniPlayer(
     onPrevious: (() -> Unit)? = null,
 ) {
     val item = state.item ?: return
-    val haptics = LocalHapticFeedback.current
-    val dark = LocalAppDarkTheme.current
-    val accent by animateColorAsState(
-        targetValue = rememberCoverAccent(item.cover),
-        animationSpec = tween(400),
-        label = "musicMiniAccent",
-    )
-    val baseSurface = if (dark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-    val containerColor = lerp(baseSurface, accent, if (dark) 0.20f else 0.11f)
-    val playDiscInk = accent.contrastInk()
-    val progressColor = accent
-    val trackColor = accent.copy(alpha = if (dark) 0.22f else 0.16f)
     val smoothPosition = rememberSmoothPositionMs(
         targetMs = state.positionMs,
         animate = state.isPlaying,
     )
-
-    var swipeDrag by remember { mutableFloatStateOf(0f) }
-    var verticalDrag by remember { mutableFloatStateOf(0f) }
-
-    Surface(
-        color = containerColor,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(15.dp),
-        tonalElevation = 0.dp,
-        shadowElevation = if (dark) 8.dp else 5.dp,
-        border = BorderStroke(0.75.dp, accent.copy(alpha = if (dark) 0.30f else 0.22f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .pointerInput(state.canNext, state.canPrevious) {
-                detectHorizontalDragGestures(
-                    onDragStart = { swipeDrag = 0f },
-                    onHorizontalDrag = { _, dragAmount -> swipeDrag += dragAmount },
-                    onDragEnd = {
-                        val threshold = 56.dp.toPx()
-                        if (swipeDrag < -threshold && state.canNext) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onNext()
-                        } else if (swipeDrag > threshold && state.canPrevious && onPrevious != null) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onPrevious()
-                        }
-                        swipeDrag = 0f
-                    },
-                )
-            }
-            .pointerInput(onOpen) {
-                detectVerticalDragGestures(
-                    onDragStart = { verticalDrag = 0f },
-                    onVerticalDrag = { _, dragAmount -> verticalDrag += dragAmount },
-                    onDragEnd = {
-                        if (verticalDrag < -32.dp.toPx()) onOpen()
-                        verticalDrag = 0f
-                    },
-                )
-            }
-            .clickable(onClick = onOpen),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MusicArt(
-                    item = item,
-                    corner = 7.dp,
-                    modifier = Modifier.size(40.dp),
-                )
-                Spacer(Modifier.width(11.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    AnimatedContent(
-                        targetState = when {
-                            state.error != null -> state.error
-                            state.isPreparing -> "正在解析音源…"
-                            else -> item.artist.ifBlank { "未知艺术家" }
-                        },
-                        transitionSpec = {
-                            (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 })
-                                .togetherWith(fadeOut(tween(120)) + slideOutVertically(tween(160)) { -it / 3 })
-                        },
-                        label = "musicMiniSubtitle",
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { line ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (state.isPlaying && !state.isPreparing && state.error == null) {
-                                AnimatedEqualizerBars(
-                                    isPlaying = true,
-                                    color = accent,
-                                    modifier = Modifier
-                                        .padding(end = 5.dp)
-                                        .size(11.dp),
-                                )
-                            }
-                            Text(
-                                text = line,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (state.error != null) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clickable(onClick = onToggle),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = accent,
-                        contentColor = playDiscInk,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Crossfade(targetState = state.isPreparing, animationSpec = tween(180), label = "musicMiniBusy") { busy ->
-                                if (busy) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = playDiscInk,
-                                        strokeCap = StrokeCap.Round,
-                                    )
-                                } else {
-                                    PlayPauseGlyph(
-                                        isPlaying = state.isPlaying,
-                                        tint = playDiscInk,
-                                        size = 22.dp,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = onNext,
-                    enabled = state.canNext,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        Icons.Default.SkipNext,
-                        contentDescription = "下一首",
-                        tint = MaterialTheme.colorScheme.onSurface.copy(
-                            alpha = if (state.canNext) 1f else 0.35f,
-                        ),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(trackColor)
-                    .drawWithContent {
-                        drawContent()
-                        val fraction = if (state.durationMs > 0) {
-                            (smoothPosition.value / state.durationMs).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        if (fraction > 0f) {
-                            drawRect(
-                                color = progressColor,
-                                topLeft = Offset.Zero,
-                                size = Size(size.width * fraction, size.height),
-                            )
-                        }
-                    },
-            )
+    val queue = state.queue
+    val currentIndex = remember(queue, state.currentId, item.stableId) {
+        val targetId = state.currentId ?: item.stableId
+        queue.indexOfFirst { it.id == targetId }
+    }
+    val prevItem = remember(queue, currentIndex, state.canPrevious, state.repeatMode) {
+        if (!state.canPrevious || queue.size <= 1 || currentIndex < 0) null
+        else {
+            val idx = if (currentIndex > 0) currentIndex - 1
+            else if (state.repeatMode == 2) queue.lastIndex else -1
+            queue.getOrNull(idx)?.item
         }
     }
+    val nextItem = remember(queue, currentIndex, state.canNext, state.repeatMode) {
+        if (!state.canNext || queue.size <= 1 || currentIndex < 0) null
+        else {
+            val idx = if (currentIndex + 1 < queue.size) currentIndex + 1
+            else if (state.repeatMode == 2) 0 else -1
+            queue.getOrNull(idx)?.item
+        }
+    }
+    val artByKey = remember(item, prevItem, nextItem) {
+        buildMap {
+            put("music:${item.stableId}", item)
+            prevItem?.let { put("music:${it.stableId}", it) }
+            nextItem?.let { put("music:${it.stableId}", it) }
+        }
+    }
+    val subtitle = when {
+        state.isPreparing -> "正在解析音源…"
+        else -> item.artist.ifBlank { "未知艺术家" }
+    }
+    val currentCarousel = MiniCarouselItem(
+        key = "music:${item.stableId}",
+        title = item.title,
+        subtitle = subtitle,
+        coverPath = item.cover,
+        error = state.error,
+    )
+    val prevCarousel = prevItem?.let {
+        MiniCarouselItem(
+            key = "music:${it.stableId}",
+            title = it.title,
+            subtitle = it.artist.ifBlank { "未知艺术家" },
+            coverPath = it.cover,
+        )
+    }
+    val nextCarousel = nextItem?.let {
+        MiniCarouselItem(
+            key = "music:${it.stableId}",
+            title = it.title,
+            subtitle = it.artist.ifBlank { "未知艺术家" },
+            coverPath = it.cover,
+        )
+    }
+    val durationMs = state.durationMs
+
+    UnifiedCarouselMiniPlayer(
+        item = currentCarousel,
+        previousItem = prevCarousel,
+        nextItem = nextCarousel,
+        isPlaying = state.isPlaying,
+        isBusy = state.isPreparing,
+        isRetry = state.error != null,
+        progressProvider = {
+            if (durationMs > 0L) (smoothPosition.value / durationMs.toFloat()).coerceIn(0f, 1f) else null
+        },
+        onOpen = onOpen,
+        onToggle = onToggle,
+        onNext = onNext.takeIf { state.canNext },
+        onPrevious = onPrevious?.takeIf { state.canPrevious },
+        trailingIcon = Icons.Rounded.SkipNext,
+        trailingContentDescription = "下一首",
+        trailingEnabled = state.canNext,
+        onTrailingClick = onNext,
+        coverSlot = { slot ->
+            val music = artByKey[slot.key] ?: item
+            MusicArt(
+                item = music,
+                corner = 6.dp,
+                modifier = Modifier.size(38.dp),
+            )
+        },
+    )
 }
 
 internal fun repeatLabel(mode: Int) = when (mode) {

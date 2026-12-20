@@ -2,6 +2,7 @@ package com.tingxia.app.player
 
 import com.tingxia.app.data.db.ChapterCacheEntry
 import com.tingxia.app.data.remote.FqEndpoints
+import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -16,7 +17,11 @@ internal class CacheStatusSynchronizer(
 
     suspend fun refresh() = mutex.withLock {
         entries().forEach { entry ->
-            val key = FqEndpoints.cacheKey(entry.audioBookId, entry.itemId, entry.toneId)
+            val key = if (entry.sourceType == XimalayaEndpoints.SOURCE_TYPE) {
+                XimalayaEndpoints.cacheKey(entry.audioBookId, entry.itemId)
+            } else {
+                FqEndpoints.cacheKey(entry.audioBookId, entry.itemId, entry.toneId)
+            }
             val cached = isFullyCached(key) && isProtected(key)
             if (cached != entry.isCached) update(entry, cached)
         }

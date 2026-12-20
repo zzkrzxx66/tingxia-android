@@ -1,6 +1,7 @@
 package com.tingxia.app.data.remote
 
 import com.tingxia.app.BuildConfig
+import com.tingxia.app.data.remote.ximalaya.XimalayaPublicApi
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -16,4 +17,8 @@ object FqNovelModule {
         baseUrl = BuildConfig.FQ_BASE_URL,
         apiToken = BuildConfig.FQ_API_TOKEN,
     )
+
+    @Provides
+    @Singleton
+    fun provideXimalayaPublicApi(): XimalayaPublicApi = XimalayaPublicApi()
 }

@@ -4,7 +4,7 @@ import com.tingxia.app.data.db.BookmarkEntity
 import com.tingxia.app.data.db.BookEntity
 import com.tingxia.app.data.db.ChapterEntity
 
-enum class BookSourceType { LOCAL, FQNOVEL }
+enum class BookSourceType { LOCAL, FQNOVEL, XIMALAYA }
 
 data class Book(
     val id: Long,
@@ -44,10 +44,12 @@ data class Book(
     val remoteNewChapterCount: Int = 0,
 ) {
     val isRemote: Boolean get() = sourceType != BookSourceType.LOCAL
+    val isFqNovel: Boolean get() = sourceType == BookSourceType.FQNOVEL
+    val isXimalaya: Boolean get() = sourceType == BookSourceType.XIMALAYA
 
     /** Online book read by a synthesized voice rather than a narrated edition. */
     val isTtsVoice: Boolean
-        get() = isRemote && (remoteToneId?.takeIf { it.isNotBlank() } ?: "0") != "0"
+        get() = isFqNovel && (remoteToneId?.takeIf { it.isNotBlank() } ?: "0") != "0"
 
     /** Chapters appended by an update check and not yet opened. */
     val hasUnseenChapters: Boolean get() = remoteNewChapterCount > 0

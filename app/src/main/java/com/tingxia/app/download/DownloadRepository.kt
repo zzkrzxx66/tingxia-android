@@ -9,11 +9,18 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.work.*
+import com.tingxia.app.data.model.BookSourceType
 import com.tingxia.app.data.remote.*
+import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
+import com.tingxia.app.data.remote.ximalaya.XimalayaPaidTrackException
 import com.tingxia.app.data.repo.BookRepository
+import com.tingxia.app.data.repo.ChapterTextRepository
 import com.tingxia.app.player.CacheManager
 import com.tingxia.app.player.cancellableIo
+import com.tingxia.app.ximalaya.XimalayaErrorMapper
+import com.tingxia.app.ximalaya.XimalayaSessionManager
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.marckuku.listentime.core.model.XmlyException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -28,7 +35,9 @@ class DownloadRepository @Inject constructor(
     private val dao: DownloadDao,
     private val books: BookRepository,
     private val cache: CacheManager,
+    private val fqPlayInfoResolver: com.tingxia.app.player.FqPlayInfoResolver,
     private val api: FqNovelApi,
+    private val ximalayaSession: XimalayaSessionManager,
     private val textStore: OfflineTextStore,
     private val preferences: com.tingxia.app.data.repo.MediaPreferencesRepository,
 ) {
@@ -74,13 +83,29 @@ class DownloadRepository @Inject constructor(
         val chapterMaps = mutableMapOf<Long, Map<String?, com.tingxia.app.data.model.Chapter>>()
         for (key in cache.protectedKeys()) {
             if (key in existing) continue
-            val parts = key.removePrefix("fqnovel_").split('_')
-            val valid = key.startsWith("fqnovel_") && parts.size in 2..3 && parts.all { it.all(Char::isDigit) && it.isNotEmpty() }
-            val audioId = if (valid) parts.first() else ""
-            val tone = if (valid && parts.size == 3) parts[1] else "0"
-            val itemId = if (valid) parts.last() else ""
-            val book = remoteBooks.firstOrNull { it.remoteAudioBookId == audioId && FqEndpoints.normalizeTone(it.remoteToneId) == tone }
-                ?: remoteBooks.firstOrNull { it.remoteAudioBookId == audioId }
+            val xmly = XimalayaEndpoints.parseCacheKey(key)
+            val fqParts = key.removePrefix("fqnovel_").split('_')
+            val fqValid = key.startsWith("fqnovel_") && fqParts.size in 2..3 && fqParts.all { it.all(Char::isDigit) && it.isNotEmpty() }
+            val audioId = when {
+                xmly != null -> xmly.first
+                fqValid -> fqParts.first()
+                else -> ""
+            }
+            val tone = when {
+                xmly != null -> "0"
+                fqValid && fqParts.size == 3 -> fqParts[1]
+                else -> "0"
+            }
+            val itemId = when {
+                xmly != null -> xmly.second
+                fqValid -> fqParts.last()
+                else -> ""
+            }
+            val book = when {
+                xmly != null -> remoteBooks.firstOrNull { it.sourceType == BookSourceType.XIMALAYA && it.remoteAudioBookId == audioId }
+                else -> remoteBooks.firstOrNull { it.sourceType == BookSourceType.FQNOVEL && it.remoteAudioBookId == audioId && FqEndpoints.normalizeTone(it.remoteToneId) == tone }
+                    ?: remoteBooks.firstOrNull { it.remoteAudioBookId == audioId }
+            }
             val chapter = book?.let {
                 val chapters = chapterMaps[it.id] ?: books.getChapters(it.id).associateBy { ch -> ch.remoteItemId }.also { map -> chapterMaps[it.id] = map }
                 chapters[itemId]
@@ -107,8 +132,9 @@ class DownloadRepository @Inject constructor(
             var nextOrder = maxOf(System.currentTimeMillis(), (existing.values.maxOfOrNull { it.createdAt } ?: 0L) + 1)
             withContext(NonCancellable) {
                 chapters.forEach { chapter ->
-                    val tone = FqEndpoints.normalizeTone(book.remoteToneId)
-                    val key = FqEndpoints.cacheKey(book.remoteAudioBookId.orEmpty(), chapter.remoteItemId!!, tone)
+                    val isXmly = book.sourceType == BookSourceType.XIMALAYA
+                    val tone = if (isXmly) "0" else FqEndpoints.normalizeTone(book.remoteToneId)
+                    val key = cache.cacheKeyForBookChapter(book, chapter.remoteItemId!!)
                     val previous = existing[key]
                     val row = OfflineDownload(key, book.id, chapter.id, book.title, chapter.displayTitle,
                         book.remoteAudioBookId.orEmpty(), chapter.remoteItemId, tone, saveText = saveText.value,
@@ -280,13 +306,28 @@ class DownloadRepository @Inject constructor(
 
     private suspend fun download(row: OfflineDownload) {
         try {
+            val isXmly = XimalayaEndpoints.isXimalayaCacheKey(row.key)
             if (!cache.isFullyCached(row.key)) {
                 checkSpace()
+                if (isXmly) {
+                    val chapterDurationSec = books.getChapter(row.chapterId)?.durationMs
+                        ?.takeIf { it > 0L }?.let { it / 1_000.0 } ?: 60.0
+                    ximalayaSession.prepayDownloadIfNeeded(
+                        taskId = row.key,
+                        trackId = row.itemId,
+                        fallbackDurationSeconds = chapterDurationSec,
+                    )
+                }
                 cache.pin(row.key)
                 val source = CacheDataSource.Factory().setCache(cache.cache)
-                    .setUpstreamDataSourceFactory(cache.upstreamHttpDataSourceFactory(connectTimeoutMs = 10_000, readTimeoutMs = 15_000))
+                    .setUpstreamDataSourceFactory(cache.upstreamBookDataSourceFactory(connectTimeoutMs = 10_000, readTimeoutMs = 15_000))
                     .createDataSource()
-                val spec = DataSpec.Builder().setUri(FqEndpoints.streamUrl(row.audioBookId, row.itemId, row.toneId)).setKey(row.key).build()
+                val uri = if (isXmly) {
+                    XimalayaEndpoints.streamUri(row.audioBookId, row.itemId)
+                } else {
+                    FqEndpoints.streamUrl(row.audioBookId, row.itemId, row.toneId)
+                }
+                val spec = DataSpec.Builder().setUri(uri).setKey(row.key).build()
                 var lastUpdate = 0L
                 val writer = CacheWriter(source, spec, null) { _, bytes, _ ->
                     val now = android.os.SystemClock.elapsedRealtime()
@@ -302,25 +343,34 @@ class DownloadRepository @Inject constructor(
             var textError: String? = null
             if (row.saveText && !textSaved) {
                 try {
-                    val timed = try { api.chapterTimeline(row.audioBookId, row.itemId, row.toneId, row.toneId != "0") }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { null }
-                    val timeline = timed
-                        ?: api.chapterText(row.audioBookId, row.itemId)?.let { text ->
+                    val timeline = if (isXmly) {
+                        val raw = ximalayaSession.transcript.manuscript(row.itemId)
+                            ?: error("该集暂无官方文稿")
+                        ChapterTextRepository.parseXimalayaManuscript(row.chapterTitle, raw)
+                            ?: error("该集暂无官方文稿")
+                    } else {
+                        val timed = try { api.chapterTimeline(row.audioBookId, row.itemId, row.toneId, row.toneId != "0") }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { null }
+                        timed ?: api.chapterText(row.audioBookId, row.itemId)?.let { text ->
                             FqChapterTimeline(text.title, false, text.text.lineSequence().filter { it.isNotBlank() }.mapIndexed { i, s ->
                                 FqTimelineParagraph(i, i, i == 0, s)
                             }.toList(), emptyList())
                         } ?: error("暂时没有可保存的正文")
+                    }
                     textStore.write(row.key, timeline); textSaved = true; textSynced = timeline.synced
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { textError = "正文未保存，可重试；音频可离线播放" }
+                catch (_: Exception) { textError = if (isXmly) null else "正文未保存，可重试；音频可离线播放" }
             }
             // Duration is optional; never turn a completed audio download into a failure.
-            try {
-                val duration = api.chapterDurationMs(row.audioBookId, row.itemId, row.toneId)
-                if (duration > 0 && row.bookId > 0) books.recordRemoteChapterDuration(row.bookId, row.chapterId, duration, row.toneId)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { }
+            if (!isXmly) {
+                try {
+                    val duration = fqPlayInfoResolver.cachedDurationMs(row.audioBookId, row.itemId, row.toneId)
+                        .takeIf { it > 0L } ?: api.chapterDurationMs(row.audioBookId, row.itemId, row.toneId)
+                    if (duration > 0 && row.bookId > 0) books.recordRemoteChapterDuration(row.bookId, row.chapterId, duration, row.toneId)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { }
+            }
             dao.update(row.copy(state = OfflineDownload.COMPLETED, bytes = cache.cachedBytes(row.key), textSaved = textSaved, textSynced = textSynced, textError = textError, error = null))
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) { dao.update(row.copy(state = OfflineDownload.QUEUED, bytes = cache.cachedBytes(row.key))) }
@@ -338,8 +388,14 @@ class DownloadRepository @Inject constructor(
                 dao.update(row.copy(state = OfflineDownload.QUEUED, bytes = cache.cachedBytes(row.key), error = "等待网络恢复"))
                 throw error
             }
+            val paidError = generateSequence(error as Throwable?) { it.cause }
+                .firstOrNull { it is XimalayaPaidTrackException } as? XimalayaPaidTrackException
+            val xmlyError = generateSequence(error as Throwable?) { it.cause }
+                .firstOrNull { it is XmlyException } as? XmlyException
             dao.update(row.copy(state = OfflineDownload.FAILED, bytes = cache.cachedBytes(row.key),
-                error = "下载失败，请检查网络或音源后重试"))
+                error = xmlyError?.let(XimalayaErrorMapper::messageFor)
+                    ?: paidError?.message
+                    ?: "下载失败，请检查网络或音源后重试"))
         } finally {
             progress.value = null
             withContext(NonCancellable) { cache.synchronizeCacheStatus() }

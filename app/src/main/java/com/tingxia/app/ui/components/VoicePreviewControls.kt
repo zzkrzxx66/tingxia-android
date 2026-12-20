@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -25,6 +23,8 @@ import com.tingxia.app.data.remote.FqVoiceChoice
 import com.tingxia.app.player.VoicePreview
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @HiltViewModel
@@ -57,7 +57,7 @@ fun VoicePreviewButton(owner: String, choice: FqVoiceChoice, viewModel: VoicePre
         modifier = Modifier.semantics { contentDescription = choice.label + if (active) "，停止试听" else "，试听" },
     ) {
         Icon(
-            imageVector = if (active) Icons.Default.Stop else Icons.Default.PlayArrow,
+            imageVector = if (active) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
             contentDescription = null,
             modifier = Modifier.size(15.dp),
         )

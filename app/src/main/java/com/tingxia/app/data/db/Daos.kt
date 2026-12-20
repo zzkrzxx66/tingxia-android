@@ -19,6 +19,9 @@ interface BookDao {
     @Query("SELECT * FROM books ORDER BY lastPlayedAt DESC, createdAt DESC")
     fun observeBooks(): Flow<List<BookEntity>>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM books WHERE needsReauth = 1)")
+    fun observeHasReauthBooks(): Flow<Boolean>
+
     @Query(
         """
         SELECT * FROM books
@@ -194,7 +197,7 @@ interface BookDao {
     @Query("UPDATE books SET remoteToneId = :toneId WHERE id = :bookId")
     suspend fun updateRemoteToneId(bookId: Long, toneId: String)
 
-    @Query("SELECT * FROM books WHERE sourceType = 'FQNOVEL'")
+    @Query("SELECT * FROM books WHERE sourceType IN ('FQNOVEL', 'XIMALAYA')")
     suspend fun getRemoteBooks(): List<BookEntity>
 
     @Query(
@@ -209,6 +212,9 @@ interface BookDao {
 
 @Dao
 interface ChapterDao {
+    @Query("SELECT * FROM chapters ORDER BY bookId ASC, `index` ASC")
+    suspend fun getAll(): List<ChapterEntity>
+
     @Query("SELECT id, bookId, `index`, durationMs, clipStartMs, clipEndMs FROM chapters ORDER BY bookId, `index`")
     fun observeTimings(): kotlinx.coroutines.flow.Flow<List<ChapterTiming>>
 
@@ -298,9 +304,10 @@ interface ChapterDao {
         """
         SELECT c.id AS chapterId, b.remoteAudioBookId AS audioBookId,
                c.remoteItemId AS itemId,
-               COALESCE(NULLIF(TRIM(b.remoteToneId), ''), '0') AS toneId, c.isCached
+               COALESCE(NULLIF(TRIM(b.remoteToneId), ''), '0') AS toneId, c.isCached,
+               b.sourceType AS sourceType
         FROM chapters c JOIN books b ON b.id = c.bookId
-        WHERE b.sourceType = 'FQNOVEL'
+        WHERE b.sourceType IN ('FQNOVEL', 'XIMALAYA')
           AND b.remoteAudioBookId IS NOT NULL AND c.remoteItemId IS NOT NULL
         """,
     )
@@ -312,7 +319,7 @@ interface ChapterDao {
         UPDATE chapters SET isCached = :cached
         WHERE id = :chapterId AND remoteItemId = :itemId AND isCached != :cached
           AND bookId IN (
-              SELECT id FROM books WHERE sourceType = 'FQNOVEL'
+              SELECT id FROM books WHERE sourceType IN ('FQNOVEL', 'XIMALAYA')
                 AND remoteAudioBookId = :audioBookId
                 AND COALESCE(NULLIF(TRIM(remoteToneId), ''), '0') = :toneId
           )
@@ -343,10 +350,16 @@ interface ChapterDao {
 
     @Query("SELECT remoteItemId FROM chapters WHERE bookId = :bookId AND remoteItemId IS NOT NULL")
     suspend fun remoteItemIds(bookId: Long): List<String>
+
+    @Query("SELECT id FROM chapters WHERE bookId = :bookId AND remoteItemId = :remoteItemId LIMIT 1")
+    suspend fun findIdByRemoteItemId(bookId: Long, remoteItemId: String): Long?
 }
 
 @Dao
 interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks ORDER BY bookId ASC, createdAt ASC, id ASC")
+    suspend fun getAll(): List<BookmarkEntity>
+
     @Query("SELECT * FROM bookmarks WHERE bookId = :bookId ORDER BY createdAt ASC, id ASC")
     suspend fun getForBook(bookId: Long): List<BookmarkEntity>
 
@@ -375,6 +388,9 @@ interface BookmarkDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(bookmark: BookmarkEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(bookmarks: List<BookmarkEntity>): List<Long>
+
     @Update
     suspend fun update(bookmark: BookmarkEntity)
 
@@ -390,6 +406,9 @@ interface BookmarkDao {
 
 @Dao
 interface ListenSessionDao {
+    @Query("SELECT * FROM listen_sessions ORDER BY bookId ASC, dayStartMs ASC")
+    suspend fun getAll(): List<ListenSessionEntity>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(session: ListenSessionEntity): Long
 

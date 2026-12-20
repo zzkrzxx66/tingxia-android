@@ -75,12 +75,40 @@ class CoverAccentPolicyTest {
     fun pick_landsInALegibleBandForEachScheme() {
         val pixels = IntArray(32) { argb(240, 220, 60) } // bright yellow: unusable as-is on paper
 
-        val light = lightnessOf(CoverAccentPolicy.pick(pixels, dark = false)!!)
-        val dark = lightnessOf(CoverAccentPolicy.pick(pixels, dark = true)!!)
+        val lightColor = CoverAccentPolicy.pick(pixels, dark = false)!!
+        val darkColor = CoverAccentPolicy.pick(pixels, dark = true)!!
+        val light = lightnessOf(lightColor)
+        val dark = lightnessOf(darkColor)
+        val lightContrast = CoverAccentPolicy.contrastRatio(CoverAccentPolicy.relativeLuminance(lightColor), 1.0)
+        val darkBgLum = CoverAccentPolicy.relativeLuminance(argb(0x15, 0x17, 0x1C))
+        val darkContrast = CoverAccentPolicy.contrastRatio(CoverAccentPolicy.relativeLuminance(darkColor), darkBgLum)
 
-        assertEquals(0.42, light, 0.02)
-        assertEquals(0.62, dark, 0.02)
+        assertTrue("bright yellow in light mode must darken for WCAG contrast, got L=$light contrast=$lightContrast", lightContrast >= 4.5)
+        assertTrue("bright yellow in dark mode must satisfy WCAG contrast, got L=$dark contrast=$darkContrast", darkContrast >= 4.5)
         assertTrue(dark > light)
+    }
+
+    @Test
+    fun pick_guaranteesWcagContrastAcrossAllProblematicHues() {
+        val samples = listOf(
+            "yellow" to argb(250, 235, 45),
+            "lime_green" to argb(90, 235, 65),
+            "cyan" to argb(40, 225, 235),
+            "crimson" to argb(210, 35, 45),
+            "deep_blue" to argb(28, 42, 215),
+            "violet" to argb(120, 45, 220),
+            "orange" to argb(245, 145, 35),
+        )
+        val darkSurfaceLum = CoverAccentPolicy.relativeLuminance(argb(0x15, 0x17, 0x1C))
+        samples.forEach { (name, pixel) ->
+            val pixels = IntArray(32) { pixel }
+            val lightColor = CoverAccentPolicy.pick(pixels, dark = false)!!
+            val darkColor = CoverAccentPolicy.pick(pixels, dark = true)!!
+            val lightContrast = CoverAccentPolicy.contrastRatio(CoverAccentPolicy.relativeLuminance(lightColor), 1.0)
+            val darkContrast = CoverAccentPolicy.contrastRatio(CoverAccentPolicy.relativeLuminance(darkColor), darkSurfaceLum)
+            assertTrue("$name light contrast was $lightContrast (< 4.5)", lightContrast >= 4.5)
+            assertTrue("$name dark contrast was $darkContrast (< 4.5)", darkContrast >= 4.5)
+        }
     }
 
     @Test

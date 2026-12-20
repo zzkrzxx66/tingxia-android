@@ -8,6 +8,10 @@ import com.tingxia.app.data.remote.FqChapterTimeline
 import com.tingxia.app.data.remote.FqEndpoints
 import com.tingxia.app.data.remote.FqNovelApi
 import com.tingxia.app.data.remote.FqTimelineParagraph
+import com.tingxia.app.data.remote.FqTimelineSentence
+import com.tingxia.app.data.remote.FqTimelineSpan
+import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
+import com.tingxia.app.ximalaya.XimalayaSessionManager
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
@@ -32,6 +36,7 @@ import javax.inject.Singleton
 @Singleton
 class ChapterTextRepository @Inject constructor(
     private val fqNovelApi: FqNovelApi,
+    private val ximalayaSession: XimalayaSessionManager,
     private val offlineText: com.tingxia.app.download.OfflineTextStore,
 ) {
 
@@ -43,13 +48,14 @@ class ChapterTextRepository @Inject constructor(
 
     /** Novel book id this book's text lives under, or null when there is nothing to link to. */
     fun novelBookIdFor(book: Book): String? = when {
-        book.isRemote && book.isTtsVoice -> book.remoteAudioBookId
-        book.isRemote -> book.remoteBookId
+        book.isXimalaya -> null
+        book.isFqNovel && book.isTtsVoice -> book.remoteAudioBookId
+        book.isFqNovel -> book.remoteBookId
         else -> book.metaSyncSourceId
     }?.takeIf { it.isNotBlank() }
 
     fun canShowText(book: Book): Boolean =
-        novelBookIdFor(book) != null || (book.isRemote && !book.remoteAudioBookId.isNullOrBlank())
+        book.isXimalaya || novelBookIdFor(book) != null || (book.isFqNovel && !book.remoteAudioBookId.isNullOrBlank())
 
     /**
      * Text plus timings for one chapter. Always returns something renderable, or throws
@@ -62,6 +68,23 @@ class ChapterTextRepository @Inject constructor(
     ): FqChapterTimeline {
         val itemId = chapter.remoteItemId?.takeIf { it.isNotBlank() }
         val audioBookId = book.remoteAudioBookId?.takeIf { it.isNotBlank() }
+        if (book.isXimalaya && itemId != null && audioBookId != null) {
+            val key = XimalayaEndpoints.cacheKey(audioBookId, itemId)
+            offlineText.read(key)?.let { return it }
+            timelineCache[key]?.let { return it }
+            val raw = try {
+                ximalayaSession.transcript.manuscript(itemId)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            val parsed = raw?.let { parseXimalayaManuscript(chapter.displayTitle, it) }
+                ?: throw TextUnavailableException("该喜马拉雅单集暂未提供官方文稿")
+            if (timelineCache.size > MAX_TIMELINE_CACHE) timelineCache.clear()
+            timelineCache[key] = parsed
+            return parsed
+        }
         if (book.isRemote && itemId != null && audioBookId != null) {
             val tone = FqEndpoints.normalizeTone(book.remoteToneId)
             val cacheKey = "$audioBookId/$tone/$itemId"
@@ -143,7 +166,87 @@ class ChapterTextRepository @Inject constructor(
         }
     }
 
-    private companion object {
-        const val MAX_TIMELINE_CACHE = 24
+    companion object {
+        private const val MAX_TIMELINE_CACHE = 24
+        private val LRC_TAG_REGEX = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+        private val HTML_BR_REGEX = Regex("<(?:br|/p|/div|/li)\\s*/?>", RegexOption.IGNORE_CASE)
+        private val HTML_TAG_REGEX = Regex("<[^>]+>")
+
+        /**
+         * Parses Ximalaya official manuscript (`lyric` or `draft`) into [FqChapterTimeline].
+         * Timed LRC lines produce synced sentences for live highlight & tap-to-seek; plain or
+         * HTML drafts fall back cleanly to readable paragraphs.
+         */
+        fun parseXimalayaManuscript(title: String, raw: String): FqChapterTimeline? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val timedEntries = mutableListOf<Pair<Long, String>>()
+            for (line in trimmed.lineSequence()) {
+                val matches = LRC_TAG_REGEX.findAll(line).toList()
+                if (matches.isEmpty()) continue
+                val text = stripHtmlEntities(line.replace(LRC_TAG_REGEX, "")).trim()
+                if (text.isEmpty()) continue
+                for (m in matches) {
+                    val min = m.groupValues[1].toLongOrNull() ?: continue
+                    val sec = m.groupValues[2].toLongOrNull() ?: continue
+                    val fracStr = m.groupValues[3]
+                    val fracMs = when (fracStr.length) {
+                        0 -> 0L
+                        1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                        2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                        else -> (fracStr.take(3).toLongOrNull() ?: 0L)
+                    }
+                    timedEntries += ((min * 60L + sec) * 1000L + fracMs) to text
+                }
+            }
+            if (timedEntries.size >= 2) {
+                timedEntries.sortBy { it.first }
+                val paragraphs = timedEntries.mapIndexed { idx, (_, text) ->
+                    FqTimelineParagraph(order = idx, index = idx, isTitle = false, text = text)
+                }
+                val sentences = timedEntries.mapIndexed { idx, (startMs, text) ->
+                    val nextStart = timedEntries.getOrNull(idx + 1)?.first ?: (startMs + 8_000L)
+                    val endMs = maxOf(startMs + 500L, nextStart)
+                    FqTimelineSentence(
+                        startMs = startMs,
+                        endMs = endMs,
+                        text = text,
+                        spans = listOf(FqTimelineSpan(idx, 0, text.length)),
+                    )
+                }
+                return FqChapterTimeline(
+                    title = title,
+                    synced = true,
+                    paragraphs = paragraphs,
+                    sentences = sentences,
+                )
+            }
+            val cleaned = stripHtmlEntities(
+                trimmed
+                    .replace(HTML_BR_REGEX, "\n")
+                    .replace(HTML_TAG_REGEX, ""),
+            )
+            val lines = cleaned.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+            if (lines.isEmpty()) return null
+            return FqChapterTimeline(
+                title = title,
+                synced = false,
+                paragraphs = lines.mapIndexed { idx, text ->
+                    FqTimelineParagraph(order = idx, index = idx, isTitle = false, text = text)
+                },
+                sentences = emptyList(),
+            )
+        }
+
+        private fun stripHtmlEntities(text: String): String = text
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
     }
 }

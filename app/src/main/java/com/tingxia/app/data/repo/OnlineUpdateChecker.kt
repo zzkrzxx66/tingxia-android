@@ -12,7 +12,9 @@ import com.tingxia.app.MainActivity
 import com.tingxia.app.R
 import com.tingxia.app.TingXiaApp
 import com.tingxia.app.data.model.Book
+import com.tingxia.app.data.model.BookSourceType
 import com.tingxia.app.data.remote.FqNovelApi
+import com.tingxia.app.ximalaya.XimalayaSessionManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
@@ -32,6 +34,7 @@ import javax.inject.Singleton
 class OnlineUpdateChecker @Inject constructor(
     @ApplicationContext private val context: Context,
     private val fqNovelApi: FqNovelApi,
+    private val ximalayaSession: XimalayaSessionManager,
     private val bookRepository: BookRepository,
     private val preferences: UserPreferencesRepository,
 ) {
@@ -44,14 +47,33 @@ class OnlineUpdateChecker @Inject constructor(
         if (!book.isRemote) return null
         val audioBookId = book.remoteAudioBookId?.takeIf { it.isNotBlank() } ?: return null
         return try {
-            val meta = if (book.isTtsVoice) fqNovelApi.novelMeta(audioBookId) else fqNovelApi.audioMeta(audioBookId)
-            val chapters = if (book.isTtsVoice) {
-                fqNovelApi.novelChapters(audioBookId)
-            } else {
-                fqNovelApi.audioChapters(audioBookId)
+            when (book.sourceType) {
+                BookSourceType.XIMALAYA -> {
+                    val creds = ximalayaSession.primaryCredentials()
+                    val detail = ximalayaSession.album.detail(audioBookId)
+                    // Fetch newest episodes first (descending) to catch recent updates in a single page.
+                    val latestPage = ximalayaSession.album.episodePage(
+                        albumId = audioBookId,
+                        page = 1,
+                        ascending = false,
+                        recordDescending = detail.recordDescending,
+                        credentials = creds,
+                    )
+                    if (latestPage.items.isEmpty()) return null
+                    bookRepository.applyXimalayaCoreUpdate(book.id, detail, latestPage.items.reversed(), includePaid = true)
+                }
+                BookSourceType.FQNOVEL -> {
+                    val meta = if (book.isTtsVoice) fqNovelApi.novelMeta(audioBookId) else fqNovelApi.audioMeta(audioBookId)
+                    val chapters = if (book.isTtsVoice) {
+                        fqNovelApi.novelChapters(audioBookId)
+                    } else {
+                        fqNovelApi.audioChapters(audioBookId)
+                    }
+                    if (chapters.isEmpty()) return null
+                    bookRepository.applyRemoteUpdate(book.id, chapters, meta, audioBookId, book.remoteToneId ?: "0")
+                }
+                BookSourceType.LOCAL -> null
             }
-            if (chapters.isEmpty()) return null
-            bookRepository.applyRemoteUpdate(book.id, chapters, meta, audioBookId, book.remoteToneId ?: "0")
         } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
     }
 

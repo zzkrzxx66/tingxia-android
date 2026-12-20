@@ -30,6 +30,9 @@ import com.tingxia.app.data.remote.FqAudioMeta
 import com.tingxia.app.data.remote.FqAudioTone
 import com.tingxia.app.data.remote.FqSearchBook
 import com.tingxia.app.data.remote.FqVoiceChoice
+import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
+import com.tingxia.app.data.remote.ximalaya.XmlyAlbumDetail
+import com.tingxia.app.data.remote.ximalaya.XmlyTrack
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -79,6 +82,9 @@ class BookRepository @Inject constructor(
 
     fun observeBooks(): Flow<List<Book>> =
         bookDao.observeBooks().map { list -> list.map { it.toModel() } }
+
+    fun observeHasReauthBooks(): Flow<Boolean> =
+        bookDao.observeHasReauthBooks()
 
     fun observeBooks(
         query: String,
@@ -162,6 +168,208 @@ class BookRepository @Inject constructor(
         invalidateOffsetIndex(bookId)
         bookId
     }
+
+    /**
+     * Imports a Ximalaya album onto TingXia's shelf as a
+     * first-class [com.tingxia.app.data.model.BookSourceType.XIMALAYA] audiobook.
+     * When [includePaid] is true (default), all chapters are imported so logged-in accounts can
+     * play authorized/VIP/listening-time episodes seamlessly.
+     */
+    suspend fun importXimalayaAlbum(
+        detail: XmlyAlbumDetail,
+        tracks: List<XmlyTrack>,
+        includePaid: Boolean = true,
+        skipIntroMs: Long = 0L,
+        skipOutroMs: Long = 0L,
+    ): Long = database.withTransaction {
+        val album = detail.album
+        val candidateTracks = (if (includePaid) tracks else tracks.filter { !it.paid }).distinctBy { it.id }
+        require(candidateTracks.isNotEmpty()) {
+            if (includePaid) "该专辑暂无可导入的音频章节" else "该专辑暂无公开免费的音频章节，请先登录喜马拉雅账号"
+        }
+        val rootUri = XimalayaEndpoints.rootUri(album.id)
+        val existingId = bookDao.findIdByRootUri(rootUri)
+        if (existingId != null) {
+            applyXimalayaUpdateLocked(existingId, detail, candidateTracks, includePaid = includePaid)
+            return@withTransaction existingId
+        }
+        val now = System.currentTimeMillis()
+        val ordered = candidateTracks.sortedBy { it.orderNo ?: Int.MAX_VALUE }
+        val totalDurationMs = ordered.sumOf { it.durationMs }
+        val bookId = bookDao.insertBook(
+            BookEntity(
+                title = album.title.ifBlank { "喜马拉雅专辑 ${album.id}" },
+                author = album.artist.takeIf { it.isNotBlank() },
+                coverPath = album.coverUrl,
+                rootUri = rootUri,
+                needsReauth = false,
+                lastScannedAt = now,
+                sourceType = XimalayaEndpoints.SOURCE_TYPE,
+                remoteBookId = album.id,
+                remoteAudioBookId = album.id,
+                remoteToneId = null,
+                description = album.intro.takeIf { it.isNotBlank() },
+                category = detail.tags.take(3).joinToString(" · ").takeIf { it.isNotBlank() },
+                totalDurationMs = totalDurationMs,
+                skipIntroMs = skipIntroMs.coerceAtLeast(0L),
+                skipOutroMs = skipOutroMs.coerceAtLeast(0L),
+                remoteScore = album.score?.let { String.format(java.util.Locale.ROOT, "%.1f", it) },
+                remoteListenCount = album.playCount ?: 0L,
+                remoteFinished = album.finished,
+                remoteLastChapterTitle = ordered.lastOrNull()?.title,
+                remoteUpdateCheckedAt = now,
+            ),
+        )
+        val ids = chapterDao.insertAll(
+            ordered.mapIndexed { idx, track ->
+                ximalayaChapterEntityFor(bookId, album.id, idx, track)
+            },
+        )
+        if (ids.isNotEmpty()) bookDao.updateProgress(bookId, ids.first(), 0L, 0L, 0L)
+        invalidateOffsetIndex(bookId)
+        bookId
+    }
+
+    suspend fun importXimalayaCoreAlbum(
+        detail: io.github.marckuku.listentime.core.model.AlbumDetail,
+        tracks: List<io.github.marckuku.listentime.core.model.Track>,
+        includePaid: Boolean = true,
+        skipIntroMs: Long = 0L,
+        skipOutroMs: Long = 0L,
+    ): Long = importXimalayaAlbum(
+        detail = detail.toLegacyDetail(),
+        tracks = tracks.map { it.toLegacyTrack(detail.album.id) },
+        includePaid = includePaid,
+        skipIntroMs = skipIntroMs,
+        skipOutroMs = skipOutroMs,
+    )
+
+    suspend fun findChapterIdByRemoteItemId(bookId: Long, remoteItemId: String): Long? =
+        chapterDao.findIdByRemoteItemId(bookId, remoteItemId)
+
+    suspend fun applyXimalayaUpdate(
+        bookId: Long,
+        detail: XmlyAlbumDetail,
+        tracks: List<XmlyTrack>,
+        includePaid: Boolean = true,
+    ): RemoteUpdateResult = database.withTransaction {
+        applyXimalayaUpdateLocked(bookId, detail, tracks, includePaid = includePaid)
+    }
+
+    suspend fun applyXimalayaCoreUpdate(
+        bookId: Long,
+        detail: io.github.marckuku.listentime.core.model.AlbumDetail,
+        tracks: List<io.github.marckuku.listentime.core.model.Track>,
+        includePaid: Boolean = true,
+    ): RemoteUpdateResult = applyXimalayaUpdate(
+        bookId = bookId,
+        detail = detail.toLegacyDetail(),
+        tracks = tracks.map { it.toLegacyTrack(detail.album.id) },
+        includePaid = includePaid,
+    )
+
+    private suspend fun applyXimalayaUpdateLocked(
+        bookId: Long,
+        detail: XmlyAlbumDetail,
+        tracks: List<XmlyTrack>,
+        includePaid: Boolean = true,
+    ): RemoteUpdateResult {
+        val book = bookDao.getBook(bookId)
+            ?: return RemoteUpdateResult(bookId, "", 0, null, null, checked = false)
+        if (book.sourceType != XimalayaEndpoints.SOURCE_TYPE || book.remoteAudioBookId.isNullOrBlank()) {
+            return RemoteUpdateResult(bookId, book.title, 0, null, null, checked = false)
+        }
+        val album = detail.album
+        val now = System.currentTimeMillis()
+        val known = chapterDao.remoteItemIds(bookId).toHashSet()
+        var nextIndex = chapterDao.maxIndex(bookId) + 1
+        val fresh = tracks
+            .filter { includePaid || !it.paid }
+            .distinctBy { it.id }
+            .filter { it.id !in known }
+            .sortedBy { it.orderNo ?: Int.MAX_VALUE }
+        if (fresh.isNotEmpty()) {
+            chapterDao.insertAll(
+                fresh.map { track ->
+                    ximalayaChapterEntityFor(bookId, book.remoteAudioBookId, nextIndex++, track)
+                },
+            )
+            bookDao.addNewChapterCount(bookId, fresh.size)
+            val newTotal = chapterDao.totalDuration(bookId)
+            if (newTotal > 0L) bookDao.updateTotalDuration(bookId, newTotal)
+            invalidateOffsetIndex(bookId)
+        }
+        val latestTitle = tracks.lastOrNull()?.title ?: book.remoteLastChapterTitle
+        bookDao.updateRemoteFacts(
+            bookId = bookId,
+            score = album.score?.let { String.format(java.util.Locale.ROOT, "%.1f", it) } ?: book.remoteScore,
+            listenCount = album.playCount ?: book.remoteListenCount,
+            finished = album.finished ?: book.remoteFinished,
+            lastChapterTitle = latestTitle,
+            checkedAt = now,
+        )
+        return RemoteUpdateResult(
+            bookId = bookId,
+            bookTitle = book.title,
+            addedCount = fresh.size,
+            lastChapterTitle = latestTitle,
+            finished = album.finished,
+        )
+    }
+
+    private fun io.github.marckuku.listentime.core.model.AlbumDetail.toLegacyDetail(): XmlyAlbumDetail =
+        XmlyAlbumDetail(
+            album = com.tingxia.app.data.remote.ximalaya.XmlyAlbum(
+                id = album.id,
+                title = album.title,
+                artist = album.artist,
+                intro = album.intro,
+                coverUrl = album.coverUrl,
+                trackCount = album.trackCount,
+                anchorUid = album.anchorUid,
+                anchorAvatarUrl = album.anchorAvatarUrl,
+                playCount = stats.playCount,
+                score = stats.score,
+                finished = stats.finished,
+                paid = paid,
+            ),
+            tags = tags,
+            anchorVerified = anchorVerified,
+            recordDescending = recordDescending,
+        )
+
+    private fun io.github.marckuku.listentime.core.model.Track.toLegacyTrack(fallbackAlbumId: String): XmlyTrack =
+        XmlyTrack(
+            id = id,
+            albumId = albumId.ifBlank { fallbackAlbumId },
+            title = title.ifBlank { "第 ${orderNo ?: 1} 集" },
+            artist = artist,
+            albumTitle = albumTitle,
+            durationSeconds = durationSeconds,
+            orderNo = officialPosition ?: orderNo,
+            paid = paid == true,
+            coverUrl = coverUrl,
+            playCount = playCount,
+            publishedAtMillis = publishedAtMillis,
+        )
+
+    private fun ximalayaChapterEntityFor(
+        bookId: Long,
+        albumId: String,
+        index: Int,
+        track: XmlyTrack,
+    ) = ChapterEntity(
+        bookId = bookId,
+        title = track.title,
+        uri = XimalayaEndpoints.streamUri(albumId, track.id),
+        index = index,
+        durationMs = track.durationMs,
+        fileName = track.title,
+        relativePath = track.title,
+        mimeType = "audio/mp4",
+        stableKey = "ximalaya:$albumId:${track.id}",
+        remoteItemId = track.id,
+    )
 
     private fun chapterEntityFor(
         bookId: Long,
@@ -281,23 +489,29 @@ class BookRepository @Inject constructor(
             return@withTransaction false
         }
         val audioBookId = book.remoteAudioBookId ?: return@withTransaction false
+        val targetRootUri = "fqnovel://$audioBookId/tts/$toneId"
+        val existingTargetId = bookDao.findIdByRootUri(targetRootUri)
+        if (existingTargetId != null && existingTargetId != bookId) {
+            throw IllegalStateException("书架中已存在该音色的同一本书，请直接前往书架打开")
+        }
         bookDao.updateRemoteToneId(bookId, toneId)
         bookDao.updateBook(
-            bookDao.getBook(bookId)!!.copy(rootUri = "fqnovel://$audioBookId/tts/$toneId"),
+            bookDao.getBook(bookId)!!.copy(rootUri = targetRootUri),
         )
         // The old voice's audio is a different recording; drop the cache flags so the
         // chapter list stops claiming those chapters are available offline.
         chapterDao.clearCachedFlagForBook(bookId)
         bookDao.updateTotalDuration(bookId, 0L)
         invalidateOffsetIndex(bookId)
-        chapterDao.getChapters(bookId).forEach { chapter ->
-            chapterDao.update(
-                chapter.copy(
-                    durationMs = 0L,
-                    uri = "fqnovel://$audioBookId/${chapter.remoteItemId}?toneId=$toneId",
-                    stableKey = "fqnovel:$audioBookId:$toneId:${chapter.remoteItemId}",
-                ),
+        val updatedChapters = chapterDao.getChapters(bookId).map { chapter ->
+            chapter.copy(
+                durationMs = 0L,
+                uri = "fqnovel://$audioBookId/${chapter.remoteItemId}?toneId=$toneId",
+                stableKey = "fqnovel:$audioBookId:$toneId:${chapter.remoteItemId}",
             )
+        }
+        if (updatedChapters.isNotEmpty()) {
+            chapterDao.updateAll(updatedChapters)
         }
         true
     }
@@ -437,8 +651,11 @@ class BookRepository @Inject constructor(
             }
             val scanned = folderScanner.scanFiles(distinctUris, onProgress)
             bookDao.findIdByRootUri(scanned.rootUri)?.let { existingId ->
+                newlyTaken.forEach { releaseUriPermission(it) }
                 return bookDao.getBook(existingId)!!.toModel()
             }
+            val usedUris = scanned.chapters.mapTo(HashSet()) { it.uri }
+            newlyTaken.filter { it.toString() !in usedUris }.forEach { releaseUriPermission(it) }
             return insertScannedBook(scanned)
         } catch (error: Exception) {
             newlyTaken.forEach { releaseUriPermission(it) }
@@ -530,7 +747,7 @@ class BookRepository @Inject constructor(
     ): RescanApplyResult {
         require(plan.bookId == bookId) { "扫描计划与书籍不匹配" }
         require(
-            plan.finalChaptersPreview.distinctBy { "${it.uri}\u0000${it.relativePath}" }.size ==
+            plan.finalChaptersPreview.distinctBy(::scannedIdentity).size ==
                 plan.finalChaptersPreview.size,
         ) { "扫描结果包含重复章节" }
         val current = chapterDao.getChapters(bookId).map { it.toModel() }
@@ -597,11 +814,6 @@ class BookRepository @Inject constructor(
             val oldById = oldEntities.associateBy { it.id }
 
             // 1) Move retained indices to temporary negative values
-            oldEntities.forEach { ch ->
-                if (ch.id in strong || ch.id !in removedIds) {
-                    // all currently present; only keep matched ones
-                }
-            }
             val keptIds = strong.keys
             oldEntities.filter { it.id in keptIds }.forEach { ch ->
                 chapterDao.updateIndex(ch.id, -(ch.index + 1))
@@ -1091,7 +1303,7 @@ class BookRepository @Inject constructor(
 
     private fun chapterFingerprint(chapters: List<Chapter>): String {
         val payload = chapters.sortedBy { it.id }.joinToString("\n") {
-            "${it.id}|${it.uri}|${it.relativePath}|${it.fileSize}|${it.durationMs}|${it.stableKey.orEmpty()}"
+            "${it.id}|${it.uri}|${it.relativePath}|${it.fileSize}|${it.durationMs}|${it.stableKey.orEmpty()}|${it.clipStartMs ?: -1L}|${it.clipEndMs ?: -1L}"
         }
         return java.security.MessageDigest.getInstance("SHA-256")
             .digest(payload.toByteArray(Charsets.UTF_8))
@@ -1099,7 +1311,7 @@ class BookRepository @Inject constructor(
     }
 
     private fun scannedIdentity(chapter: ScannedChapter): String =
-        "${chapter.uri}\u0000${chapter.relativePath}"
+        ChapterIdentity.scannedKey(chapter)
 
     private fun isUriPermissionHeld(uri: Uri): Boolean {
         val target = uri.toString()

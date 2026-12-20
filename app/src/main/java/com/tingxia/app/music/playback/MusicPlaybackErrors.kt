@@ -12,7 +12,7 @@ internal fun musicPlaybackErrorMessage(error: PlaybackException): String {
     causes.filterIsInstance<MusicException>().firstOrNull()?.let { return it.message ?: "音乐请求失败，请重试" }
     val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
     return when (status) {
-        401 -> "当前音源需要平台授权（HTTP 401），请尝试其他公开视频"
+        401 -> "当前音源需要平台授权（HTTP 401），请尝试其他音乐来源"
         403 -> "音源服务器拒绝访问（HTTP 403），请稍后重试或切换网络"
         404, 410 -> "音源地址已失效或不可用（HTTP $status），请重试"
         412, 429 -> "平台暂时限制播放请求（HTTP $status），请稍后重试"

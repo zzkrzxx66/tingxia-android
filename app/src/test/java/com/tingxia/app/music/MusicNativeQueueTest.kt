@@ -69,7 +69,7 @@ class MusicNativeQueueTest {
             }
         }
         player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).setUsePlatformDiagnostics(false).setMediaSourceFactory(counted).build()
-        coordinator = MusicPlaybackCoordinator(player, scope, dagger.Lazy { error("unused provider") },
+        coordinator = MusicPlaybackCoordinator(player, scope,
             resume, store, dao) { true }
         player.setMediaItems(entries.map(MusicMediaItems::create), 1, 12_000)
         shadowOf(Looper.getMainLooper()).idle()
@@ -86,7 +86,7 @@ class MusicNativeQueueTest {
             override fun getCurrentTimeline(): androidx.media3.common.Timeline { reads++; return player.currentTimeline }
         }
         val pausedScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val paused = MusicPlaybackCoordinator(observed, pausedScope, dagger.Lazy { error("unused") },
+        val paused = MusicPlaybackCoordinator(observed, pausedScope,
             resume, MusicPlaybackStore(), dao) { true }
         try {
             player.seekTo(2345)

@@ -1,7 +1,9 @@
 package com.tingxia.app.widget
 
+import androidx.media3.common.Player
 import com.tingxia.app.R
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -146,5 +148,23 @@ class PlaybackWidgetSnapshotTest {
         assertEquals(null, widgetCommandAfterResumption(WidgetCommand.Toggle))
         assertEquals(WidgetCommand.Next, widgetCommandAfterResumption(WidgetCommand.Next))
         assertEquals(WidgetCommand.Previous, widgetCommandAfterResumption(WidgetCommand.Previous))
+    }
+
+    @Test
+    fun widgetIsPlaying_isFalseWhenEndedIdleOrErrored() {
+        assertTrue(widgetIsPlaying(playWhenReady = true, playbackState = Player.STATE_READY, hasError = false))
+        assertTrue(widgetIsPlaying(playWhenReady = true, playbackState = Player.STATE_BUFFERING, hasError = false))
+        assertFalse(widgetIsPlaying(playWhenReady = false, playbackState = Player.STATE_READY, hasError = false))
+        assertFalse(widgetIsPlaying(playWhenReady = true, playbackState = Player.STATE_ENDED, hasError = false))
+        assertFalse(widgetIsPlaying(playWhenReady = true, playbackState = Player.STATE_IDLE, hasError = false))
+        assertFalse(widgetIsPlaying(playWhenReady = true, playbackState = Player.STATE_READY, hasError = true))
+    }
+
+    @Test
+    fun safePaletteIndex_handlesIntMinValueWithoutNegativeIndex() {
+        for (size in listOf(1, 7, 8, 12)) {
+            val idx = safePaletteIndex(Int.MIN_VALUE, size)
+            assertTrue("Expected 0 until $size, got $idx", idx in 0 until size)
+        }
     }
 }

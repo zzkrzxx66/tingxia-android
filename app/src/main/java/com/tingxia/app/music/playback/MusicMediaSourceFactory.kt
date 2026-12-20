@@ -22,14 +22,18 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.tingxia.app.music.model.MusicPlatform
 import com.tingxia.app.music.provider.MusicHttp
-import com.tingxia.app.music.provider.BiliRequestHeaders
 import com.tingxia.app.player.isMusicMediaId
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Book sources keep their cache policy; music uses platform headers and no persistent media cache. */
+/** Book sources keep their cache policy; music uses its own cache and plugin headers. */
 @UnstableApi
 class MusicMediaSourceFactory(private val books: MediaSource.Factory, private val store: MusicPlaybackStore,
     private val resolve: suspend (MusicItem) -> ResolvedMusicAudio,
+    private val resolveQuality: suspend (MusicItem, String) -> ResolvedMusicAudio = { item, _ -> resolve(item) },
+    private val defaultQuality: () -> String = { com.tingxia.app.data.repo.MediaPreferencesRepository.DEFAULT_PLUGIN_QUALITY },
+    private val audioStore: MusicAudioStore? = null,
+    private val onRefresh: (MusicItem) -> Unit = {},
+    private val resolveAutoFallback: suspend (MusicItem, String) -> ResolvedMusicAudio = resolveQuality,
 ) : MediaSource.Factory {
     private val handler = Handler(Looper.getMainLooper())
     private var drm: DrmSessionManagerProvider? = null
@@ -43,26 +47,67 @@ class MusicMediaSourceFactory(private val books: MediaSource.Factory, private va
             val at = SystemClock.elapsedRealtime()
             handler.post { store.trace(mediaItem.mediaId, message, at) }
         }
+        val transferListener = object : TransferListener {
+            override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                if (isNetwork && started.compareAndSet(false, true)) trace("开始媒体请求")
+            }
+            override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                if (isNetwork && response.compareAndSet(false, true)) trace("收到媒体响应")
+            }
+            override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+                if (isNetwork && bytesTransferred > 0 && bytes.compareAndSet(false, true)) trace("收到首批媒体数据")
+            }
+            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+        }
         val http = DefaultHttpDataSource.Factory().setUserAgent(
-            if (item.platform == MusicPlatform.BILIBILI) BiliRequestHeaders.USER_AGENT else MusicHttp.USER_AGENT)
-            .setConnectTimeoutMs(15_000).setReadTimeoutMs(25_000)
-            .setDefaultRequestProperties(if (item.platform == MusicPlatform.BILIBILI)
-                BiliRequestHeaders.audio else emptyMap())
-            .setTransferListener(object : TransferListener {
-                override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                    if (isNetwork && started.compareAndSet(false, true)) trace("开始媒体请求")
-                }
-                override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                    if (isNetwork && response.compareAndSet(false, true)) trace("收到媒体响应")
-                }
-                override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
-                    if (isNetwork && bytesTransferred > 0 && bytes.compareAndSet(false, true)) trace("收到首批媒体数据")
-                }
-                override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
-            })
+            MusicHttp.USER_AGENT)
+            .setConnectTimeoutMs(10_000).setReadTimeoutMs(20_000)
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(emptyMap())
+            .setTransferListener(transferListener)
         val sourceFactory = if (mediaItem.localConfiguration?.uri?.scheme == "tingxia-music") {
             DataSource.Factory { ResolvingMusicDataSource(http.createDataSource(), item, trace = ::trace, resolve = resolve) }
         } else http
+        if (item.platform == MusicPlatform.MUSICFREE || item.platform == MusicPlatform.LOCAL) {
+            val requestUri = mediaItem.localConfiguration?.uri
+            val explicitQuality = requestUri?.getQueryParameter("quality")
+            val isRefresh = requestUri?.path?.startsWith("/refresh/") == true
+            val isAutoFallback = requestUri?.path?.startsWith("/autofallback/") == true
+            val quality = explicitQuality ?: defaultQuality()
+            val requestItem = mediaItem
+            return PluginMusicMediaSource(requestItem, {
+                if (isRefresh) {
+                    onRefresh(item)
+                    audioStore?.evict(item, explicitQuality)
+                }
+                when {
+                    explicitQuality == null -> resolve(item)
+                    isAutoFallback -> {
+                        val capMs = if (quality in setOf("master", "hires", "atmos", "dolby")) 3_500L else 9_000L
+                        kotlinx.coroutines.withTimeoutOrNull(capMs) { resolveAutoFallback(item, quality) }
+                            ?: throw com.tingxia.app.music.model.MusicException(
+                                com.tingxia.app.music.model.MusicFailure.UNAVAILABLE,
+                                "此音质解析超时，正在尝试其他音质",
+                            )
+                    }
+                    else -> resolveQuality(item, quality)
+                }
+            }) { audio ->
+                // This callback runs only while the prepared source's generation is still active.
+                // Retain results for preloaded entries and keep stale request URIs out of current state.
+                handler.post { store.sourceResolved(mediaItem, audio.requestedQuality ?: quality) }
+                // Use the real manifest URL so HLS/DASH segment requests keep their own URLs.
+                // Every request uses the headers returned by this song's plugin.
+                http.setDefaultRequestProperties(audio.headers)
+                audioStore?.remember(item, audio)
+                val resolvedFactory = DefaultMediaSourceFactory(audioStore?.factory(audio, transferListener) ?: http)
+                drm?.let(resolvedFactory::setDrmSessionManagerProvider)
+                errors?.let(resolvedFactory::setLoadErrorHandlingPolicy)
+                val resolved = mediaItem.buildUpon().setUri(audio.url).setMimeType(audio.mimeType)
+                if (audioStore?.cacheable(audio) == true) resolved.setCustomCacheKey(audioStore.key(item, audio.requestedQuality ?: quality))
+                resolvedFactory.createMediaSource(resolved.build())
+            }
+        }
         val factory = DefaultMediaSourceFactory(sourceFactory)
         drm?.let(factory::setDrmSessionManagerProvider)
         errors?.let(factory::setLoadErrorHandlingPolicy)

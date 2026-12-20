@@ -11,6 +11,12 @@ object CoverAccentPolicy {
 
     /** Hue buckets: coarse enough that a red cover with orange highlights stays one colour. */
     private const val BUCKETS = 12
+    /** Minimum WCAG AA contrast ratio against the active light/dark surface. */
+    private const val MIN_CONTRAST_RATIO = 4.5
+    /** Small safety margin above 4.5:1 to survive 8-bit channel quantization. */
+    private const val TARGET_CONTRAST_RATIO = 4.55
+    private const val LIGHT_SURFACE_LUMINANCE = 1.0
+    private val DARK_SURFACE_LUMINANCE = relativeLuminance(0x15 / 255.0, 0x17 / 255.0, 0x1C / 255.0)
 
     /**
      * @param pixels ARGB pixels of a small (e.g. 32×32) sample of the artwork.
@@ -57,12 +63,76 @@ object CoverAccentPolicy {
         var hue = Math.toDegrees(kotlin.math.atan2(hueSin[best], hueCos[best]))
         if (hue < 0) hue += 360.0
         val saturation = (satSum[best] / weights[best]).coerceIn(0.42, 0.78)
-        val lightness = if (dark) 0.62 else 0.42
-        val (r, g, b) = hslToRgb(hue, saturation, lightness)
+        val calibratedLightness = calibrateLightnessForContrast(
+            hue = hue,
+            saturation = saturation,
+            initialLightness = if (dark) 0.62 else 0.42,
+            dark = dark,
+        )
+        return packArgb(hslToRgb(hue, saturation, calibratedLightness))
+    }
+
+    /**
+     * Adjusts HSL lightness via WCAG 2.1 relative luminance so bright yellows/greens in light mode
+     * and deep blues/violets in dark mode always satisfy >= 4.5:1 contrast against app surfaces.
+     */
+    private fun calibrateLightnessForContrast(
+        hue: Double,
+        saturation: Double,
+        initialLightness: Double,
+        dark: Boolean,
+    ): Double {
+        val bgLuminance = if (dark) DARK_SURFACE_LUMINANCE else LIGHT_SURFACE_LUMINANCE
+        fun contrastAt(lightness: Double): Double {
+            val argb = packArgb(hslToRgb(hue, saturation, lightness))
+            return contrastRatio(relativeLuminance(argb), bgLuminance)
+        }
+        if (contrastAt(initialLightness) >= TARGET_CONTRAST_RATIO) return initialLightness
+
+        if (!dark) {
+            var lo = 0.05
+            var hi = initialLightness
+            repeat(22) {
+                val mid = (lo + hi) / 2.0
+                if (contrastAt(mid) >= TARGET_CONTRAST_RATIO) lo = mid else hi = mid
+            }
+            return lo
+        } else {
+            var lo = initialLightness
+            var hi = 0.95
+            repeat(22) {
+                val mid = (lo + hi) / 2.0
+                if (contrastAt(mid) >= TARGET_CONTRAST_RATIO) hi = mid else lo = mid
+            }
+            return hi
+        }
+    }
+
+    private fun packArgb(rgb: Triple<Double, Double, Double>): Int {
+        val (r, g, b) = rgb
         return (0xFF shl 24) or
-            (((r * 255).toInt().coerceIn(0, 255)) shl 16) or
-            (((g * 255).toInt().coerceIn(0, 255)) shl 8) or
-            ((b * 255).toInt().coerceIn(0, 255))
+            ((kotlin.math.round(r * 255.0).toInt().coerceIn(0, 255)) shl 16) or
+            ((kotlin.math.round(g * 255.0).toInt().coerceIn(0, 255)) shl 8) or
+            (kotlin.math.round(b * 255.0).toInt().coerceIn(0, 255))
+    }
+
+    fun relativeLuminance(argb: Int): Double {
+        val r = ((argb shr 16) and 0xFF) / 255.0
+        val g = ((argb shr 8) and 0xFF) / 255.0
+        val b = (argb and 0xFF) / 255.0
+        return relativeLuminance(r, g, b)
+    }
+
+    fun relativeLuminance(r: Double, g: Double, b: Double): Double {
+        fun linearize(channel: Double): Double =
+            if (channel <= 0.04045) channel / 12.92 else Math.pow((channel + 0.055) / 1.055, 2.4)
+        return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+    }
+
+    fun contrastRatio(l1: Double, l2: Double): Double {
+        val lighter = maxOf(l1, l2)
+        val darker = minOf(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
     }
 
     fun rgbToHsl(r: Double, g: Double, b: Double): Triple<Double, Double, Double> {

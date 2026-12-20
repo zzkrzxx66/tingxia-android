@@ -17,14 +17,19 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.tingxia.app.data.model.Book
+import com.tingxia.app.data.model.BookSourceType
 import com.tingxia.app.data.model.Chapter
+import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
 import com.tingxia.app.music.model.MusicItem
 import com.tingxia.app.music.playback.MusicMediaItems
 import com.tingxia.app.music.playback.MusicPlaybackStore
 import com.tingxia.app.music.playback.musicPlaybackErrorMessage
 import com.tingxia.app.data.repo.BookRepository
 import com.tingxia.app.data.repo.UserPreferencesRepository
+import com.tingxia.app.ximalaya.XimalayaErrorMapper
+import com.tingxia.app.ximalaya.XimalayaSessionManager
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.marckuku.listentime.core.model.XmlyException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +62,8 @@ data class PlayerUiState(
     val bookTitle: String? = null,
     val chapterId: Long? = null,
     val chapterTitle: String? = null,
+    val previousChapterTitle: String? = null,
+    val nextChapterTitle: String? = null,
     val chapterIndex: Int = 0,
     val chapterCount: Int = 0,
     val positionMs: Long = 0L,
@@ -70,6 +77,7 @@ data class PlayerUiState(
     val speed: Float = 1.0f,
     val usesBookSpeedOverride: Boolean = false,
     val sleepMode: SleepTimerMode = SleepTimerMode.Off,
+    val sleepScope: SleepTimerScope = SleepTimerScope.BOOKS,
     val sleepRemainingMs: Long? = null,
     val sleepTargetChapterId: Long? = null,
     val coverPath: String? = null,
@@ -96,7 +104,8 @@ class PlayerController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val bookRepository: BookRepository,
     private val preferences: UserPreferencesRepository,
-    private val fqNovelApi: com.tingxia.app.data.remote.FqNovelApi,
+    private val fqPlayInfoResolver: FqPlayInfoResolver,
+    private val ximalayaSession: XimalayaSessionManager,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -116,7 +125,11 @@ class PlayerController @Inject constructor(
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _state.value = _state.value.copy(isPlaying = isPlaying)
+            _state.value = if (isPlaying) {
+                _state.value.copy(isPlaying = true, lastError = null, errorCanSkip = false)
+            } else {
+                _state.value.copy(isPlaying = false)
+            }
             syncProgressLoop()
         }
 
@@ -124,21 +137,32 @@ class PlayerController @Inject constructor(
             playbackIntentVersion++
             // A new chapter always starts unbuffered; drop the previous item's buffer
             // reading so the bar cannot briefly show a full track for the new chapter.
-            _state.value = _state.value.copy(bufferedMs = 0L)
+            val clearError = controller?.playerError == null
+            _state.value = _state.value.copy(
+                bufferedMs = 0L,
+                lastError = if (clearError) null else _state.value.lastError,
+                errorCanSkip = if (clearError) false else _state.value.errorCanSkip,
+            )
             updateFromMediaItem(mediaItem)
             warmUpcomingChapters()
             // Manual chapter change keeps EndOfChapter timer targeting the new chapter.
-            if (_state.value.sleepMode is SleepTimerMode.EndOfChapter) {
+            if (_state.value.sleepMode is SleepTimerMode.EndOfChapter &&
+                _state.value.sleepScope == SleepTimerScope.BOOKS &&
+                _state.value.musicItem == null
+            ) {
                 _state.value = _state.value.copy(sleepTargetChapterId = _state.value.chapterId)
             }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val c = controller ?: return
+            val clearError = playbackState == Player.STATE_READY && c.playerError == null
             _state.value = _state.value.copy(
                 durationMs = c.duration.coerceAtLeast(0L),
                 positionMs = c.currentPosition.coerceAtLeast(0L),
                 bufferedMs = c.bufferedPosition.coerceAtLeast(0L),
+                lastError = if (clearError) null else _state.value.lastError,
+                errorCanSkip = if (clearError) false else _state.value.errorCanSkip,
             )
             updateLoadingState(playbackState)
             // Keep polling while stalled: the buffered head is what the UI animates.
@@ -190,12 +214,28 @@ class PlayerController @Inject constructor(
                         hasNextChapter = hasNextChapter,
                     )
                     if (controller?.currentMediaItem != failedItem) return@launch
+                    val ximalayaMsg = generateSequence(error as Throwable?) { it.cause }
+                        .firstOrNull { it is XmlyException || it is com.tingxia.app.data.remote.ximalaya.XimalayaException }
+                        ?.let { err ->
+                            if (err is XmlyException) XimalayaErrorMapper.messageFor(err) else err.message
+                        }
+                        ?: ximalayaSession.consumeLastPlaybackError()
+                        ?: when (error.errorCode) {
+                            PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED ->
+                                "音频地址明文传输受限，请稍后重试"
+                            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                                "音频服务器响应异常，请刷新或重试"
+                            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                            -> "网络连接失败或超时，请检查网络后重试"
+                            else -> error.cause?.message?.takeIf { it.isNotBlank() && !it.equals("Source error", ignoreCase = true) }
+                        }
                     _state.value = _state.value.copy(
                         isPlaying = if (autoSkip) _state.value.isPlaying else false,
                         lastError = if (autoSkip) {
-                            "章节播放失败，已自动跳过"
+                            ximalayaMsg?.let { "$it，已自动跳过" } ?: "章节播放失败，已自动跳过"
                         } else {
-                            error.message ?: "播放失败"
+                            ximalayaMsg ?: error.message ?: "播放失败"
                         },
                         errorCanSkip = !autoSkip && hasNextChapter,
                     )
@@ -335,22 +375,48 @@ class PlayerController @Inject constructor(
             ?: book.currentChapterId
             ?: chapters.first().id
         val startIndex = chapters.indexOfFirst { it.id == startChapterId }.coerceAtLeast(0)
-        val requestedPos = positionMs
-            ?: if (chapterId == null || chapterId == book.currentChapterId) book.currentPositionMs else 0L
         val startChapter = chapters[startIndex]
+        var requestedPos = positionMs
+            ?: if (chapterId == null || chapterId == book.currentChapterId) book.currentPositionMs else 0L
+        if (positionMs == null && requestedPos == 0L && book.isXimalaya) {
+            val albumId = book.remoteAudioBookId
+            val trackId = startChapter.remoteItemId
+            if (!albumId.isNullOrBlank() && !trackId.isNullOrBlank()) {
+                val cloudMs = ximalayaSession.fetchCloudResumeMs(albumId, trackId)
+                if (cloudMs != null && cloudMs > 3_000L &&
+                    (startChapter.durationMs <= 0L || cloudMs < startChapter.durationMs - 5_000L)
+                ) {
+                    requestedPos = cloudMs
+                }
+            }
+        }
         val startClip = chapterClip(
             startChapter.durationMs, book.skipIntroMs, book.skipOutroMs,
             startChapter.clipStartMs, startChapter.clipEndMs,
         )
         val startPos = startChapter.toPlaybackPosition(book, requestedPos)
 
-        val items = buildQueueItems(book, chapters)
+        val speed = book.playbackSpeed ?: preferences.defaultSpeed.first()
+        val items = buildQueueItems(book, chapters, initialSpeed = speed)
         val c = controller ?: run {
             clearLoadingState()
             return false
         }
+        if (isMusicMediaId(c.currentMediaItem?.mediaId)) {
+            // Pause and atomically flush the active music queue before replacing items so
+            // subsequent setPlaybackSpeed(speed) and play() never land on the still-active music track.
+            c.pause()
+            val flushResult = c.sendCustomCommand(
+                SessionCommand(CustomCommands.FLUSH_MUSIC_FOR_BOOK, Bundle.EMPTY),
+                Bundle.EMPTY,
+            ).awaitResult()
+            if (flushResult.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) {
+                clearLoadingState()
+                _state.value = _state.value.copy(lastError = "未能保存音乐队列，请稍后重试", errorCanSkip = false)
+                return false
+            }
+        }
         c.setMediaItems(items, startIndex, startPos.coerceAtLeast(0L))
-        val speed = book.playbackSpeed ?: preferences.defaultSpeed.first()
         c.setPlaybackSpeed(speed)
         // autoPlayNext: Media3 continues by default; service enforces EndOfChapter sleep.
         c.prepare()
@@ -415,6 +481,7 @@ class PlayerController @Inject constructor(
         val targetId = "${bookId}_$chapterId"
         val index = (0 until c.mediaItemCount).firstOrNull { c.getMediaItemAt(it).mediaId == targetId }
             ?: return false
+        _state.value = _state.value.copy(lastError = null, errorCanSkip = false)
         markPreparing()
         c.seekTo(index, 0L)
         updateFromMediaItem(c.getMediaItemAt(index))
@@ -457,7 +524,6 @@ class PlayerController @Inject constructor(
     suspend fun musicQueueCommand(action: String, args: Bundle = Bundle()) =
         sendMusicCommand(CustomCommands.MUSIC_QUEUE, Bundle(args).apply { putString("action", action) })
 
-    suspend fun playMusicLink(link: String) = sendMusicCommand(CustomCommands.PLAY_MUSIC, bundleOf("link" to link))
     suspend fun stopMusic() = sendMusicCommand(CustomCommands.STOP_MUSIC)
     suspend fun refreshMusic() = sendMusicCommand(CustomCommands.REFRESH_MUSIC)
     suspend fun toggleMusic() = sendMusicCommand(CustomCommands.TOGGLE_MUSIC)
@@ -516,6 +582,7 @@ class PlayerController @Inject constructor(
 
     fun nextChapter() {
         playbackIntentVersion++
+        _state.value = _state.value.copy(lastError = null, errorCanSkip = false)
         markPreparing()
         controller?.seekToNextMediaItem()
     }
@@ -523,6 +590,7 @@ class PlayerController @Inject constructor(
     fun previousChapter() {
         playbackIntentVersion++
         val c = controller ?: return
+        _state.value = _state.value.copy(lastError = null, errorCanSkip = false)
         if (c.currentPosition > 3_000L) {
             c.seekTo(0L)
         } else {
@@ -538,14 +606,14 @@ class PlayerController @Inject constructor(
             try {
                 if (asBookDefault && bookId != null) {
                     bookRepository.setBookPlaybackSpeed(bookId, targetSpeed)
-                    if (_state.value.bookId == bookId) {
+                    if (_state.value.musicItem == null && _state.value.bookId == bookId) {
                         controller?.setPlaybackSpeed(targetSpeed)
                         _state.value = _state.value.copy(speed = targetSpeed, usesBookSpeedOverride = true)
                         refreshQueueMetadata(bookId)
                     }
                 } else {
                     preferences.setDefaultSpeed(targetSpeed)
-                    if (_state.value.bookId == bookId && !_state.value.usesBookSpeedOverride) {
+                    if (_state.value.musicItem == null && bookId != null && _state.value.bookId == bookId && !_state.value.usesBookSpeedOverride) {
                         controller?.setPlaybackSpeed(targetSpeed)
                         _state.value = _state.value.copy(speed = targetSpeed)
                     }
@@ -564,7 +632,7 @@ class PlayerController @Inject constructor(
             try {
                 bookRepository.setBookPlaybackSpeed(bookId, null)
                 val speed = preferences.defaultSpeed.first()
-                if (_state.value.bookId != bookId) return@launch
+                if (_state.value.musicItem != null || _state.value.bookId != bookId) return@launch
                 controller?.setPlaybackSpeed(speed)
                 _state.value = _state.value.copy(speed = speed, usesBookSpeedOverride = false)
                 refreshQueueMetadata(bookId)
@@ -652,36 +720,54 @@ class PlayerController @Inject constructor(
         updateFromMediaItem(c.currentMediaItem)
     }
 
-    fun setSleepMinutes(minutes: Int) {
+    fun setSleepMinutes(
+        minutes: Int,
+        scope: SleepTimerScope = if (_state.value.musicItem != null) SleepTimerScope.MUSIC else SleepTimerScope.BOOKS,
+    ) {
         if (minutes <= 0) {
-            setSleepMode(SleepTimerMode.Off)
+            setSleepMode(SleepTimerMode.Off, scope)
         } else {
-            setSleepMode(SleepTimerMode.AfterDuration(minutes * 60_000L))
+            setSleepMode(SleepTimerMode.AfterDuration(minutes * 60_000L), scope)
         }
     }
 
-    fun setSleepMode(mode: SleepTimerMode) {
+    fun setSleepEndOfChapter(
+        scope: SleepTimerScope = if (_state.value.musicItem != null) SleepTimerScope.MUSIC else SleepTimerScope.BOOKS,
+    ) {
+        setSleepMode(SleepTimerMode.EndOfChapter, scope)
+    }
+
+    fun setSleepMode(
+        mode: SleepTimerMode,
+        scope: SleepTimerScope = if (_state.value.musicItem != null) SleepTimerScope.MUSIC else SleepTimerScope.BOOKS,
+    ) {
         val c = controller ?: return
         val args = when (mode) {
-            is SleepTimerMode.Off -> bundleOf("mode" to "off")
+            is SleepTimerMode.Off -> bundleOf(
+                "mode" to "off",
+                "scope" to scope.key,
+            )
             is SleepTimerMode.EndOfChapter -> bundleOf(
                 "mode" to "end_of_chapter",
-                "chapterId" to (_state.value.chapterId ?: -1L),
+                "scope" to scope.key,
+                "chapterId" to if (scope == SleepTimerScope.BOOKS) (_state.value.chapterId ?: -1L) else -1L,
             )
             is SleepTimerMode.AfterDuration -> bundleOf(
                 "mode" to "duration",
+                "scope" to scope.key,
                 "durationMs" to mode.durationMs,
             )
         }
         c.sendCustomCommand(SessionCommand(CustomCommands.SET_SLEEP_MODE, Bundle.EMPTY), args)
         _state.value = _state.value.copy(
             sleepMode = mode,
+            sleepScope = scope,
             sleepRemainingMs = when (mode) {
                 is SleepTimerMode.AfterDuration -> mode.durationMs
                 else -> null
             },
             sleepTargetChapterId = when (mode) {
-                is SleepTimerMode.EndOfChapter -> _state.value.chapterId
+                is SleepTimerMode.EndOfChapter -> if (scope == SleepTimerScope.BOOKS) _state.value.chapterId else null
                 else -> null
             },
         )
@@ -691,11 +777,15 @@ class PlayerController @Inject constructor(
         }
     }
 
-    fun extendSleep(extraMs: Long = 15 * 60_000L) {
+    fun extendSleep(extraMinutes: Int = 10) {
+        extendSleep(extraMinutes.coerceAtLeast(1) * 60_000L)
+    }
+
+    fun extendSleep(extraMs: Long) {
         val mode = _state.value.sleepMode
         if (mode is SleepTimerMode.AfterDuration) {
             val left = (_state.value.sleepRemainingMs ?: 0L) + extraMs
-            setSleepMode(SleepTimerMode.AfterDuration(left))
+            setSleepMode(SleepTimerMode.AfterDuration(left), _state.value.sleepScope)
         }
     }
 
@@ -795,8 +885,10 @@ class PlayerController @Inject constructor(
         }
         val endAt = extras.getLong(PlaybackStateKeys.SLEEP_END_ELAPSED_MS, -1L)
         val target = extras.getLong(PlaybackStateKeys.SLEEP_TARGET_CHAPTER_ID, -1L).takeIf { it > 0L }
+        val scope = SleepTimerScope.fromKey(extras.getString(PlaybackStateKeys.SLEEP_SCOPE))
         _state.value = _state.value.copy(
             sleepMode = mode,
+            sleepScope = scope,
             sleepRemainingMs = if (mode is SleepTimerMode.AfterDuration) {
                 (endAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             } else {
@@ -821,7 +913,9 @@ class PlayerController @Inject constructor(
                 durationMs = controller?.duration?.coerceAtLeast(0) ?: 0,
                 bufferedMs = controller?.bufferedPosition?.coerceAtLeast(0) ?: 0,
                 speed = controller?.playbackParameters?.speed ?: 1f,
-                sleepMode = previous.sleepMode, sleepRemainingMs = previous.sleepRemainingMs,
+                sleepMode = previous.sleepMode,
+                sleepScope = previous.sleepScope,
+                sleepRemainingMs = previous.sleepRemainingMs,
             )
             return
         }
@@ -838,6 +932,20 @@ class PlayerController @Inject constructor(
         val skipOutroMs = extras?.getLong(KEY_SKIP_OUTRO_MS) ?: _state.value.skipOutroMs
         val bookTotalMs = extras?.getLong(KEY_BOOK_TOTAL_MS) ?: _state.value.bookDurationMs
         val chapterStartOffsetMs = extras?.getLong(KEY_CHAPTER_START_OFFSET_MS) ?: 0L
+        val currentIdx = controller?.currentMediaItemIndex ?: -1
+        val itemCount = controller?.mediaItemCount ?: 0
+        val prevTitle = if (currentIdx > 0 && currentIdx < itemCount) {
+            runCatching { controller?.getMediaItemAt(currentIdx - 1) }
+                .getOrNull()
+                ?.takeUnless { isMusicMediaId(it.mediaId) }
+                ?.mediaMetadata?.title?.toString()
+        } else null
+        val nextTitle = if (currentIdx >= 0 && currentIdx + 1 < itemCount) {
+            runCatching { controller?.getMediaItemAt(currentIdx + 1) }
+                .getOrNull()
+                ?.takeUnless { isMusicMediaId(it.mediaId) }
+                ?.mediaMetadata?.title?.toString()
+        } else null
         _state.value = _state.value.copy(
             musicItem = null,
             bookDurationMs = bookTotalMs,
@@ -845,6 +953,8 @@ class PlayerController @Inject constructor(
             bookTitle = item.mediaMetadata.albumTitle?.toString() ?: _state.value.bookTitle,
             chapterId = chapterId,
             chapterTitle = item.mediaMetadata.title?.toString(),
+            previousChapterTitle = prevTitle,
+            nextChapterTitle = nextTitle,
             chapterIndex = index,
             chapterCount = count,
             usesBookSpeedOverride = usesBookSpeedOverride,
@@ -866,12 +976,7 @@ class PlayerController @Inject constructor(
     /** True when the whole chapter payload is already in the offline cache. */
     fun isChapterFullyCached(book: Book, remoteItemId: String): Boolean {
         return try {
-            val key = com.tingxia.app.data.remote.FqEndpoints.cacheKey(
-                book.remoteAudioBookId.orEmpty(),
-                remoteItemId,
-                book.remoteToneId,
-            )
-            cacheManager.isFullyCached(key)
+            cacheManager.isFullyCached(cacheManager.cacheKeyForBookChapter(book, remoteItemId))
         } catch (_: Exception) {
             false
         }
@@ -879,8 +984,7 @@ class PlayerController @Inject constructor(
 
     /**
      * Ask the stream service to decrypt and remux the chapters that are about to play.
-     * A cold chapter otherwise pays for the whole download plus ffmpeg at the moment the
-     * previous one ends; this moves that work into the current chapter's playback.
+     * For Ximalaya books, pre-resolves the next free episode URLs into the short-lived memory cache.
      */
     private fun warmUpcomingChapters(lookahead: Int = 2) {
         val bookId = _state.value.bookId ?: return
@@ -890,14 +994,22 @@ class PlayerController @Inject constructor(
                 val book = bookRepository.getBook(bookId) ?: return@runCatching
                 if (!book.isRemote) return@runCatching
                 val audioBookId = book.remoteAudioBookId?.takeIf { it.isNotBlank() } ?: return@runCatching
-                val tone = com.tingxia.app.data.remote.FqEndpoints.normalizeTone(book.remoteToneId)
                 val chapters = bookRepository.getChapters(bookId)
                 val index = chapters.indexOfFirst { it.id == chapterId }
                 if (index < 0) return@runCatching
                 chapters.drop(index + 1).take(lookahead).forEach { chapter ->
                     val itemId = chapter.remoteItemId?.takeIf { it.isNotBlank() } ?: return@forEach
                     if (isChapterFullyCached(book, itemId)) return@forEach
-                    runCatching { fqNovelApi.warm(audioBookId, itemId, tone) }
+                    when (book.sourceType) {
+                        BookSourceType.FQNOVEL -> {
+                            val tone = com.tingxia.app.data.remote.FqEndpoints.normalizeTone(book.remoteToneId)
+                            runCatching { fqPlayInfoResolver.warm(audioBookId, itemId, tone) }
+                        }
+                        BookSourceType.XIMALAYA -> {
+                            runCatching { ximalayaSession.resolveTrackUrl(itemId, allowCache = true) }
+                        }
+                        BookSourceType.LOCAL -> Unit
+                    }
                 }
             }
         }
@@ -1041,12 +1153,13 @@ class PlayerController @Inject constructor(
         const val KEY_TONE_ID = "tone_id"
         const val KEY_BOOK_TOTAL_MS = "book_total_ms"
         const val KEY_CHAPTER_START_OFFSET_MS = "chapter_start_offset_ms"
+        const val KEY_INITIAL_SPEED = "initial_playback_speed"
 
         /** Builds queue items with each chapter's linear start offset baked in. */
-        fun buildQueueItems(book: Book, chapters: List<Chapter>): List<MediaItem> {
+        fun buildQueueItems(book: Book, chapters: List<Chapter>, initialSpeed: Float? = null): List<MediaItem> {
             var acc = 0L
             return chapters.sortedBy { it.index }.map { ch ->
-                val item = ch.toMediaItem(book, chapters.size, acc)
+                val item = ch.toMediaItem(book, chapters.size, acc, initialSpeed)
                 acc += ch.durationMs.coerceAtLeast(0L)
                 item
             }
@@ -1074,6 +1187,7 @@ fun Chapter.toMediaItem(
     book: Book,
     chapterCount: Int = 0,
     chapterStartOffsetMs: Long = 0L,
+    initialSpeed: Float? = null,
 ): MediaItem {
     val clip = chapterClip(
         durationMs = durationMs,
@@ -1095,7 +1209,11 @@ fun Chapter.toMediaItem(
         PlayerController.KEY_TONE_ID to (book.remoteToneId ?: "0"),
         PlayerController.KEY_BOOK_TOTAL_MS to book.totalDurationMs,
         PlayerController.KEY_CHAPTER_START_OFFSET_MS to chapterStartOffsetMs,
-    )
+    ).apply {
+        if (initialSpeed != null) {
+            putFloat(PlayerController.KEY_INITIAL_SPEED, initialSpeed)
+        }
+    }
     val metadata = MediaMetadata.Builder()
         .setTitle(displayTitle)
         .setAlbumTitle(book.title)
@@ -1115,29 +1233,34 @@ fun Chapter.toMediaItem(
         .build()
     val isRemoteStream = book.isRemote &&
         !book.remoteAudioBookId.isNullOrBlank() && !remoteItemId.isNullOrBlank()
-    val mediaUri = if (isRemoteStream) {
-        com.tingxia.app.data.remote.FqEndpoints.streamUrl(
-            book.remoteAudioBookId!!,
-            remoteItemId!!,
-            book.remoteToneId,
-        )
-    } else {
-        uri
+    val mediaUri = when {
+        isRemoteStream && book.sourceType == BookSourceType.XIMALAYA ->
+            XimalayaEndpoints.streamUri(book.remoteAudioBookId!!, remoteItemId!!)
+        isRemoteStream ->
+            com.tingxia.app.data.remote.FqEndpoints.streamUrl(
+                book.remoteAudioBookId!!,
+                remoteItemId!!,
+                book.remoteToneId,
+            )
+        else -> uri
     }
     return MediaItem.Builder()
         .setMediaId("${book.id}_$id")
         .setUri(mediaUri)
         .apply {
-            // Stable cache key per (audiobook, voice, chapter) so playback and prefetch
-            // share one cache entry regardless of the query string.
+            // Stable cache key per (audiobook, source/voice, chapter) so playback and prefetch
+            // share one cache entry regardless of query strings or expiring CDN tokens.
             if (isRemoteStream) {
-                setCustomCacheKey(
+                val cacheKey = if (book.sourceType == BookSourceType.XIMALAYA) {
+                    XimalayaEndpoints.cacheKey(book.remoteAudioBookId!!, remoteItemId!!)
+                } else {
                     com.tingxia.app.data.remote.FqEndpoints.cacheKey(
                         book.remoteAudioBookId!!,
                         remoteItemId!!,
                         book.remoteToneId,
-                    ),
-                )
+                    )
+                }
+                setCustomCacheKey(cacheKey)
             }
         }
         .setMediaMetadata(metadata)

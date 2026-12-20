@@ -15,6 +15,16 @@ object ChapterIdentity {
 
     fun durationSec(durationMs: Long): Long = (durationMs.coerceAtLeast(0L) / 1000L)
 
+    fun scannedKey(
+        uri: String,
+        relativePath: String,
+        clipStartMs: Long?,
+        clipEndMs: Long?,
+    ): String = "$uri\u0000$relativePath\u0000${clipStartMs ?: -1L}\u0000${clipEndMs ?: -1L}"
+
+    fun scannedKey(chapter: ScannedChapter): String =
+        scannedKey(chapter.uri, chapter.relativePath, chapter.clipStartMs, chapter.clipEndMs)
+
     fun stableKey(relativePath: String, fileSize: Long, durationMs: Long): String {
         val payload = buildString {
             append(normalizeRelativePath(relativePath))

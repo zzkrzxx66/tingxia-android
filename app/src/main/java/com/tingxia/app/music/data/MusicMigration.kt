@@ -3,6 +3,12 @@ package com.tingxia.app.music.data
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+val MIGRATION_15_16 = object : Migration(15, 16) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE music_tracks ADD COLUMN pluginData TEXT")
+    }
+}
+
 val MIGRATION_13_14 = object : Migration(13, 14) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE music_tracks ADD COLUMN autoMatchEnabled INTEGER NOT NULL DEFAULT 1")
@@ -27,5 +33,20 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
         db.execSQL("CREATE TABLE IF NOT EXISTS music_queue (id INTEGER NOT NULL PRIMARY KEY, payload TEXT NOT NULL, updatedAt INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS music_listen_daily (trackId TEXT NOT NULL, dayStartMs INTEGER NOT NULL, listenedMs INTEGER NOT NULL, PRIMARY KEY(trackId,dayStartMs))")
         db.execSQL("CREATE INDEX IF NOT EXISTS index_music_listen_daily_dayStartMs ON music_listen_daily(dayStartMs)")
+    }
+}
+
+
+val MIGRATION_16_17 = object : Migration(16, 17) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE music_playlists ADD COLUMN customCover TEXT")
+        db.execSQL("ALTER TABLE music_playlists ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+val MIGRATION_17_18 = object : Migration(17, 18) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE music_playlists ADD COLUMN remoteCollection TEXT")
+        db.execSQL("ALTER TABLE music_playlists ADD COLUMN remoteSeen TEXT NOT NULL DEFAULT '[]'")
     }
 }

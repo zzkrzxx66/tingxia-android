@@ -12,6 +12,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,9 +26,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,22 +67,26 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.tingxia.app.music.model.MusicItem
+import com.tingxia.app.music.model.secureMusicArtworkUrl
 import com.tingxia.app.ui.theme.CoverPalette
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.cardBorderColor
+import com.tingxia.app.ui.theme.cardSurfaceColor
+import androidx.compose.material.icons.outlined.MusicNote
 
-/** Studio crimson-rose reserved for liked songs. */
-internal val LikedHeartColor = Color(0xFFB96056)
+/** Muted crimson reserved exclusively for liked songs (matches V4 TxHeartRed). */
+internal val LikedHeartColor = Color(0xFFD93848)
 
 /**
- * Clean square/rectangular music cover with a crisp 0.5dp keyline border so light covers stay
- * defined on white surfaces without adding synthetic glare over photography.
+ * Clean square music cover with a crisp 0.5dp optical hairline rim so light covers stay
+ * defined on pure white studio surfaces without heavy glare or bubbly corners.
  */
 @Composable
 internal fun MusicAlbumCover(
     title: String,
     coverUrl: String,
     modifier: Modifier = Modifier,
-    corner: Dp = 6.dp,
+    corner: Dp = 8.dp,
     framed: Boolean = true,
     activeOverlay: Boolean = false,
     isPlaying: Boolean = false,
@@ -90,9 +96,9 @@ internal fun MusicAlbumCover(
     val shape = RoundedCornerShape(corner)
     val darkTheme = LocalAppDarkTheme.current
     val rimColor = if (darkTheme || heroMode) {
-        Color.White.copy(alpha = if (heroMode) 0.12f else 0.09f)
+        Color.White.copy(alpha = if (heroMode) 0.12f else 0.10f)
     } else {
-        Color.Black.copy(alpha = 0.08f)
+        Color.Black.copy(alpha = 0.06f)
     }
     Box(
         modifier = modifier.clip(shape),
@@ -105,7 +111,7 @@ internal fun MusicAlbumCover(
         )
         if (coverUrl.isNotBlank()) {
             AsyncImage(
-                model = coverUrl,
+                model = coverUrl.secureMusicArtworkUrl(),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
@@ -204,7 +210,7 @@ private fun StudioFallbackCover(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Default.MusicNote,
+            imageVector = Icons.Outlined.MusicNote,
             contentDescription = null,
             tint = Color.White.copy(alpha = 0.55f),
             modifier = Modifier.fillMaxSize(if (heroMode) 0.26f else 0.38f),
@@ -243,13 +249,13 @@ internal fun MusicPlaylistMosaic(
                     horizontalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     AsyncImage(
-                        model = distinct[0],
+                        model = distinct[0].secureMusicArtworkUrl(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     AsyncImage(
-                        model = distinct[1],
+                        model = distinct[1].secureMusicArtworkUrl(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -260,13 +266,13 @@ internal fun MusicPlaylistMosaic(
                     horizontalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     AsyncImage(
-                        model = distinct[2],
+                        model = distinct[2].secureMusicArtworkUrl(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     AsyncImage(
-                        model = distinct[3],
+                        model = distinct[3].secureMusicArtworkUrl(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -370,7 +376,7 @@ internal fun MusicPlayerBackdrop(
     ) {
         if (coverUrl.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             AsyncImage(
-                model = coverUrl,
+                model = coverUrl.secureMusicArtworkUrl(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -416,7 +422,7 @@ internal fun Modifier.verticalEdgeFade(
     }
 
 /**
- * Flat tabs keep the library and search hierarchy visible without a second toolbar container.
+ * Flat editorial underline tabs anchored to a single 0.5dp architectural baseline.
  */
 @Composable
 internal fun MusicSegmentedSwitch(
@@ -425,30 +431,102 @@ internal fun MusicSegmentedSwitch(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val lineColor = MaterialTheme.colorScheme.outlineVariant
-    Row(modifier = modifier.height(48.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+    val baselineColor = MaterialTheme.colorScheme.outlineVariant
+    Row(
+        modifier = modifier
+            .height(44.dp)
+            .drawBehind {
+                val stroke = 0.5.dp.toPx()
+                drawLine(
+                    color = baselineColor,
+                    start = Offset(0f, size.height - stroke / 2f),
+                    end = Offset(size.width, size.height - stroke / 2f),
+                    strokeWidth = stroke,
+                )
+            },
+        horizontalArrangement = Arrangement.spacedBy(26.dp),
+    ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
             val textColor by animateColorAsState(
                 if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                animationSpec = tween(180), label = "tabTextColor",
+                animationSpec = tween(180),
+                label = "tabTextColor",
             )
             Box(
-                Modifier.widthIn(min = 62.dp).fillMaxHeight()
+                Modifier
+                    .fillMaxHeight()
                     .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) })
                     .drawBehind {
-                        if (selected) drawLine(textColor,
-                            Offset(0f, size.height - 1.dp.toPx()),
-                            Offset(size.width, size.height - 1.dp.toPx()),
-                            1.dp.toPx(), cap = StrokeCap.Butt)
+                        if (selected) {
+                            val indicatorH = 2.dp.toPx()
+                            val inset = 2.dp.toPx()
+                            drawRoundRect(
+                                color = textColor,
+                                topLeft = Offset(inset, size.height - indicatorH),
+                                size = Size((size.width - inset * 2f).coerceAtLeast(12.dp.toPx()), indicatorH),
+                                cornerRadius = CornerRadius(indicatorH / 2f, indicatorH / 2f),
+                            )
+                        }
                     },
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(label, style = MaterialTheme.typography.titleSmall,
+                Text(
+                    label,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = textColor, maxLines = 1)
+                    color = textColor,
+                    maxLines = 1,
+                )
             }
         }
+    }
+}
+
+/**
+ * V4 Pure Studio Light bare typographic selector for music sources, search types, and presets.
+ * Zero grey capsule pills — pure bold ink vs muted secondary ink hierarchy.
+ */
+@Composable
+internal fun MusicPillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val fg by animateColorAsState(
+        targetValue = when {
+            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+            selected -> MaterialTheme.colorScheme.onBackground
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+        },
+        animationSpec = tween(150),
+        label = "pillChipFg",
+    )
+    Box(
+        modifier = modifier
+            .height(32.dp)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = fg,
+            maxLines = 1,
+        )
     }
 }
 

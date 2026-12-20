@@ -17,6 +17,10 @@ class MediaPreferencesRepository @Inject constructor(@ApplicationContext context
     private val mutableWifiOnly = MutableStateFlow(downloads.getBoolean("wifiOnly", false))
     private val mutableSaveText = MutableStateFlow(downloads.getBoolean("saveText", true))
     private val mutableLyricFont = MutableStateFlow(music.getInt("lyric_font", 22).coerceIn(18, 28))
+    private val mutablePluginQuality = MutableStateFlow(initialPluginQuality(music))
+    private val mutableCellularPluginQuality = MutableStateFlow(initialCellularPluginQuality(music))
+    val pluginQuality = mutablePluginQuality.asStateFlow()
+    val cellularPluginQuality = mutableCellularPluginQuality.asStateFlow()
     val wifiOnly = mutableWifiOnly.asStateFlow()
     val saveText = mutableSaveText.asStateFlow()
     val lyricFontSize = mutableLyricFont.asStateFlow()
@@ -43,10 +47,61 @@ class MediaPreferencesRepository @Inject constructor(@ApplicationContext context
         mutableLyricFont.value = size
     }
 
+    suspend fun setPluginQuality(value: String) = withContext(Dispatchers.IO) {
+        require(com.tingxia.app.music.model.MusicQuality.entries.any { it.key == value })
+        check(
+            music.edit()
+                .putString("plugin_quality", value)
+                .putBoolean("plugin_quality_explicit", true)
+                .putBoolean("quality_default_highest_v1", true)
+                .commit(),
+        ) { "无法保存插件音质" }
+        mutablePluginQuality.value = value
+    }
+
+    suspend fun setCellularPluginQuality(value: String) = withContext(Dispatchers.IO) {
+        require(com.tingxia.app.music.model.MusicQuality.entries.any { it.key == value })
+        check(
+            music.edit()
+                .putString("cellular_plugin_quality", value)
+                .commit(),
+        ) { "无法保存移动网络音质" }
+        mutableCellularPluginQuality.value = value
+    }
+
+    fun effectivePluginQuality(isMetered: Boolean): String =
+        if (isMetered) cellularPluginQuality.value else pluginQuality.value
+
     suspend fun restore(snapshot: PreferencesSnapshot) {
         // Missing keys in v1/v2 and older v3 backups must leave newer preferences untouched.
         snapshot.downloadWifiOnly?.let { setWifiOnly(it) }
         snapshot.downloadSaveText?.let { setSaveText(it) }
         snapshot.musicLyricFontSize?.let { setLyricFontSize(it) }
+    }
+
+    private fun initialPluginQuality(prefs: android.content.SharedPreferences): String {
+        val saved = prefs.getString("plugin_quality", null)
+            ?.takeIf { value -> com.tingxia.app.music.model.MusicQuality.entries.any { it.key == value } }
+        if (!prefs.getBoolean("quality_default_highest_v1", false)) {
+            val explicit = prefs.getBoolean("plugin_quality_explicit", false)
+            val resolved = if (explicit && saved != null) saved else DEFAULT_PLUGIN_QUALITY
+            prefs.edit()
+                .putString("plugin_quality", resolved)
+                .putBoolean("quality_default_highest_v1", true)
+                .apply()
+            return resolved
+        }
+        return saved ?: DEFAULT_PLUGIN_QUALITY
+    }
+
+    private fun initialCellularPluginQuality(prefs: android.content.SharedPreferences): String {
+        val saved = prefs.getString("cellular_plugin_quality", null)
+            ?.takeIf { value -> com.tingxia.app.music.model.MusicQuality.entries.any { it.key == value } }
+        return saved ?: DEFAULT_CELLULAR_PLUGIN_QUALITY
+    }
+
+    companion object {
+        const val DEFAULT_PLUGIN_QUALITY = "master"
+        const val DEFAULT_CELLULAR_PLUGIN_QUALITY = "high"
     }
 }

@@ -13,24 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Forward30
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.LocationSearching
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay30
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.TextDecrease
-import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -40,12 +29,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tingxia.app.R
 import com.tingxia.app.data.remote.FqChapterTimeline
 import com.tingxia.app.player.SeekOffsets
@@ -53,14 +46,20 @@ import com.tingxia.app.ui.components.ReadAlongList
 import com.tingxia.app.ui.components.activeSentenceIndex
 import com.tingxia.app.ui.components.formatDuration
 import com.tingxia.app.ui.components.rememberReadAlongRanges
+import com.tingxia.app.ui.designsystem.TxProgressBar
+import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.Replay30
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.TextDecrease
+import androidx.compose.material.icons.rounded.TextIncrease
+import com.tingxia.app.ui.components.AppIcons
 
 /**
- * The player's second page: the chapter text, read like lyrics.
+ * The player's second page: luminous floating synced transcript over the frosted cover atmosphere.
  *
- * When the chapter carries trustworthy sentence timings the spoken sentence is lit, the
- * rest recedes, the list keeps it centred, and a tap seeks the audio there. Without
- * timings (narrated editions, whose time points belong to an older transcript) this is
- * plain reading — highlighting the wrong sentence is worse than highlighting none.
+ * Adapts seamlessly to Light (pearl-white veil + deep studio ink) and Dark/OLED themes.
  */
 @Composable
 fun PlayerTextPage(
@@ -83,13 +82,19 @@ fun PlayerTextPage(
     onRetry: () -> Unit = {},
     accent: Color = Color(0xFFE7D3A3),
 ) {
+    val isDark = LocalAppDarkTheme.current
+    val primaryInk = if (isDark) Color(0xFFF4F5F7) else Color(0xFF111214)
+    val secondaryInk = if (isDark) Color(0xFF9EA4B0) else Color(0xFF6B717D)
+    val tertiaryInk = if (isDark) Color(0xFF6E7480) else Color(0xFF9CA2AE)
+    val trackBg = if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF111214).copy(alpha = 0.10f)
+    // High-contrast highlight ink: crisp studio ink in Light Mode, bright luminous ink in Dark Mode.
+    val highlightInk = if (isDark) primaryInk else primaryInk
+
     var follow by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
     val ranges = rememberReadAlongRanges(timeline)
     val synced = timeline?.synced == true
 
-    // The player reports its position every 500 ms; a sentence lasts a few seconds, so the
-    // highlight is interpolated between polls or every boundary would visibly lag.
     val smoothPosition = rememberSmoothPositionMs(targetMs = positionMs, animate = isPlaying && synced)
     val activeSentence by remember(timeline, synced) {
         derivedStateOf {
@@ -98,7 +103,6 @@ fun PlayerTextPage(
         }
     }
 
-    // A manual drag hands control to the reader; the follow button takes it back.
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
             if (interaction is DragInteraction.Start) follow = false
@@ -109,31 +113,27 @@ fun PlayerTextPage(
         if (!follow || activeSentence < 0) return@LaunchedEffect
         val paragraph = timeline?.sentences?.getOrNull(activeSentence)?.spans?.firstOrNull()?.paragraph
             ?: return@LaunchedEffect
-        // Park the spoken line a third of the way down instead of at the very top.
         val offset = -(listState.layoutInfo.viewportSize.height * 0.35f).toInt()
         runCatching { listState.animateScrollToItem(paragraph.coerceAtLeast(0), offset) }
     }
 
-    val activeAccent = accent
     Column(modifier = modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    stringResource(if (synced) R.string.chapter_text_synced else R.string.chapter_text_title),
+                    text = stringResource(if (synced) R.string.chapter_text_synced else R.string.chapter_text_title),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (synced) {
-                        activeAccent
-                    } else {
-                        Color.White.copy(alpha = 0.6f)
-                    },
+                    color = if (synced) primaryInk else tertiaryInk,
                 )
                 Text(
-                    timeline?.title?.takeIf { it.isNotBlank() } ?: chapterTitle,
+                    text = timeline?.title?.takeIf { it.isNotBlank() } ?: chapterTitle,
                     style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
+                    color = primaryInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -141,11 +141,11 @@ fun PlayerTextPage(
             if (synced) {
                 IconButton(onClick = { follow = !follow }) {
                     Icon(
-                        if (follow) Icons.Default.MyLocation else Icons.Default.LocationSearching,
+                        if (follow) AppIcons.LocateCurrent else AppIcons.LocateCurrent,
                         contentDescription = stringResource(
                             if (follow) R.string.chapter_text_following else R.string.chapter_text_follow,
                         ),
-                        tint = if (follow) activeAccent else Color.White.copy(alpha = 0.7f),
+                        tint = if (follow) primaryInk else secondaryInk,
                     )
                 }
             }
@@ -154,9 +154,9 @@ fun PlayerTextPage(
                 enabled = fontSize > 12f,
             ) {
                 Icon(
-                    Icons.Default.TextDecrease,
+                    Icons.Rounded.TextDecrease,
                     contentDescription = stringResource(R.string.chapter_text_font_smaller),
-                    tint = Color.White.copy(alpha = if (fontSize > 12f) 0.85f else 0.35f),
+                    tint = if (fontSize > 12f) secondaryInk else tertiaryInk.copy(alpha = 0.4f),
                 )
             }
             IconButton(
@@ -164,9 +164,9 @@ fun PlayerTextPage(
                 enabled = fontSize < 26f,
             ) {
                 Icon(
-                    Icons.Default.TextIncrease,
+                    Icons.Rounded.TextIncrease,
                     contentDescription = stringResource(R.string.chapter_text_font_larger),
-                    tint = Color.White.copy(alpha = if (fontSize < 26f) 0.85f else 0.35f),
+                    tint = if (fontSize < 26f) secondaryInk else tertiaryInk.copy(alpha = 0.4f),
                 )
             }
         }
@@ -181,23 +181,25 @@ fun PlayerTextPage(
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
                         strokeWidth = 2.dp,
-                        color = Color.White,
+                        color = primaryInk,
                     )
                     Spacer(Modifier.size(12.dp))
                     Text(
                         stringResource(R.string.chapter_text_loading),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = secondaryInk,
                     )
                 }
                 error != null -> Column(Modifier.padding(horizontal = 24.dp, vertical = 32.dp)) {
-                    Text(error, color = Color.White.copy(alpha = 0.8f))
-                    androidx.compose.material3.TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+                    Text(error, color = secondaryInk)
+                    TextButton(onClick = onRetry) {
+                        Text(stringResource(R.string.retry), color = primaryInk)
+                    }
                 }
                 timeline == null || timeline.paragraphs.isEmpty() -> Text(
                     stringResource(R.string.chapter_text_missing),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.8f),
+                    color = secondaryInk,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 48.dp),
                 )
                 else -> ReadAlongList(
@@ -205,12 +207,14 @@ fun PlayerTextPage(
                     ranges = ranges,
                     activeSentence = activeSentence,
                     fontSize = fontSize,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .transcriptEdgeFade(),
                     listState = listState,
                     dimInactive = synced,
-                    onColor = Color.White.copy(alpha = 0.92f),
-                    highlightColor = activeAccent,
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
+                    onColor = primaryInk,
+                    highlightColor = highlightInk,
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 28.dp),
                     onTapSentence = if (!synced) {
                         null
                     } else {
@@ -223,28 +227,21 @@ fun PlayerTextPage(
             }
         }
 
-        // Separate time/progress row from the 5 transport buttons so hour-long timestamps
-        // (e.g. 1:23:45) never collide with buttons on 320dp screens or large font scales.
+        // Thumb-free slim progress bar + tabular timestamps
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 4.dp),
+                .padding(horizontal = 26.dp, vertical = 4.dp),
         ) {
             if (durationMs > 0L) {
                 val chapterFraction = (playbackPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                LinearProgressIndicator(
-                    progress = { chapterFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.5.dp)
-                        .clip(CircleShape),
-                    color = activeAccent,
-                    trackColor = Color.White.copy(alpha = 0.14f),
-                    strokeCap = StrokeCap.Round,
-                    gapSize = 0.dp,
-                    drawStopIndicator = {},
+                TxProgressBar(
+                    progress = chapterFraction,
+                    color = primaryInk,
+                    trackColor = trackBg,
+                    height = 3.5.dp,
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -253,69 +250,88 @@ fun PlayerTextPage(
             ) {
                 Text(
                     formatDuration(playbackPositionMs),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color.White.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = tertiaryInk,
                     maxLines = 1,
                 )
                 Text(
-                    if (durationMs > 0L) formatDuration(durationMs) else "--:--",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color.White.copy(alpha = 0.48f),
+                    if (durationMs > 0L) "-${formatDuration((durationMs - playbackPositionMs).coerceAtLeast(0L))}" else "--:--",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = tertiaryInk,
                     maxLines = 1,
                 )
             }
         }
 
+        // Bare solid-ink bottom transport glyphs (zero circular backdrop)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
+                .padding(horizontal = 20.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(onClick = onPrev, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onPrev, modifier = Modifier.size(42.dp)) {
                 Icon(
-                    Icons.Default.SkipPrevious,
+                    Icons.Rounded.SkipPrevious,
                     contentDescription = stringResource(R.string.previous_chapter),
-                    tint = Color.White.copy(alpha = 0.85f),
+                    tint = secondaryInk,
                     modifier = Modifier.size(22.dp),
                 )
             }
-            IconButton(onClick = { onSeekBy(-SeekOffsets.LONG_MS) }, modifier = Modifier.size(42.dp)) {
+            IconButton(onClick = { onSeekBy(-SeekOffsets.LONG_MS) }, modifier = Modifier.size(44.dp)) {
                 Icon(
-                    Icons.Default.Replay30,
+                    Icons.Rounded.Replay30,
                     contentDescription = stringResource(R.string.rewind_30_seconds),
-                    tint = Color.White.copy(alpha = 0.90f),
-                    modifier = Modifier.size(24.dp),
+                    tint = primaryInk,
+                    modifier = Modifier.size(25.dp),
                 )
             }
-            IconButton(onClick = onToggle, modifier = Modifier.size(52.dp)) {
-                Icon(
-                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = stringResource(
-                        if (isPlaying) R.string.pause else R.string.play,
-                    ),
-                    tint = Color.White,
-                    modifier = Modifier.size(32.dp),
+            IconButton(onClick = onToggle, modifier = Modifier.size(54.dp)) {
+                PlayPauseGlyph(
+                    isPlaying = isPlaying,
+                    tint = primaryInk,
+                    size = 34.dp,
                 )
             }
-            IconButton(onClick = { onSeekBy(SeekOffsets.LONG_MS) }, modifier = Modifier.size(42.dp)) {
+            IconButton(onClick = { onSeekBy(SeekOffsets.LONG_MS) }, modifier = Modifier.size(44.dp)) {
                 Icon(
-                    Icons.Default.Forward30,
+                    Icons.Rounded.Forward30,
                     contentDescription = stringResource(R.string.forward_30_seconds),
-                    tint = Color.White.copy(alpha = 0.90f),
-                    modifier = Modifier.size(24.dp),
+                    tint = primaryInk,
+                    modifier = Modifier.size(25.dp),
                 )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onNext, modifier = Modifier.size(42.dp)) {
                 Icon(
-                    Icons.Default.SkipNext,
+                    Icons.Rounded.SkipNext,
                     contentDescription = stringResource(R.string.next_chapter),
-                    tint = Color.White.copy(alpha = 0.85f),
+                    tint = secondaryInk,
                     modifier = Modifier.size(22.dp),
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
     }
 }
+
+private fun Modifier.transcriptEdgeFade(): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Transparent,
+                0.08f to Color.Black,
+                0.88f to Color.Black,
+                1f to Color.Transparent,
+            ),
+            blendMode = BlendMode.DstIn,
+        )
+    }

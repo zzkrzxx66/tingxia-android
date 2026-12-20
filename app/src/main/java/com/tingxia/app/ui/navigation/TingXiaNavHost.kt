@@ -1,121 +1,290 @@
 package com.tingxia.app.ui.navigation
 
-import com.tingxia.app.ui.components.AppIcons
-
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.core.content.ContextCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.tingxia.app.ui.book.BookDetailScreen
 import com.tingxia.app.R
-import com.tingxia.app.ui.player.FullPlayerScreen
+import com.tingxia.app.music.ui.MusicCatalogDetailScreen
+import com.tingxia.app.music.ui.MusicCatalogViewModel
+import com.tingxia.app.music.ui.MusicDownloadsScreen
+import com.tingxia.app.music.ui.MusicMiniPlayer
+import com.tingxia.app.music.ui.MusicPlayerScreen
+import com.tingxia.app.music.ui.MusicPluginsScreen
+import com.tingxia.app.music.ui.MusicToolsViewModel
+import com.tingxia.app.music.ui.MusicViewModel
+import com.tingxia.app.player.SleepTimerMode
+import com.tingxia.app.player.SleepTimerScope
+import com.tingxia.app.ui.book.BookDetailScreen
+import com.tingxia.app.ui.components.AppIcons
+import com.tingxia.app.ui.designsystem.LocalDockHeight
+import com.tingxia.app.ui.designsystem.TxLayout
+import com.tingxia.app.ui.designsystem.TxMotion
+import com.tingxia.app.ui.designsystem.TxSnackbarHost
+import com.tingxia.app.ui.designsystem.animateTxColor
+import com.tingxia.app.ui.designsystem.frostedDock
+import com.tingxia.app.ui.designsystem.quietSelectable
+import com.tingxia.app.ui.designsystem.rememberAnimationsEnabled
+import com.tingxia.app.ui.home.BookStoreTabScreen
+import com.tingxia.app.ui.home.BooksShelfTabScreen
+import com.tingxia.app.ui.home.CatalogSource
+import com.tingxia.app.ui.home.MusicDiscoverSubTab
+import com.tingxia.app.ui.home.MusicDiscoverTabScreen
+import com.tingxia.app.ui.home.MusicLibrarySubTab
+import com.tingxia.app.ui.home.MusicLibraryTabScreen
+import com.tingxia.app.ui.home.ProfileScreen
 import com.tingxia.app.ui.player.ChapterPickerSheet
+import com.tingxia.app.ui.player.FullPlayerScreen
 import com.tingxia.app.ui.player.MiniPlayerBar
-import com.tingxia.app.ui.theme.TingXiaTheme
 import com.tingxia.app.ui.player.PlayerViewModel
 import com.tingxia.app.ui.settings.SettingsScreen
-import com.tingxia.app.ui.shelf.FqNovelCatalogScreen
-import com.tingxia.app.ui.shelf.ShelfScreen
+import com.tingxia.app.ui.shelf.ShelfViewModel
+import com.tingxia.app.ui.shelf.XimalayaCatalogViewModel
 import com.tingxia.app.ui.stats.StatsScreen
-import com.tingxia.app.music.ui.*
-import com.tingxia.app.player.SleepTimerMode
+import com.tingxia.app.ui.theme.TingXiaTheme
+import com.tingxia.app.ui.theme.TxDarkStageTheme
+import com.tingxia.app.ximalaya.XimalayaAccountScreen
+import com.tingxia.app.ximalaya.XimalayaCommentsSheet
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
 
 object Routes {
-    const val SHELF = "shelf"
-    const val ONLINE = "online"
+    // 5 balanced, non-overlapping top-level tabs (听书 · 书城 · 音乐 · 乐馆 · 我的)
+    const val BOOKS = "books"
+    const val BOOK_STORE = "bookstore"
+    const val MUSIC = "music"
+    const val MUSIC_DISCOVER = "music_discover"
+    const val STATS = "stats"
+    const val PROFILE = "profile"
+
+    // Secondary & detail destinations
     const val BOOK = "book/{bookId}"
     const val PLAYER = "player"
-    const val SETTINGS = "settings"
     const val DOWNLOADS = "downloads?bookId={bookId}"
     fun downloads(bookId: Long? = null) = bookId?.let { "downloads?bookId=$it" } ?: "downloads"
-    const val STATS = "stats"
-    const val MUSIC = "music"
+
+    const val MUSIC_DOWNLOADS = "music/downloads"
     const val MUSIC_PLAYER = "music/player"
+    const val MUSIC_PLUGINS = "music/plugins"
+    const val MUSIC_CATALOG_DETAIL = "music/catalog/detail"
+    const val XIMALAYA_ACCOUNT = "ximalaya/account"
+    const val SETTINGS = "settings"
+    const val OPEN_SOURCE = "settings/licenses"
 
     fun book(bookId: Long) = "book/$bookId"
 }
 
+private enum class ActiveAudioKind {
+    BOOKS,
+    MUSIC,
+}
+
+private val TOP_LEVEL_ROUTES = setOf(
+    Routes.BOOKS,
+    Routes.BOOK_STORE,
+    Routes.MUSIC,
+    Routes.MUSIC_DISCOVER,
+    Routes.PROFILE,
+)
+
 @Composable
 fun TingXiaNavHost(
     playerViewModel: PlayerViewModel = hiltViewModel(),
+    shelfViewModel: ShelfViewModel = hiltViewModel(),
+    ximalayaCatalogViewModel: XimalayaCatalogViewModel = hiltViewModel(),
     musicViewModel: MusicViewModel = hiltViewModel(),
+    musicCatalogViewModel: MusicCatalogViewModel = hiltViewModel(),
+    musicToolsViewModel: MusicToolsViewModel = hiltViewModel(),
     musicOpenRequest: Long = 0,
+    bookPlayerOpenRequest: Long = 0,
     downloadsOpenRequest: Long = 0,
-    sharedMusicText: String? = null,
-    onMusicShareConsumed: () -> Unit = {},
+    musicDownloadsOpenRequest: Long = 0,
 ) {
+    val context = LocalContext.current
+    val navPrefs = remember(context) {
+        context.getSharedPreferences("tingxia_nav_prefs", Context.MODE_PRIVATE)
+    }
+    val initialTab = remember(navPrefs) {
+        when (navPrefs.getString("last_tab", Routes.BOOKS)) {
+            Routes.BOOK_STORE -> Routes.BOOK_STORE
+            Routes.MUSIC -> Routes.MUSIC
+            Routes.MUSIC_DISCOVER -> Routes.MUSIC_DISCOVER
+            else -> Routes.BOOKS
+        }
+    }
+
     val navController = rememberNavController()
-    val playerState by playerViewModel.state.collectAsStateWithLifecycle()
+    val bookSummary by remember(playerViewModel) {
+        playerViewModel.state.map { it.bookId to it.isPlaying }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = null to false,
+    )
+    val activeBookId = bookSummary.first
+    val isBookPlaying = bookSummary.second
+    val playerError by remember(playerViewModel) {
+        playerViewModel.state.map { it.lastError to it.errorCanSkip }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null to false)
     val downloadMessage by playerViewModel.downloadMessage.collectAsStateWithLifecycle()
     val toast by playerViewModel.toast.collectAsStateWithLifecycle()
-    val musicState by musicViewModel.playback.collectAsStateWithLifecycle()
-    val musicLiked by musicViewModel.liked.collectAsStateWithLifecycle()
+    val musicSummary by remember(musicViewModel) {
+        musicViewModel.playback.map { it.hasMedia to it.isPlaying }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = false to false,
+    )
+    val hasMusicMedia = musicSummary.first
+    val isMusicPlaying = musicSummary.second
+    val musicError by remember(musicViewModel) {
+        musicViewModel.playback.map { it.error }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
     val musicMessage by musicViewModel.message.collectAsStateWithLifecycle()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
-    val showMini = (playerState.bookId != null || musicState.hasMedia) && currentRoute != Routes.PLAYER && currentRoute != Routes.MUSIC_PLAYER
-    val atTopLevel = currentRoute == Routes.SHELF ||
-        currentRoute == Routes.ONLINE || currentRoute == Routes.MUSIC ||
-        currentRoute == Routes.STATS
+
+    var bookStoreSource by rememberSaveable { mutableStateOf(CatalogSource.XIMALAYA) }
+    var musicLibrarySubTab by rememberSaveable { mutableStateOf(MusicLibrarySubTab.SONGS) }
+    var musicDiscoverSubTab by rememberSaveable { mutableStateOf(MusicDiscoverSubTab.RECOMMEND) }
+    var lastActiveMedia by rememberSaveable { mutableStateOf<ActiveAudioKind?>(null) }
+
+    LaunchedEffect(currentRoute) {
+        if (currentRoute in setOf(Routes.BOOKS, Routes.BOOK_STORE, Routes.MUSIC, Routes.MUSIC_DISCOVER)) {
+            navPrefs.edit().putString("last_tab", currentRoute).apply()
+        }
+        if (currentRoute in TOP_LEVEL_ROUTES) {
+            musicCatalogViewModel.resetDetails()
+        }
+    }
+    LaunchedEffect(isMusicPlaying) {
+        if (isMusicPlaying) lastActiveMedia = ActiveAudioKind.MUSIC
+    }
+    LaunchedEffect(isBookPlaying) {
+        if (isBookPlaying) lastActiveMedia = ActiveAudioKind.BOOKS
+    }
+
+    val inBooksContext = currentRoute == Routes.BOOKS ||
+        currentRoute == Routes.BOOK_STORE ||
+        currentRoute == Routes.BOOK ||
+        currentRoute == Routes.DOWNLOADS
+    val inMusicContext = currentRoute == Routes.MUSIC ||
+        currentRoute == Routes.MUSIC_DISCOVER ||
+        currentRoute == Routes.MUSIC_CATALOG_DETAIL ||
+        currentRoute == Routes.MUSIC_DOWNLOADS ||
+        currentRoute == Routes.MUSIC_PLUGINS
+
+    val miniMode: ActiveAudioKind? = when {
+        currentRoute == Routes.PLAYER || currentRoute == Routes.MUSIC_PLAYER -> null
+        // Smart deduplication: on 听书 shelf when actively showing the same audiobook in the top spotlight
+        currentRoute == Routes.BOOKS && !isMusicPlaying && activeBookId != null -> null
+        // Actively playing audio always stays one tap away across all screens.
+        isMusicPlaying -> ActiveAudioKind.MUSIC
+        isBookPlaying -> ActiveAudioKind.BOOKS
+        // When paused, keep Books and Music clean and non-intrusive.
+        inBooksContext -> if (activeBookId != null) ActiveAudioKind.BOOKS else null
+        inMusicContext -> if (hasMusicMedia) ActiveAudioKind.MUSIC else null
+        lastActiveMedia == ActiveAudioKind.MUSIC && hasMusicMedia -> ActiveAudioKind.MUSIC
+        lastActiveMedia == ActiveAudioKind.BOOKS && activeBookId != null -> ActiveAudioKind.BOOKS
+        hasMusicMedia -> ActiveAudioKind.MUSIC
+        activeBookId != null -> ActiveAudioKind.BOOKS
+        else -> null
+    }
+    val showMini = miniMode != null
+    val atTopLevel = currentRoute in TOP_LEVEL_ROUTES
+
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(downloadMessage, currentRoute) {
-        if (currentRoute != Routes.DOWNLOADS) downloadMessage?.let { snackbar.showSnackbar(it); playerViewModel.downloadMessage.value = null }
+        if (currentRoute != Routes.DOWNLOADS) {
+            downloadMessage?.let {
+                snackbar.showSnackbar(it)
+                playerViewModel.downloadMessage.value = null
+            }
+        }
     }
     val notificationDeniedMessage = stringResource(R.string.notification_permission_denied)
     val skipChapterLabel = stringResource(R.string.skip_chapter)
-    val context = LocalContext.current
-    val permissionPrompts = remember(context) { context.getSharedPreferences("permission_prompts", android.content.Context.MODE_PRIVATE) }
+    val permissionPrompts = remember(context) {
+        context.getSharedPreferences("permission_prompts", Context.MODE_PRIVATE)
+    }
     var pendingPlayback by remember { mutableStateOf<(() -> Unit)?>(null) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -124,7 +293,6 @@ fun TingXiaNavHost(
         pendingPlayback = null
         action?.invoke()
         if (!granted) {
-            // Playback is still allowed, but Android may hide the media notification.
             playerViewModel.showMessage(notificationDeniedMessage)
         }
     }
@@ -141,23 +309,89 @@ fun TingXiaNavHost(
         }
     }
 
+    val navigateTab: (String) -> Unit = { target ->
+        if (currentRoute == target) {
+            when (target) {
+                Routes.BOOK_STORE -> {
+                    shelfViewModel.clearFqSelection()
+                    ximalayaCatalogViewModel.resetNested()
+                }
+                Routes.MUSIC -> {
+                    musicCatalogViewModel.resetDetails()
+                    musicViewModel.selectedPlaylist.value = null
+                }
+                Routes.MUSIC_DISCOVER -> {
+                    musicCatalogViewModel.resetDetails()
+                }
+            }
+        } else {
+            navController.navigate(target) {
+                popUpTo(navController.graph.startDestinationId) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    val playBookAction: (Long) -> Unit = { id ->
+        val current = playerViewModel.state.value
+        if (current.bookId == id && current.isPlaying) {
+            playerViewModel.togglePlayPause()
+        } else {
+            startPlayback {
+                playerViewModel.playBook(id) { ok ->
+                    if (ok) navController.navigate(Routes.PLAYER) { launchSingleTop = true }
+                }
+            }
+        }
+    }
+
+    val openMusicCatalogDetail: () -> Unit = {
+        navController.navigate(Routes.MUSIC_CATALOG_DETAIL) { launchSingleTop = true }
+    }
+
     LaunchedEffect(downloadsOpenRequest) {
         if (downloadsOpenRequest > 0) navController.navigate(Routes.downloads()) { launchSingleTop = true }
     }
-    LaunchedEffect(musicOpenRequest) {
-        if (musicOpenRequest > 0) navController.navigate(if (musicState.hasMedia) Routes.MUSIC_PLAYER else Routes.MUSIC) { launchSingleTop = true }
+    LaunchedEffect(musicDownloadsOpenRequest) {
+        if (musicDownloadsOpenRequest > 0) navController.navigate(Routes.MUSIC_DOWNLOADS) { launchSingleTop = true }
     }
-    LaunchedEffect(sharedMusicText) {
-        sharedMusicText?.let { text ->
-            musicViewModel.selectedPlaylist.value = null
-            navController.navigate(Routes.MUSIC) { launchSingleTop = true }
-            musicViewModel.editLink(text)
-            musicViewModel.parse()
-            onMusicShareConsumed()
+    LaunchedEffect(bookPlayerOpenRequest) {
+        if (bookPlayerOpenRequest > 0) {
+            var hasBook = playerViewModel.state.value.bookId != null
+            if (!hasBook) {
+                hasBook = withTimeoutOrNull(600L) {
+                    playerViewModel.state.first { it.bookId != null }
+                    true
+                } ?: false
+            }
+            if (hasBook) {
+                navController.navigate(Routes.PLAYER) { launchSingleTop = true }
+            } else {
+                navigateTab(Routes.BOOKS)
+            }
         }
     }
-    LaunchedEffect(musicState.error) {
-        if (currentRoute != Routes.MUSIC_PLAYER) musicState.error?.let { snackbar.showSnackbar(it) }
+    LaunchedEffect(musicOpenRequest) {
+        if (musicOpenRequest > 0) {
+            var ready = musicViewModel.playback.value.hasMedia
+            if (!ready) {
+                ready = withTimeoutOrNull(600L) {
+                    musicViewModel.playback.first { it.hasMedia }
+                    true
+                } ?: false
+            }
+            if (ready) {
+                navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true }
+            } else {
+                navigateTab(Routes.MUSIC)
+            }
+        }
+    }
+    LaunchedEffect(musicError) {
+        if (currentRoute != Routes.MUSIC_PLAYER) musicError?.let { snackbar.showSnackbar(it) }
     }
     LaunchedEffect(musicMessage) {
         musicMessage?.let { snackbar.showSnackbar(it); musicViewModel.message.value = null }
@@ -168,11 +402,11 @@ fun TingXiaNavHost(
         onDispose { /* keep session alive for background play */ }
     }
 
-    LaunchedEffect(playerState.lastError) {
-        playerState.lastError?.let {
+    LaunchedEffect(playerError.first) {
+        playerError.first?.let {
             val result = snackbar.showSnackbar(
                 message = it,
-                actionLabel = if (playerState.errorCanSkip) skipChapterLabel else null,
+                actionLabel = if (playerError.second) skipChapterLabel else null,
             )
             playerViewModel.clearError()
             if (result == SnackbarResult.ActionPerformed) playerViewModel.nextChapter()
@@ -185,281 +419,278 @@ fun TingXiaNavHost(
         }
     }
 
-    // Outer Scaffold only hosts the mini player / snackbar.
-    // contentWindowInsets = 0 so status-bar padding is applied once by each
-    // destination's own TopAppBar (avoids a large blank strip under the status bar).
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = {
-            if (showMini || atTopLevel) {
-                Column(modifier = if (atTopLevel) Modifier else Modifier.navigationBarsPadding()) {
-                    AnimatedVisibility(
-                        visible = showMini,
-                        enter = slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it } +
-                            fadeIn(tween(280)),
-                        exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(180)),
-                    ) {
-                        if (musicState.hasMedia) MusicMiniPlayer(
-                            state = musicState,
-                            onOpen = { navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true } },
-                            onToggle = musicViewModel::toggle,
-                            onNext = musicViewModel::next,
-                            liked = musicState.item?.stableId in musicLiked,
-                            onToggleLike = { musicState.item?.let(musicViewModel::like) },
-                            onPrevious = musicViewModel::previous,
-                        )
-                        else MiniPlayerBar(
-                            state = playerState,
-                            onToggle = { playerViewModel.togglePlayPause() },
-                            onOpen = { navController.navigate(Routes.PLAYER) { launchSingleTop = true } },
-                            onNext = { playerViewModel.nextChapter() },
-                            onPrevious = { playerViewModel.previousChapter() },
-                        )
-                    }
-                    if (atTopLevel) {
-                        val navigationColors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.onSurface,
-                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                            indicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            modifier = Modifier.navigationBarsPadding().height(62.dp),
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            tonalElevation = 0.dp,
-                        ) {
-                            val shelfSelected = currentRoute == Routes.SHELF
-                            NavigationBarItem(
-                                colors = navigationColors,
-                                selected = shelfSelected,
-                                onClick = {
-                                    if (!shelfSelected) {
-                                        navController.navigate(Routes.SHELF) {
-                                            popUpTo(Routes.SHELF) { inclusive = false }
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        if (shelfSelected) AppIcons.ShelfFilled else AppIcons.Shelf,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        stringResource(R.string.nav_shelf),
-                                        fontWeight = if (shelfSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
-                                    )
-                                },
-                            )
-                            val onlineSelected = currentRoute == Routes.ONLINE
-                            NavigationBarItem(
-                                colors = navigationColors,
-                                selected = onlineSelected,
-                                onClick = {
-                                    if (!onlineSelected) {
-                                        navController.navigate(Routes.ONLINE) {
-                                            popUpTo(Routes.SHELF)
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        if (onlineSelected) AppIcons.DiscoverFilled else AppIcons.Discover,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        stringResource(R.string.nav_online),
-                                        fontWeight = if (onlineSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
-                                    )
-                                },
-                            )
-                            val musicSelected = currentRoute == Routes.MUSIC
-                            NavigationBarItem(
-                                colors = navigationColors,
-                                selected = musicSelected,
-                                onClick = {
-                                    if (!musicSelected) {
-                                        navController.navigate(Routes.MUSIC) {
-                                            popUpTo(Routes.SHELF)
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        if (musicSelected) AppIcons.MusicFilled else AppIcons.Music,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        stringResource(R.string.nav_music),
-                                        fontWeight = if (musicSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
-                                    )
-                                },
-                            )
-                            val statsSelected = currentRoute == Routes.STATS
-                            NavigationBarItem(
-                                colors = navigationColors,
-                                selected = statsSelected,
-                                onClick = {
-                                    if (!statsSelected) {
-                                        navController.navigate(Routes.STATS) {
-                                            popUpTo(Routes.SHELF)
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        if (statsSelected) AppIcons.StatsFilled else AppIcons.Stats,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        stringResource(R.string.nav_stats),
-                                        fontWeight = if (statsSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        content = { innerPadding ->
+    val density = LocalDensity.current
+    val animationsEnabled = rememberAnimationsEnabled()
+    var dockHeight by remember { mutableStateOf(0.dp) }
+    val showDock = showMini || atTopLevel
+    LaunchedEffect(showDock) {
+        if (!showDock) dockHeight = 0.dp
+    }
+    // Top-level tabs and Settings read LocalDockHeight directly so content scrolls cleanly
+    // behind the floating Liquid Glass dock; other secondary routes keep safe inset clearance.
+    val fullBleedBehindDock = atTopLevel ||
+        currentRoute == Routes.SETTINGS ||
+        currentRoute == Routes.PLAYER ||
+        currentRoute == Routes.MUSIC_PLAYER
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        CompositionLocalProvider(LocalDockHeight provides dockHeight) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // Only lift content above the bottom bar; never re-apply status bars.
-                    .padding(bottom = innerPadding.calculateBottomPadding())
-                    .consumeWindowInsets(PaddingValues(bottom = innerPadding.calculateBottomPadding())),
+                    .padding(bottom = if (fullBleedBehindDock) 0.dp else dockHeight),
             ) {
                 NavHost(
                     navController = navController,
-                    startDestination = Routes.SHELF,
-                    enterTransition = { fadeIn(tween(250)) },
-                    exitTransition = { fadeOut(tween(200)) },
-                    popEnterTransition = { fadeIn(tween(250)) },
-                    popExitTransition = { fadeOut(tween(200)) },
+                    startDestination = initialTab,
+                    enterTransition = { fadeIn(tween(160)) },
+                    exitTransition = { fadeOut(tween(120)) },
+                    popEnterTransition = { fadeIn(tween(160)) },
+                    popExitTransition = { fadeOut(tween(120)) },
                 ) {
-                    composable(Routes.SHELF) {
-                        ShelfScreen(
+                    // ── Tab 1: 听书 (我的书架) ───────────────────────────────────────────────
+                    composable(Routes.BOOKS) {
+                        BooksShelfTabScreen(
+                            shelfViewModel = shelfViewModel,
+                            playingBookId = activeBookId,
+                            isPlaying = isBookPlaying,
+                            miniPlayerBookId = if (miniMode == ActiveAudioKind.BOOKS) activeBookId else null,
                             onOpenBook = { id -> navController.navigate(Routes.book(id)) { launchSingleTop = true } },
+                            onPlayBook = playBookAction,
+                            onGoToBookStore = { navigateTab(Routes.BOOK_STORE) },
                             onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
-                            onGoOnline = {
-                                navController.navigate(Routes.ONLINE) {
-                                    popUpTo(Routes.SHELF)
-                                    launchSingleTop = true
-                                }
-                            },
-                            playingBookId = playerState.bookId,
-                            miniPlayerBookId = if (musicState.hasMedia) null else playerState.bookId,
-                            isPlaying = playerState.isPlaying,
-                            onPlayBook = { id ->
-                                // Same book already loaded: the shelf button is a play/pause
-                                // toggle, so tapping it twice does not restart the chapter.
-                                if (playerState.bookId == id && playerState.isPlaying) {
-                                    playerViewModel.togglePlayPause()
-                                } else {
-                                    startPlayback {
-                                        playerViewModel.playBook(id) { ok ->
-                                            if (ok) navController.navigate(Routes.PLAYER) { launchSingleTop = true }
-                                        }
+                        )
+                    }
+
+                    // ── Tab 2: 书城 (番茄 · 喜马拉雅) ────────────────────────────────────────
+                    composable(Routes.BOOK_STORE) {
+                        BookStoreTabScreen(
+                            source = bookStoreSource,
+                            onSourceChange = { bookStoreSource = it },
+                            shelfViewModel = shelfViewModel,
+                            ximalayaViewModel = ximalayaCatalogViewModel,
+                            onOpenBook = { id -> navController.navigate(Routes.book(id)) { launchSingleTop = true } },
+                            onPlayBookChapter = { bookId, chapterId ->
+                                startPlayback {
+                                    playerViewModel.playBook(bookId, chapterId) { ok ->
+                                        if (ok) navController.navigate(Routes.PLAYER) { launchSingleTop = true }
                                     }
                                 }
                             },
+                            onNotify = { msg -> playerViewModel.showMessage(msg) },
+                            onOpenXimalayaAccount = {
+                                navController.navigate(Routes.XIMALAYA_ACCOUNT) { launchSingleTop = true }
+                            },
                         )
                     }
+
+                    // ── Tab 3: 音乐 (曲库 · 歌单 · 喜欢) ──────────────────────────────────────
                     composable(Routes.MUSIC) {
-                        MusicScreen(musicViewModel,
+                        MusicLibraryTabScreen(
+                            subTab = musicLibrarySubTab,
+                            onSubTabChange = { musicLibrarySubTab = it },
+                            musicViewModel = musicViewModel,
+                            musicCatalogViewModel = musicCatalogViewModel,
+                            musicToolsViewModel = musicToolsViewModel,
                             onOpenPlayer = { navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true } },
-                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } }, startPlayback = startPlayback)
+                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+                            onOpenPlugins = { navController.navigate(Routes.MUSIC_PLUGINS) { launchSingleTop = true } },
+                            onOpenDownloads = { navController.navigate(Routes.MUSIC_DOWNLOADS) { launchSingleTop = true } },
+                            onOpenStats = { navController.navigate(Routes.STATS) { launchSingleTop = true } },
+                            onGoToDiscoverSearch = {
+                                musicDiscoverSubTab = MusicDiscoverSubTab.SEARCH
+                                navigateTab(Routes.MUSIC_DISCOVER)
+                            },
+                            onOpenCatalogDetail = openMusicCatalogDetail,
+                            startPlayback = startPlayback,
+                        )
+                    }
+
+                    // ── Tab 4: 乐馆 (推荐 · 榜单 · 搜索) ──────────────────────────────────────
+                    composable(Routes.MUSIC_DISCOVER) {
+                        MusicDiscoverTabScreen(
+                            subTab = musicDiscoverSubTab,
+                            onSubTabChange = { musicDiscoverSubTab = it },
+                            musicViewModel = musicViewModel,
+                            musicCatalogViewModel = musicCatalogViewModel,
+                            musicToolsViewModel = musicToolsViewModel,
+                            onOpenPlayer = { navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true } },
+                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+                            onOpenPlugins = { navController.navigate(Routes.MUSIC_PLUGINS) { launchSingleTop = true } },
+                            onOpenDownloads = { navController.navigate(Routes.MUSIC_DOWNLOADS) { launchSingleTop = true } },
+                            onOpenStats = { navController.navigate(Routes.STATS) { launchSingleTop = true } },
+                            onGoToLibrary = { navigateTab(Routes.MUSIC) },
+                            onOpenCatalogDetail = openMusicCatalogDetail,
+                            startPlayback = startPlayback,
+                        )
+                    }
+
+                    // ── Secondary: 在线音乐详情 (歌单 / 榜单 / 专辑 / 歌手) ──────────────────
+                    composable(
+                        route = Routes.MUSIC_CATALOG_DETAIL,
+                        enterTransition = {
+                            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 4 } +
+                                fadeIn(tween(280))
+                        },
+                        exitTransition = { fadeOut(tween(180)) },
+                        popEnterTransition = { fadeIn(tween(220)) },
+                        popExitTransition = {
+                            slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 4 } +
+                                fadeOut(tween(200))
+                        },
+                    ) {
+                        MusicCatalogDetailScreen(
+                            viewModel = musicViewModel,
+                            catalog = musicCatalogViewModel,
+                            tools = musicToolsViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenPlayer = { navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true } },
+                            onOpenDownloads = { navController.navigate(Routes.MUSIC_DOWNLOADS) { launchSingleTop = true } },
+                            onGoToLibrary = {
+                                navController.popBackStack()
+                                navigateTab(Routes.MUSIC)
+                            },
+                            startPlayback = startPlayback,
+                        )
+                    }
+
+                    // ── Secondary: 收听报告 (opened from 我的) ─────────────────────────────────
+                    composable(Routes.STATS) {
+                        StatsScreen(
+                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+                            onOpenBook = { id -> navController.navigate(Routes.book(id)) { launchSingleTop = true } },
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    // ── Tab 3: 我的 ──────────────────────────────────────────────────────────
+                    composable(Routes.PROFILE) {
+                        ProfileScreen(
+                            shelfViewModel = shelfViewModel,
+                            ximalayaCatalogViewModel = ximalayaCatalogViewModel,
+                            musicViewModel = musicViewModel,
+                            musicCatalogViewModel = musicCatalogViewModel,
+                            onOpenStats = { navController.navigate(Routes.STATS) { launchSingleTop = true } },
+                            onOpenMusicDownloads = { navController.navigate(Routes.MUSIC_DOWNLOADS) { launchSingleTop = true } },
+                            onOpenBookDownloads = { navController.navigate(Routes.downloads()) { launchSingleTop = true } },
+                            onOpenXimalayaAccount = {
+                                navController.navigate(Routes.XIMALAYA_ACCOUNT) { launchSingleTop = true }
+                            },
+                            onOpenPlugins = { navController.navigate(Routes.MUSIC_PLUGINS) { launchSingleTop = true } },
+                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+                        )
+                    }
+
+                    // ── Secondary & Full-Screen Destinations ─────────────────────────────────
+                    composable(Routes.MUSIC_DOWNLOADS) {
+                        MusicDownloadsScreen(
+                            viewModel = musicViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenPlayer = { navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true } },
+                            startPlayback = startPlayback,
+                            onExploreMusic = {
+                                navController.popBackStack()
+                                musicDiscoverSubTab = MusicDiscoverSubTab.RECOMMEND
+                                navigateTab(Routes.MUSIC_DISCOVER)
+                            },
+                            tools = musicToolsViewModel,
+                        )
                     }
                     composable(
                         route = Routes.MUSIC_PLAYER,
                         enterTransition = {
-                            slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it } +
-                                fadeIn(tween(320))
+                            slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it } +
+                                fadeIn(tween(300))
                         },
                         exitTransition = {
-                            slideOutVertically(tween(260)) { it } + fadeOut(tween(200))
+                            slideOutVertically(tween(240)) { it } + fadeOut(tween(180))
                         },
                         popEnterTransition = {
-                            slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it } +
-                                fadeIn(tween(320))
+                            slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it } +
+                                fadeIn(tween(300))
                         },
                         popExitTransition = {
-                            slideOutVertically(tween(260)) { it } + fadeOut(tween(200))
+                            slideOutVertically(tween(240)) { it } + fadeOut(tween(180))
                         },
                     ) {
-                        MusicPlayerScreen(
-                            viewModel = musicViewModel,
-                            onBack = { navController.popBackStack() },
-                            onSleep = { minutes ->
-                                if (minutes == -1) playerViewModel.setSleepEndOfChapter()
-                                else playerViewModel.setSleepMinutes(minutes)
-                            },
-                            sleepLabel = when (playerState.sleepMode) {
-                                SleepTimerMode.Off -> "睡眠定时"
-                                SleepTimerMode.EndOfChapter -> "本曲结束后停止"
-                                is SleepTimerMode.AfterDuration -> {
-                                    val mins = (((playerState.sleepRemainingMs ?: 0L) - 1L).coerceAtLeast(0L) / 60_000L) + 1L
-                                    "定时剩余 $mins 分钟"
-                                }
-                            },
-                            sleepMode = playerState.sleepMode,
-                            sleepRemainingMs = playerState.sleepRemainingMs,
-                            onExtendSleep = { playerViewModel.extendSleep() },
+                        val sleepInfo by remember(playerViewModel) {
+                            playerViewModel.state
+                                .map { Triple(it.sleepMode, it.sleepScope, it.sleepRemainingMs) }
+                                .distinctUntilChanged()
+                        }.collectAsStateWithLifecycle(
+                            initialValue = Triple<SleepTimerMode, SleepTimerScope, Long?>(
+                                SleepTimerMode.Off,
+                                SleepTimerScope.BOOKS,
+                                null,
+                            ),
                         )
+                        val currentSleepMode = if (
+                            sleepInfo.first == SleepTimerMode.EndOfChapter &&
+                            sleepInfo.second != SleepTimerScope.MUSIC
+                        ) {
+                            SleepTimerMode.Off
+                        } else {
+                            sleepInfo.first
+                        }
+                        val currentSleepRemainingMs = if (currentSleepMode is SleepTimerMode.AfterDuration) {
+                            sleepInfo.third
+                        } else {
+                            null
+                        }
+                        TxDarkStageTheme {
+                            MusicPlayerScreen(
+                                viewModel = musicViewModel,
+                                onBack = { navController.popBackStack() },
+                                onSleep = { minutes ->
+                                    if (minutes == -1) playerViewModel.setSleepEndOfChapter(SleepTimerScope.MUSIC)
+                                    else playerViewModel.setSleepMinutes(minutes, SleepTimerScope.MUSIC)
+                                },
+                                sleepLabel = when (currentSleepMode) {
+                                    SleepTimerMode.Off -> "睡眠定时"
+                                    SleepTimerMode.EndOfChapter -> "本曲结束后停止"
+                                    is SleepTimerMode.AfterDuration -> {
+                                        val mins = (((currentSleepRemainingMs ?: 0L) - 1L).coerceAtLeast(0L) / 60_000L) + 1L
+                                        "定时剩余 $mins 分钟"
+                                    }
+                                },
+                                sleepMode = currentSleepMode,
+                                sleepRemainingMs = currentSleepRemainingMs,
+                                onExtendSleep = { playerViewModel.extendSleep() },
+                            )
+                        }
                     }
-                    composable(Routes.ONLINE) {
-                        FqNovelCatalogScreen(
-                            onOpenBook = { id -> navController.navigate(Routes.book(id)) { launchSingleTop = true } },
-                        )
-                    }
-                    // Drilling into a book slides laterally (push/pop) instead of the
-                    // generic cross-fade, matching the navigation hierarchy.
                     composable(
                         route = Routes.BOOK,
                         arguments = listOf(navArgument("bookId") { type = NavType.LongType }),
                         enterTransition = {
-                            slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 4 } +
-                                fadeIn(tween(300))
+                            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 4 } +
+                                fadeIn(tween(280))
                         },
-                        exitTransition = { fadeOut(tween(200)) },
-                        popEnterTransition = { fadeIn(tween(250)) },
+                        exitTransition = { fadeOut(tween(180)) },
+                        popEnterTransition = { fadeIn(tween(220)) },
                         popExitTransition = {
-                            slideOutHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 4 } +
-                                fadeOut(tween(220))
+                            slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 4 } +
+                                fadeOut(tween(200))
                         },
                     ) { entry ->
                         val bookId = entry.arguments?.getLong("bookId") ?: return@composable
+                        val bookPlayback by remember(playerViewModel) {
+                            playerViewModel.state
+                                .map { Triple(it.bookId, it.isPlaying, it.chapterId) }
+                                .distinctUntilChanged()
+                        }.collectAsStateWithLifecycle(
+                            initialValue = Triple(null, false, null),
+                        )
                         BookDetailScreen(
                             bookId = bookId,
                             onOpenDownloads = { navController.navigate(Routes.downloads(bookId)) { launchSingleTop = true } },
                             onBack = { navController.popBackStack() },
-                            isBookPlaying = playerState.bookId == bookId && playerState.isPlaying,
-                            playingChapterId = if (playerState.bookId == bookId) playerState.chapterId else null,
+                            isBookPlaying = bookPlayback.first == bookId && bookPlayback.second,
+                            playingChapterId = if (bookPlayback.first == bookId) bookPlayback.third else null,
                             onPlayChapter = { chapterId ->
                                 startPlayback {
                                     playerViewModel.playBook(bookId, chapterId) { ok ->
@@ -468,7 +699,7 @@ fun TingXiaNavHost(
                                 }
                             },
                             onContinue = {
-                                if (playerState.bookId == bookId && playerState.isPlaying) {
+                                if (bookPlayback.first == bookId && bookPlayback.second) {
                                     navController.navigate(Routes.PLAYER) { launchSingleTop = true }
                                 } else {
                                     startPlayback {
@@ -487,31 +718,53 @@ fun TingXiaNavHost(
                             },
                         )
                     }
-                    // The player is a modal surface: it rises from the mini bar and
-                    // sinks back, unlike the lateral fades used between destinations.
                     composable(
                         route = Routes.PLAYER,
                         enterTransition = {
-                            slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it } +
-                                fadeIn(tween(320))
+                            slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it } +
+                                fadeIn(tween(300))
                         },
                         exitTransition = {
-                            slideOutVertically(tween(260)) { it } + fadeOut(tween(200))
+                            slideOutVertically(tween(240)) { it } + fadeOut(tween(180))
                         },
                         popEnterTransition = {
-                            slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it } +
-                                fadeIn(tween(320))
+                            slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it } +
+                                fadeIn(tween(300))
                         },
                         popExitTransition = {
-                            slideOutVertically(tween(260)) { it } + fadeOut(tween(200))
+                            slideOutVertically(tween(240)) { it } + fadeOut(tween(180))
                         },
                     ) {
+                        val playerState by playerViewModel.state.collectAsStateWithLifecycle()
+                        val globalDefaultSpeed by playerViewModel.globalDefaultSpeed.collectAsStateWithLifecycle()
+                        val readingFontSize by playerViewModel.readingFontSize.collectAsStateWithLifecycle()
+                        val remainingBookMs by playerViewModel.remainingBookMs.collectAsStateWithLifecycle()
                         val chapterPicker by playerViewModel.picker.collectAsStateWithLifecycle()
                         val cachingIds by playerViewModel.cachingChapterIds.collectAsStateWithLifecycle()
                         val textAvailable by playerViewModel.textAvailable.collectAsStateWithLifecycle()
                         val playerChapterText by playerViewModel.chapterText.collectAsStateWithLifecycle()
+                        val isXimalayaBook by playerViewModel.isXimalayaBook.collectAsStateWithLifecycle()
+                        val ximalayaFavorited by playerViewModel.ximalayaTrackFavorited.collectAsStateWithLifecycle()
+                        val ximalayaComments by playerViewModel.ximalayaComments.collectAsStateWithLifecycle()
+                        val bookmarks by playerViewModel.bookmarks.collectAsStateWithLifecycle()
+                        val undoSeekPoint by playerViewModel.undoSeekPoint.collectAsStateWithLifecycle()
+                        val skipSilenceEnabled by playerViewModel.skipSilenceEnabled.collectAsStateWithLifecycle()
+                        val seekBackwardSeconds by playerViewModel.seekBackwardSeconds.collectAsStateWithLifecycle()
+                        val seekForwardSeconds by playerViewModel.seekForwardSeconds.collectAsStateWithLifecycle()
+                        val bookAudioEnhanceMode by playerViewModel.bookAudioEnhanceMode.collectAsStateWithLifecycle()
+                        val sleepFadeOutEnabled by playerViewModel.sleepFadeOutEnabled.collectAsStateWithLifecycle()
+                        val sleepShakeToExtend by playerViewModel.sleepShakeToExtend.collectAsStateWithLifecycle()
+                        val bookPlayerState = if (
+                            playerState.sleepMode == SleepTimerMode.EndOfChapter &&
+                            playerState.sleepScope != SleepTimerScope.BOOKS
+                        ) {
+                            playerState.copy(sleepMode = SleepTimerMode.Off, sleepRemainingMs = null)
+                        } else {
+                            playerState
+                        }
+                        TxDarkStageTheme {
                         FullPlayerScreen(
-                            state = playerState,
+                            state = bookPlayerState,
                             onBack = { navController.popBackStack() },
                             onToggle = { playerViewModel.togglePlayPause() },
                             onSeek = { playerViewModel.seekTo(it) },
@@ -519,14 +772,14 @@ fun TingXiaNavHost(
                             onPrev = { playerViewModel.previousChapter() },
                             onNext = { playerViewModel.nextChapter() },
                             onSpeed = { speed, forBook -> playerViewModel.setSpeed(speed, forBook) },
-                            globalDefaultSpeed = playerViewModel.globalDefaultSpeed.collectAsStateWithLifecycle().value,
-                            readingFontSize = playerViewModel.readingFontSize.collectAsStateWithLifecycle().value,
+                            globalDefaultSpeed = globalDefaultSpeed,
+                            readingFontSize = readingFontSize,
                             onReadingFontSize = playerViewModel::setReadingFontSize,
-                            remainingBookMs = playerViewModel.remainingBookMs.collectAsStateWithLifecycle().value,
+                            remainingBookMs = remainingBookMs,
                             onSeekChapterPosition = playerViewModel::seekChapterPosition,
                             onUseGlobalSpeed = { playerViewModel.useGlobalSpeed() },
-                            onSleep = { playerViewModel.setSleepMinutes(it) },
-                            onSleepEndOfChapter = { playerViewModel.setSleepEndOfChapter() },
+                            onSleep = { playerViewModel.setSleepMinutes(it, SleepTimerScope.BOOKS) },
+                            onSleepEndOfChapter = { playerViewModel.setSleepEndOfChapter(SleepTimerScope.BOOKS) },
                             onExtendSleep = { playerViewModel.extendSleep() },
                             onAddBookmark = { playerViewModel.addBookmark() },
                             onSaveSkipOffsets = { intro, outro ->
@@ -539,38 +792,70 @@ fun TingXiaNavHost(
                             timelineError = playerChapterText.error,
                             onEnsureTimeline = { playerViewModel.ensureChapterText() },
                             onRetryTimeline = { playerViewModel.openChapterText() },
+                            isXimalayaBook = isXimalayaBook,
+                            ximalayaFavorited = ximalayaFavorited,
+                            onToggleXimalayaFavorite = { playerViewModel.toggleXimalayaTrackFavorite() },
+                            onOpenXimalayaComments = { playerViewModel.openXimalayaComments() },
+                            onApplyRecommendedSkip = { playerViewModel.applyXimalayaRecommendedSkip() },
+                            bookmarks = bookmarks,
+                            undoSeekPoint = undoSeekPoint,
+                            skipSilenceEnabled = skipSilenceEnabled,
+                            seekBackwardSeconds = seekBackwardSeconds,
+                            seekForwardSeconds = seekForwardSeconds,
+                            bookAudioEnhanceMode = bookAudioEnhanceMode,
+                            sleepFadeOutEnabled = sleepFadeOutEnabled,
+                            sleepShakeToExtend = sleepShakeToExtend,
+                            onAddBookmarkWithNote = playerViewModel::addBookmarkWithNote,
+                            onUpdateBookmarkNote = playerViewModel::updateBookmarkNote,
+                            onDeleteBookmark = playerViewModel::deleteBookmark,
+                            onJumpToBookmark = playerViewModel::jumpToBookmark,
+                            onUndoSeek = playerViewModel::undoSeek,
+                            onDismissUndoSeek = playerViewModel::dismissUndoSeek,
+                            onToggleSkipSilence = playerViewModel::setSkipSilenceEnabled,
+                            onBookAudioEnhanceMode = playerViewModel::setBookAudioEnhanceMode,
                         )
-                        TingXiaTheme(darkTheme = true, dynamicColor = false) {
-                            ChapterPickerSheet(
-                                state = chapterPicker,
-                                currentChapterId = playerState.chapterId,
-                                currentProgressFraction = playerState.durationMs
-                                    .takeIf { it > 0L }
-                                    ?.let { playerState.positionMs.toFloat() / it.toFloat() },
-                                currentIsPlaying = playerState.isPlaying,
-                                currentIsLoading = playerState.isPreparing || playerState.isBuffering,
-                                cachingChapterIds = cachingIds,
-                                onDismiss = { playerViewModel.closeChapterPicker() },
-                                onQueryChange = { playerViewModel.setPickerQuery(it) },
-                                onToggleSearch = { playerViewModel.togglePickerSearch() },
-                                onToggleOrder = { playerViewModel.togglePickerOrder() },
-                                onFilterChange = { playerViewModel.setPickerFilter(it) },
-                                onPlayChapter = { playerViewModel.playChapter(it) },
-                                onStartSelection = { playerViewModel.startSelection(it) },
-                                onToggleSelection = { playerViewModel.toggleSelection(it) },
-                                onClearSelection = { playerViewModel.clearSelection() },
-                                onSelectAllVisible = { playerViewModel.selectAllVisible(it) },
-                                onCacheSelection = { playerViewModel.cacheSelection() },
-                                onClearCacheSelection = { playerViewModel.clearCacheForSelection() },
-                                onMarkSelection = { playerViewModel.markSelection(it) },
-                                onCacheChapter = { playerViewModel.cacheChapter(it) },
-                                onClearChapterCache = { playerViewModel.clearChapterCache(it) },
-                            )
+                        XimalayaCommentsSheet(
+                            state = ximalayaComments,
+                            onDismiss = { playerViewModel.closeXimalayaComments() },
+                            onRetry = { playerViewModel.openXimalayaComments() },
+                            onLoadMore = { playerViewModel.loadMoreXimalayaComments() },
+                            onPostComment = { playerViewModel.postXimalayaComment(it) },
+                            onToggleLike = { playerViewModel.toggleXimalayaCommentLike(it) },
+                            onDeleteComment = { playerViewModel.deleteXimalayaComment(it) },
+                        )
+                        ChapterPickerSheet(
+                            state = chapterPicker,
+                            currentChapterId = playerState.chapterId,
+                            currentProgressFraction = playerState.durationMs
+                                .takeIf { it > 0L }
+                                ?.let { playerState.positionMs.toFloat() / it.toFloat() },
+                            currentIsPlaying = playerState.isPlaying,
+                            currentIsLoading = playerState.isPreparing || playerState.isBuffering,
+                            cachingChapterIds = cachingIds,
+                            onDismiss = { playerViewModel.closeChapterPicker() },
+                            onQueryChange = { playerViewModel.setPickerQuery(it) },
+                            onToggleSearch = { playerViewModel.togglePickerSearch() },
+                            onToggleOrder = { playerViewModel.togglePickerOrder() },
+                            onFilterChange = { playerViewModel.setPickerFilter(it) },
+                            onPlayChapter = { playerViewModel.playChapter(it) },
+                            onStartSelection = { playerViewModel.startSelection(it) },
+                            onToggleSelection = { playerViewModel.toggleSelection(it) },
+                            onClearSelection = { playerViewModel.clearSelection() },
+                            onSelectAllVisible = { playerViewModel.selectAllVisible(it) },
+                            onCacheSelection = { playerViewModel.cacheSelection() },
+                            onClearCacheSelection = { playerViewModel.clearCacheForSelection() },
+                            onMarkSelection = { playerViewModel.markSelection(it) },
+                            onCacheChapter = { playerViewModel.cacheChapter(it) },
+                            onClearChapterCache = { playerViewModel.clearChapterCache(it) },
+                        )
                         }
                     }
-                    composable(Routes.DOWNLOADS, arguments = listOf(navArgument("bookId") {
-                        type = NavType.LongType; defaultValue = -1L
-                    })) { entry ->
+                    composable(
+                        Routes.DOWNLOADS,
+                        arguments = listOf(navArgument("bookId") {
+                            type = NavType.LongType; defaultValue = -1L
+                        }),
+                    ) { entry ->
                         com.tingxia.app.download.DownloadsScreen(
                             onBack = { navController.popBackStack() },
                             initialBookId = entry.arguments?.getLong("bookId")?.takeIf { it > 0 },
@@ -579,17 +864,245 @@ fun TingXiaNavHost(
                     composable(Routes.SETTINGS) {
                         SettingsScreen(
                             onBack = { navController.popBackStack() },
-                            onOpenDownloads = { navController.navigate(Routes.downloads()) { launchSingleTop = true } },
+                            onOpenLicenses = { navController.navigate(Routes.OPEN_SOURCE) { launchSingleTop = true } },
                         )
                     }
-                    composable(Routes.STATS) {
-                        StatsScreen(
-                            onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
-                            onOpenBook = { id -> navController.navigate(Routes.book(id)) { launchSingleTop = true } },
+                    composable(Routes.MUSIC_PLUGINS) {
+                        MusicPluginsScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenLicenses = { navController.navigate(Routes.OPEN_SOURCE) { launchSingleTop = true } },
                         )
+                    }
+                    composable(Routes.XIMALAYA_ACCOUNT) {
+                        XimalayaAccountScreen(
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                    composable(Routes.OPEN_SOURCE) {
+                        com.tingxia.app.ui.settings.OpenSourceScreen(onBack = { navController.popBackStack() })
                     }
                 }
             }
-        },
-    )
+        }
+
+        // Snackbar hovers gracefully above the floating dock.
+        TxSnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .then(
+                    if (dockHeight > 0.dp) {
+                        Modifier.padding(bottom = dockHeight + 6.dp)
+                    } else {
+                        Modifier
+                            .navigationBarsPadding()
+                            .padding(bottom = 6.dp)
+                    },
+                ),
+        )
+
+        // Grounded native bottom chrome: sleek MiniPlayer floating cleanly above a full-bleed
+        // hairline-bordered tab bar (Apple Podcasts / Spotify / WeRead ergonomics).
+        if (showDock) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { dockHeight = with(density) { it.height.toDp() } },
+            ) {
+                AnimatedVisibility(
+                    visible = showMini,
+                    enter = if (animationsEnabled) {
+                        slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(220))
+                    } else EnterTransition.None,
+                    exit = if (animationsEnabled) {
+                        slideOutVertically(tween(180)) { it } + fadeOut(tween(150))
+                    } else ExitTransition.None,
+                ) {
+                    Box(
+                        modifier = if (!atTopLevel) Modifier.navigationBarsPadding() else Modifier,
+                    ) {
+                        MiniPlayerDock(
+                            miniMode = miniMode,
+                            playerViewModel = playerViewModel,
+                            musicViewModel = musicViewModel,
+                            onOpenBookPlayer = { navController.navigate(Routes.PLAYER) { launchSingleTop = true } },
+                            onOpenMusicPlayer = { navController.navigate(Routes.MUSIC_PLAYER) { launchSingleTop = true } },
+                        )
+                    }
+                }
+                MainBottomBar(
+                    currentRoute = currentRoute ?: initialTab,
+                    onSelect = navigateTab,
+                    visible = atTopLevel,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Isolates high-frequency playback state collection (500ms position ticks) from the root
+ * [TingXiaNavHost] so the NavHost and tab bar never recompose while audio is playing.
+ */
+@Composable
+private fun MiniPlayerDock(
+    miniMode: ActiveAudioKind?,
+    playerViewModel: PlayerViewModel,
+    musicViewModel: MusicViewModel,
+    onOpenBookPlayer: () -> Unit,
+    onOpenMusicPlayer: () -> Unit,
+) {
+    when (miniMode) {
+        ActiveAudioKind.MUSIC -> {
+            val musicState by musicViewModel.playback.collectAsStateWithLifecycle()
+            val musicLiked by musicViewModel.liked.collectAsStateWithLifecycle()
+            MusicMiniPlayer(
+                state = musicState,
+                onOpen = onOpenMusicPlayer,
+                onToggle = musicViewModel::toggle,
+                onNext = musicViewModel::next,
+                liked = musicState.item?.stableId in musicLiked,
+                onToggleLike = { musicState.item?.let(musicViewModel::like) },
+                onPrevious = musicViewModel::previous,
+            )
+        }
+        ActiveAudioKind.BOOKS -> {
+            val playerState by playerViewModel.state.collectAsStateWithLifecycle()
+            MiniPlayerBar(
+                state = playerState,
+                onToggle = { playerViewModel.togglePlayPause() },
+                onOpen = onOpenBookPlayer,
+                onNext = { playerViewModel.nextChapter() },
+                onPrevious = { playerViewModel.previousChapter() },
+            )
+        }
+        null -> Unit
+    }
+}
+
+private data class MainNavTab(
+    val route: String,
+    val label: String,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector,
+)
+
+/**
+ * Floating frosted-glass capsule 5-tab bar (听书 · 书城 · 音乐 · 乐馆 · 我的) preserving the user's
+ * active theme & accent color with a crisp optical rim and gentle elevation.
+ */
+@Composable
+private fun MainBottomBar(
+    currentRoute: String,
+    onSelect: (String) -> Unit,
+    visible: Boolean,
+) {
+    val tabs = remember {
+        listOf(
+            MainNavTab(Routes.BOOKS, "听书", AppIcons.Headphones, AppIcons.HeadphonesFilled),
+            MainNavTab(Routes.BOOK_STORE, "书城", AppIcons.BookOpen, AppIcons.BookOpenFilled),
+            MainNavTab(Routes.MUSIC, "音乐", AppIcons.Music, AppIcons.MusicFilled),
+            MainNavTab(Routes.MUSIC_DISCOVER, "乐馆", AppIcons.Discover, AppIcons.DiscoverFilled),
+            MainNavTab(Routes.PROFILE, "我的", AppIcons.Profile, AppIcons.ProfileFilled),
+        )
+    }
+    val animate = rememberAnimationsEnabled()
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (animate) {
+            expandVertically(TxMotion.fastSpatial(), expandFrom = Alignment.Top)
+        } else EnterTransition.None,
+        exit = if (animate) {
+            shrinkVertically(TxMotion.fastSpatial(), shrinkTowards = Alignment.Top)
+        } else ExitTransition.None,
+    ) {
+        val colors = MaterialTheme.colorScheme
+        val dark = com.tingxia.app.ui.theme.LocalAppDarkTheme.current
+        val capsuleShape = RoundedCornerShape(32.dp)
+        val capsuleBg = if (dark) {
+            colors.surfaceContainerHigh.copy(alpha = 0.92f)
+        } else {
+            colors.surface.copy(alpha = 0.92f)
+        }
+        val capsuleBorder = if (dark) {
+            Color.White.copy(alpha = 0.12f)
+        } else {
+            colors.outlineVariant.copy(alpha = 0.72f)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 10.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 58.dp)
+                    .height(IntrinsicSize.Min)
+                    .shadow(
+                        elevation = if (dark) 0.dp else 12.dp,
+                        shape = capsuleShape,
+                        ambientColor = Color.Black.copy(alpha = 0.08f),
+                        spotColor = Color.Black.copy(alpha = 0.10f),
+                    )
+                    .clip(capsuleShape)
+                    .background(capsuleBg)
+                    .border(0.6.dp, capsuleBorder, capsuleShape)
+                    .padding(horizontal = 6.dp)
+                    .selectableGroup(),
+            ) {
+                tabs.forEach { tab ->
+                    key(tab.route) {
+                        val isSelected = currentRoute == tab.route
+                        val tint = animateTxColor(
+                            target = if (isSelected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.62f),
+                            label = "tabTint",
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected) 1f else 0.94f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                            label = "tabIconScale",
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .quietSelectable(
+                                    selected = isSelected,
+                                    role = Role.Tab,
+                                    onClick = { onSelect(tab.route) },
+                                )
+                                .padding(vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterVertically),
+                        ) {
+                            Icon(
+                                imageVector = if (isSelected) tab.selectedIcon else tab.icon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .scale(iconScale),
+                            )
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    letterSpacing = 0.15.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = tint,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

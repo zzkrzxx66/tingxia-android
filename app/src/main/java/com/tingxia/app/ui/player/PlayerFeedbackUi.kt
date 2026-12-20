@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +48,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tingxia.app.R
 import com.tingxia.app.player.PlaybackFeedback
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 
 /**
  * Turns the 500 ms position polls into a continuously moving value.
@@ -283,7 +283,7 @@ fun PlayPauseGlyph(
         modifier = modifier,
     ) { playing ->
         Icon(
-            imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
             tint = tint,
             modifier = Modifier.size(size),

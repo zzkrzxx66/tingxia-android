@@ -1,28 +1,38 @@
 package com.tingxia.app.ui.player
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tingxia.app.R
 import com.tingxia.app.data.model.Chapter
 import com.tingxia.app.data.model.ChapterFilter
@@ -30,7 +40,12 @@ import com.tingxia.app.data.model.ChapterPicker
 import com.tingxia.app.ui.chapters.ChapterSelectionBar
 import com.tingxia.app.ui.chapters.ChapterToolbar
 import com.tingxia.app.ui.chapters.chapterGroupItems
+import com.tingxia.app.ui.designsystem.TxModalSheet
+import com.tingxia.app.ui.designsystem.TxSheetCloseButton
+import com.tingxia.app.ui.designsystem.txSheetSurfaceColor
 import kotlinx.coroutines.launch
+import androidx.compose.material.icons.rounded.Close
+import com.tingxia.app.ui.components.AppIcons
 
 /**
  * The player's 选集 drawer: pick another chapter without leaving playback.
@@ -109,16 +124,64 @@ fun ChapterPickerSheet(
         scope.launch { listState.animateScrollToItem(target) }
     }
 
-    val headerColor = MaterialTheme.colorScheme.surface
-
     androidx.activity.compose.BackHandler(enabled = controls.selectionMode) { onClearSelection() }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(modifier = Modifier.fillMaxHeight(0.92f)) {
-            Text(
-                stringResource(R.string.chapter_picker_title),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(start = 20.dp, bottom = 2.dp),
-            )
+    TxModalSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        val scheme = MaterialTheme.colorScheme
+        val headerColor = txSheetSurfaceColor()
+
+        Column(modifier = Modifier.fillMaxHeight(0.90f)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 10.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.chapter_picker_title),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp,
+                            letterSpacing = (-0.3).sp,
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (state.chapters.isNotEmpty()) {
+                        Text(
+                            text = "共 ${state.chapters.size} 集",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 1.dp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (currentChapterId != null) {
+                    IconButton(onClick = ::locate, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = AppIcons.LocateCurrent,
+                            contentDescription = "定位当前章节",
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                TxSheetCloseButton(
+                    onClick = onDismiss,
+                    contentDescription = stringResource(R.string.cancel),
+                )
+            }
+
             if (controls.selectionMode) {
                 ChapterSelectionBar(
                     selectedCount = controls.selection.size,
@@ -154,11 +217,16 @@ fun ChapterPickerSheet(
                 )
             }
 
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.72f),
+            )
+
             if (visibleChapters.isEmpty()) {
                 Text(
                     stringResource(R.string.chapter_picker_empty),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 28.dp),
                 )
                 return@Column
@@ -167,7 +235,7 @@ fun ChapterPickerSheet(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 24.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
             ) {
                 chapterGroupItems(
                     groups = groups,

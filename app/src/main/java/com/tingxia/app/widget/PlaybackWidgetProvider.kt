@@ -184,10 +184,11 @@ private object WidgetSessionHolder {
                 WidgetPreviousAction.PreviousChapter -> controller.seekToPreviousMediaItem()
             }
             WidgetCommand.Toggle -> {
-                if (controller.playWhenReady &&
-                    controller.playbackState != Player.STATE_ENDED &&
-                    controller.playbackState != Player.STATE_IDLE &&
-                    controller.playerError == null
+                if (widgetIsPlaying(
+                        playWhenReady = controller.playWhenReady,
+                        playbackState = controller.playbackState,
+                        hasError = controller.playerError != null,
+                    )
                 ) {
                     controller.pause()
                 } else {

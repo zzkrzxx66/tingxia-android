@@ -10,14 +10,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.TextDecrease
-import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -33,6 +30,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tingxia.app.R
 import com.tingxia.app.data.remote.FqChapterTimeline
+import com.tingxia.app.ui.designsystem.TxModalSheet
+import androidx.compose.material.icons.rounded.TextDecrease
+import androidx.compose.material.icons.rounded.TextIncrease
 
 /**
  * Read-along drawer for the book page: the chapter as plain reading, with a tap on a
@@ -56,7 +56,7 @@ fun ChapterReadAlongSheet(
     val listState = rememberLazyListState()
     val ranges = rememberReadAlongRanges(timeline)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    TxModalSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -82,7 +82,7 @@ fun ChapterReadAlongSheet(
                     enabled = fontSize > 12f,
                 ) {
                     Icon(
-                        Icons.Default.TextDecrease,
+                        Icons.Rounded.TextDecrease,
                         contentDescription = stringResource(R.string.chapter_text_font_smaller),
                     )
                 }
@@ -91,7 +91,7 @@ fun ChapterReadAlongSheet(
                     enabled = fontSize < 26f,
                 ) {
                     Icon(
-                        Icons.Default.TextIncrease,
+                        Icons.Rounded.TextIncrease,
                         contentDescription = stringResource(R.string.chapter_text_font_larger),
                     )
                 }

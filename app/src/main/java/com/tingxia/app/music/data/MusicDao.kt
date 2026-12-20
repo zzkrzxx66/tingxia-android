@@ -15,13 +15,15 @@ interface MusicDao {
     @Query("SELECT * FROM music_tracks WHERE id = :id") fun observeTrack(id: String): Flow<MusicTrackEntity?>
     @Query("SELECT * FROM music_tracks") suspend fun allTracks(): List<MusicTrackEntity>
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertTrack(track: MusicTrackEntity)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertTracks(tracks: List<MusicTrackEntity>)
     @Update suspend fun updateTrack(track: MusicTrackEntity)
+    @Update suspend fun updateTracks(tracks: List<MusicTrackEntity>)
     @Query("DELETE FROM music_playlist_entries WHERE trackId=:id") suspend fun deleteTrackEntries(id: String)
     @Query("DELETE FROM music_listen_daily WHERE trackId=:id") suspend fun deleteTrackListening(id: String)
     @Query("DELETE FROM music_tracks WHERE id=:id") suspend fun deleteTrack(id: String)
     @Query("UPDATE music_tracks SET lastPlayedAt = :at WHERE id = :id") suspend fun markPlayed(id: String, at: Long)
-    @Query("SELECT * FROM music_playlists ORDER BY createdAt, id") fun observePlaylists(): Flow<List<MusicPlaylistEntity>>
-    @Query("SELECT * FROM music_playlists ORDER BY id") suspend fun playlists(): List<MusicPlaylistEntity>
+    @Query("SELECT * FROM music_playlists ORDER BY sortOrder, createdAt, id") fun observePlaylists(): Flow<List<MusicPlaylistEntity>>
+    @Query("SELECT * FROM music_playlists ORDER BY sortOrder, createdAt, id") suspend fun playlists(): List<MusicPlaylistEntity>
     @Query("SELECT * FROM music_playlists WHERE id = :id") suspend fun playlist(id: Long): MusicPlaylistEntity?
     @Query("SELECT * FROM music_playlists WHERE id = :id") fun observePlaylist(id: Long): Flow<MusicPlaylistEntity?>
     @Insert suspend fun insertPlaylist(playlist: MusicPlaylistEntity): Long
@@ -30,7 +32,9 @@ interface MusicDao {
     @Query("SELECT t.* FROM music_tracks t INNER JOIN music_playlist_entries e ON e.trackId=t.id WHERE e.playlistId=:id AND e.hidden=0 ORDER BY e.position, t.id") fun observeTracks(id: Long): Flow<List<MusicTrackEntity>>
     @Query("SELECT t.* FROM music_tracks t INNER JOIN music_playlist_entries e ON e.trackId=t.id WHERE e.playlistId=:id AND e.hidden=0 ORDER BY e.position, t.id") suspend fun tracks(id: Long): List<MusicTrackEntity>
     @Query("SELECT * FROM music_playlist_entries WHERE playlistId=:id ORDER BY position") suspend fun entries(id: Long): List<MusicPlaylistEntry>
+    @Query("SELECT * FROM music_playlist_entries ORDER BY playlistId ASC, position ASC") suspend fun allEntries(): List<MusicPlaylistEntry>
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertEntry(entry: MusicPlaylistEntry)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertEntries(entries: List<MusicPlaylistEntry>)
     @Update suspend fun updateEntry(entry: MusicPlaylistEntry)
     @Query("DELETE FROM music_playlist_entries WHERE playlistId=:id AND trackId=:trackId") suspend fun deleteEntry(id: Long, trackId: String)
     @Query("SELECT * FROM music_queue WHERE id=1") fun observeQueue(): Flow<MusicQueueEntity?>

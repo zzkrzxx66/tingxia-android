@@ -314,3 +314,15 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_listen_sessions_bookId_dayStartMs ON listen_sessions (bookId, dayStartMs)")
     }
 }
+
+/** v18 → v19: high-frequency query indices for books, chapters, bookmarks, and music_tracks. */
+val MIGRATION_18_19 = object : Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_lastPlayedAt` ON `books` (`lastPlayedAt`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_sourceType` ON `books` (`sourceType`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_chapters_bookId_completionState` ON `chapters` (`bookId`, `completionState`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_chapters_bookId_remoteItemId` ON `chapters` (`bookId`, `remoteItemId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookmarks_bookId_chapterId_createdAt` ON `bookmarks` (`bookId`, `chapterId`, `createdAt`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_music_tracks_lastPlayedAt` ON `music_tracks` (`lastPlayedAt`)")
+    }
+}

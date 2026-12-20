@@ -59,4 +59,35 @@ class MediaPreferencesRepositoryTest {
         reopened.markNetworkPolicyApplied(true)
         assertTrue(MediaPreferencesRepository(context).appliedDownloadWifiOnly)
     }
+
+    @Test fun pluginQualityDefaultsToHighestTierAndPersistsExplicitSelection() = runBlocking {
+        val fresh = MediaPreferencesRepository(context)
+        assertEquals("master", fresh.pluginQuality.value)
+        fresh.setPluginQuality("high")
+        assertEquals("high", MediaPreferencesRepository(context).pluginQuality.value)
+    }
+
+    @Test fun cellularPluginQualityDefaultsToHighPersistsAndSplitsEffectiveQualityByNetwork(): Unit = runBlocking {
+        val fresh = MediaPreferencesRepository(context)
+        assertEquals(MediaPreferencesRepository.DEFAULT_PLUGIN_QUALITY, fresh.pluginQuality.value)
+        assertEquals(MediaPreferencesRepository.DEFAULT_CELLULAR_PLUGIN_QUALITY, fresh.cellularPluginQuality.value)
+        assertEquals("master", fresh.effectivePluginQuality(isMetered = false))
+        assertEquals("high", fresh.effectivePluginQuality(isMetered = true))
+
+        fresh.setPluginQuality("super")
+        fresh.setCellularPluginQuality("standard")
+        assertEquals("super", fresh.effectivePluginQuality(isMetered = false))
+        assertEquals("standard", fresh.effectivePluginQuality(isMetered = true))
+
+        val reopened = MediaPreferencesRepository(context)
+        assertEquals("super", reopened.pluginQuality.value)
+        assertEquals("standard", reopened.cellularPluginQuality.value)
+        assertEquals("super", reopened.effectivePluginQuality(isMetered = false))
+        assertEquals("standard", reopened.effectivePluginQuality(isMetered = true))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { reopened.setCellularPluginQuality("invalid_tier") }
+        }
+        Unit
+    }
 }

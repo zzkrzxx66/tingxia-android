@@ -7,10 +7,13 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.tingxia.app.data.model.ShelfFilter
 import com.tingxia.app.data.model.ShelfSort
+import com.tingxia.app.player.BookAudioEnhanceMode
+import com.tingxia.app.player.SeekOffsets
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -56,7 +59,10 @@ class UserPreferencesRepository @Inject constructor(
         val LAST_BACKUP_AT = androidx.datastore.preferences.core.longPreferencesKey("last_backup_at")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val OLED_BLACK = booleanPreferencesKey("oled_black")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val ACCENT_PRESET = stringPreferencesKey("accent_preset")
+        val APP_TEXT_SCALE = floatPreferencesKey("app_text_scale")
         val SHELF_LIST_VIEW = booleanPreferencesKey("shelf_list_view")
         val READING_FONT_SIZE = floatPreferencesKey("reading_font_size")
         val DEFAULT_SPEED = floatPreferencesKey("default_speed")
@@ -66,6 +72,16 @@ class UserPreferencesRepository @Inject constructor(
         val ONLINE_SEARCH_HISTORY = stringPreferencesKey("online_search_history")
         val UPDATE_CHECK_ENABLED = booleanPreferencesKey("update_check_enabled")
         val LAST_UPDATE_SWEEP_AT = androidx.datastore.preferences.core.longPreferencesKey("last_update_sweep_at")
+        val XIMALAYA_HISTORY_SYNC = booleanPreferencesKey("ximalaya_history_sync")
+        val SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled")
+        val SMART_REWIND_ENABLED = booleanPreferencesKey("smart_rewind_enabled")
+        val SEEK_BACKWARD_SECONDS = intPreferencesKey("seek_backward_seconds")
+        val SEEK_FORWARD_SECONDS = intPreferencesKey("seek_forward_seconds")
+        val HEADSET_SKIP_SEEK_MODE = booleanPreferencesKey("headset_skip_seek_mode")
+        val BOOK_NAVIGATION_AUTO_PAUSE = booleanPreferencesKey("book_navigation_auto_pause")
+        val BOOK_AUDIO_ENHANCE_MODE = stringPreferencesKey("book_audio_enhance_mode")
+        val SLEEP_FADE_OUT_ENABLED = booleanPreferencesKey("sleep_fade_out_enabled")
+        val SLEEP_SHAKE_TO_EXTEND = booleanPreferencesKey("sleep_shake_to_extend")
     }
 
     val themeMode: Flow<ThemeMode> = preferencesFlow.map { prefs ->
@@ -84,6 +100,18 @@ class UserPreferencesRepository @Inject constructor(
      */
     val dynamicColor: Flow<Boolean> = preferencesFlow.map { prefs ->
         prefs[Keys.DYNAMIC_COLOR] ?: false
+    }
+
+    val oledBlack: Flow<Boolean> = preferencesFlow.map { prefs ->
+        prefs[Keys.OLED_BLACK] ?: false
+    }
+
+    val accentPreset: Flow<String?> = preferencesFlow.map { prefs ->
+        prefs[Keys.ACCENT_PRESET]
+    }
+
+    val appTextScale: Flow<Float> = preferencesFlow.map { prefs ->
+        (prefs[Keys.APP_TEXT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.30f)
     }
 
     val shelfListView: Flow<Boolean> = preferencesFlow.map { it[Keys.SHELF_LIST_VIEW] ?: false }
@@ -126,6 +154,21 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setDynamicColor(enabled: Boolean) {
         context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setOledBlack(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.OLED_BLACK] = enabled }
+    }
+
+    suspend fun setAccentPreset(key: String?) {
+        context.dataStore.edit { prefs ->
+            if (key.isNullOrBlank()) prefs.remove(Keys.ACCENT_PRESET)
+            else prefs[Keys.ACCENT_PRESET] = key
+        }
+    }
+
+    suspend fun setAppTextScale(scale: Float) {
+        context.dataStore.edit { it[Keys.APP_TEXT_SCALE] = scale.coerceIn(0.85f, 1.30f) }
     }
 
     suspend fun setShelfSort(sort: ShelfSort) {
@@ -183,6 +226,71 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setLastUpdateSweepAt(value: Long) {
         context.dataStore.edit { it[Keys.LAST_UPDATE_SWEEP_AT] = value }
+    }
+
+    /** Whether Ximalaya cloud history sync (resume + progress upload) is enabled. */
+    val ximalayaHistorySyncEnabled: Flow<Boolean> = preferencesFlow.map { prefs ->
+        prefs[Keys.XIMALAYA_HISTORY_SYNC] ?: true
+    }
+
+    suspend fun setXimalayaHistorySyncEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.XIMALAYA_HISTORY_SYNC] = enabled }
+    }
+
+    /** Audiobook playback enhancements & controls. */
+    val skipSilenceEnabled: Flow<Boolean> = preferencesFlow.map { it[Keys.SKIP_SILENCE_ENABLED] ?: false }
+    suspend fun setSkipSilenceEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SKIP_SILENCE_ENABLED] = enabled }
+    }
+
+    val smartRewindEnabled: Flow<Boolean> = preferencesFlow.map { it[Keys.SMART_REWIND_ENABLED] ?: true }
+    suspend fun setSmartRewindEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SMART_REWIND_ENABLED] = enabled }
+    }
+
+    val seekBackwardSeconds: Flow<Int> = preferencesFlow.map {
+        SeekOffsets.clampSeconds(it[Keys.SEEK_BACKWARD_SECONDS] ?: SeekOffsets.DEFAULT_BACKWARD_SECONDS)
+    }
+    suspend fun setSeekBackwardSeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.SEEK_BACKWARD_SECONDS] = SeekOffsets.clampSeconds(seconds) }
+    }
+
+    val seekForwardSeconds: Flow<Int> = preferencesFlow.map {
+        SeekOffsets.clampSeconds(it[Keys.SEEK_FORWARD_SECONDS] ?: SeekOffsets.DEFAULT_FORWARD_SECONDS)
+    }
+    suspend fun setSeekForwardSeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.SEEK_FORWARD_SECONDS] = SeekOffsets.clampSeconds(seconds) }
+    }
+
+    val headsetSkipSeekMode: Flow<Boolean> = preferencesFlow.map { it[Keys.HEADSET_SKIP_SEEK_MODE] ?: false }
+    suspend fun setHeadsetSkipSeekMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.HEADSET_SKIP_SEEK_MODE] = enabled }
+    }
+
+    /**
+     * Default false keeps wide-band AUDIO_CONTENT_TYPE_MUSIC for better audiobook fidelity on Bluetooth;
+     * enabling switches audiobooks to AUDIO_CONTENT_TYPE_SPEECH so navigation prompts auto-pause instead of ducking.
+     */
+    val bookNavigationAutoPause: Flow<Boolean> = preferencesFlow.map { it[Keys.BOOK_NAVIGATION_AUTO_PAUSE] ?: false }
+    suspend fun setBookNavigationAutoPause(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BOOK_NAVIGATION_AUTO_PAUSE] = enabled }
+    }
+
+    val bookAudioEnhanceMode: Flow<BookAudioEnhanceMode> = preferencesFlow.map {
+        BookAudioEnhanceMode.fromKey(it[Keys.BOOK_AUDIO_ENHANCE_MODE])
+    }
+    suspend fun setBookAudioEnhanceMode(mode: BookAudioEnhanceMode) {
+        context.dataStore.edit { it[Keys.BOOK_AUDIO_ENHANCE_MODE] = mode.key }
+    }
+
+    val sleepFadeOutEnabled: Flow<Boolean> = preferencesFlow.map { it[Keys.SLEEP_FADE_OUT_ENABLED] ?: true }
+    suspend fun setSleepFadeOutEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SLEEP_FADE_OUT_ENABLED] = enabled }
+    }
+
+    val sleepShakeToExtend: Flow<Boolean> = preferencesFlow.map { it[Keys.SLEEP_SHAKE_TO_EXTEND] ?: true }
+    suspend fun setSleepShakeToExtend(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SLEEP_SHAKE_TO_EXTEND] = enabled }
     }
 
     suspend fun snapshot(): PreferencesSnapshot {

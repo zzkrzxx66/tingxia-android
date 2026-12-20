@@ -1,5 +1,7 @@
 package com.tingxia.app.widget
 
+import androidx.media3.common.Player
+
 data class PlaybackWidgetSnapshot(
     val hasMedia: Boolean = false,
     val isMusic: Boolean = false,
@@ -31,3 +33,18 @@ fun formatWidgetDuration(durationMs: Long): String {
         "%02d:%02d".format(minutes, seconds)
     }
 }
+
+/** Widget should show the pause icon only when actively playing or buffering without errors. */
+internal fun widgetIsPlaying(
+    playWhenReady: Boolean,
+    playbackState: Int,
+    hasError: Boolean,
+): Boolean =
+    playWhenReady &&
+        playbackState != Player.STATE_ENDED &&
+        playbackState != Player.STATE_IDLE &&
+        !hasError
+
+/** Non-negative palette index even when [hashCode] is [Int.MIN_VALUE]. */
+internal fun safePaletteIndex(hashCode: Int, paletteSize: Int): Int =
+    Math.floorMod(hashCode, paletteSize)

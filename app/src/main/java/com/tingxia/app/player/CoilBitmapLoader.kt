@@ -31,7 +31,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
-import kotlin.math.abs
 
 /**
  * Thread-safe positive LRU + short-lived negative failure cache + in-flight request coalescer.
@@ -308,7 +307,7 @@ class CoilBitmapLoader(
         }
 
         val size = FALLBACK_SIZE_PX
-        val paletteColor = CoverPalette[abs(normalized.hashCode()) % CoverPalette.size].toArgb()
+        val paletteColor = CoverPalette[Math.floorMod(normalized.hashCode(), CoverPalette.size)].toArgb()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 

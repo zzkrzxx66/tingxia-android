@@ -24,8 +24,11 @@ class MusicMetadataStorageTest {
     private val item = MusicItem(MusicPlatform.BILIBILI, "BV1xx411c7mD", "123", title = "Video title", artist = "Uploader", cover = "https://example.com/video.jpg")
     @Before fun setUp() {
         database = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Application>(), TingXiaDatabase::class.java).allowMainThreadQueries().build()
-        repository = MusicMetadataRepository(database, database.musicDao(), MusicMetadataProvider(MusicHttp()), dagger.Lazy { error("network not used") })
-        library = MusicLibraryRepository(database, database.musicDao(), dagger.Lazy { error("network not used") })
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val plugins = com.tingxia.app.music.provider.MusicPluginRepository(context)
+        val sources = com.tingxia.app.music.provider.MusicSourceRepository(plugins, com.tingxia.app.data.repo.MediaPreferencesRepository(context), com.tingxia.app.music.playback.MusicAudioStore(context))
+        repository = MusicMetadataRepository(database, database.musicDao(), MusicMetadataProvider(MusicHttp()), plugins)
+        library = MusicLibraryRepository(database, database.musicDao(), sources)
         runBlocking { database.musicDao().insertTrack(item.entity()) }
     }
     @After fun tearDown() { database.close() }

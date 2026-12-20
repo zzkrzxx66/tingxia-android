@@ -55,9 +55,10 @@ object RescanPlanner {
 
         acceptedWeak.forEach { (oldId, sc) ->
             if (weak.containsKey(oldId) || base.weakMatches.containsKey(oldId)) {
+                val scKey = ChapterIdentity.scannedKey(sc)
                 strong[oldId] = sc
                 weak.remove(oldId)
-                added.removeAll { it.uri == sc.uri }
+                added.removeAll { ChapterIdentity.scannedKey(it) == scKey }
                 removedIds.remove(oldId)
             }
         }
@@ -74,15 +75,16 @@ object RescanPlanner {
         val claimedOldIds = strong.keys.toMutableSet()
         while (iter.hasNext()) {
             val amb = iter.next()
-            val chosenOldId = acceptedAmbiguous[amb.scanned.uri]
+            val key = ChapterIdentity.scannedKey(amb.scanned)
+            val chosenOldId = acceptedAmbiguous[key] ?: acceptedAmbiguous[amb.scanned.uri]
             if (chosenOldId != null) {
                 require(amb.candidates.any { it.oldChapter.id == chosenOldId }) { "所选章节不在歧义候选中" }
                 require(claimedOldIds.add(chosenOldId)) { "同一旧章节不能匹配多个新文件" }
                 strong[chosenOldId] = amb.scanned
                 removedIds.remove(chosenOldId)
-                added.removeAll { it.uri == amb.scanned.uri }
+                added.removeAll { ChapterIdentity.scannedKey(it) == key }
                 iter.remove()
-            } else if (amb.scanned.uri in rejectedAmbiguous) {
+            } else if (key in rejectedAmbiguous || amb.scanned.uri in rejectedAmbiguous) {
                 added += amb.scanned
                 iter.remove()
             }
@@ -97,7 +99,8 @@ object RescanPlanner {
                 val sameUri = old.uri == sc.uri
                 val samePath = ChapterIdentity.normalizeRelativePath(old.relativePath.ifBlank { old.fileName }) ==
                     ChapterIdentity.normalizeRelativePath(sc.relativePath)
-                if (sameUri && samePath) {
+                val sameClip = old.clipStartMs == sc.clipStartMs && old.clipEndMs == sc.clipEndMs
+                if (sameUri && samePath && sameClip) {
                     changes += ChapterChange.Unchanged(old, sc)
                 } else {
                     val s = ChapterMatcher.score(old, sc, existing, scanned)

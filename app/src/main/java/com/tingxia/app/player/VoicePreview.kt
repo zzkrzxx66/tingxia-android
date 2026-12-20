@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.*
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.tingxia.app.data.remote.FqNovelApi
 import com.tingxia.app.data.remote.FqVoiceChoice
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -22,6 +23,8 @@ class VoicePreview @Inject constructor(
     @ApplicationContext private val context: Context,
     private val api: FqNovelApi,
     private val controller: PlayerController,
+    private val cacheManager: CacheManager,
+    private val fqPlayInfoResolver: FqPlayInfoResolver,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var request: Job? = null
@@ -44,9 +47,19 @@ class VoicePreview @Inject constructor(
                 if (resume == null) resume = controller.pauseForPreview()
                 ensureActive()
                 if (generation != ticket) return@launch
-                val sample = ExoPlayer.Builder(context).build()
+                val previewRenderers = com.tingxia.app.music.audio.MusicRenderersFactory(
+                    context = context,
+                    bookGain = { fqPlayInfoResolver.recommendedGain(choice.audioBookId, chapter.itemId, choice.toneId) },
+                    normalizationEnabled = { false },
+                )
+                val sample = ExoPlayer.Builder(context, previewRenderers)
+                    .setMediaSourceFactory(
+                        DefaultMediaSourceFactory(context)
+                            .setDataSourceFactory(cacheManager.upstreamBookDataSourceFactory()),
+                    )
+                    .build()
                 player = sample
-                sample.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
+                sample.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
                 sample.setHandleAudioBecomingNoisy(true)
                 sample.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {

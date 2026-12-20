@@ -8,13 +8,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -22,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,11 +30,17 @@ import androidx.media3.common.util.UnstableApi
 import com.tingxia.app.player.CacheManager
 import com.tingxia.app.ui.components.EmptyState
 import com.tingxia.app.ui.components.TxChip
+import com.tingxia.app.ui.designsystem.TxAlertDialog
+import com.tingxia.app.ui.designsystem.TxDetailTopBar
+import com.tingxia.app.ui.designsystem.TxSectionBand
+import com.tingxia.app.ui.designsystem.TxSnackbarHost
+import com.tingxia.app.ui.designsystem.TxSwitch
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import androidx.compose.material.icons.outlined.CloudDownload
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @HiltViewModel
@@ -72,7 +78,12 @@ class DownloadsViewModel @Inject constructor(private val repository: DownloadRep
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: DownloadsViewModel = hiltViewModel()) {
+fun DownloadsScreen(
+    onBack: () -> Unit,
+    initialBookId: Long? = null,
+    embedded: Boolean = false,
+    viewModel: DownloadsViewModel = hiltViewModel(),
+) {
     val entries by viewModel.entries.collectAsStateWithLifecycle()
     val wifiOnly by viewModel.wifiOnly.collectAsStateWithLifecycle()
     val saveText by viewModel.saveText.collectAsStateWithLifecycle()
@@ -98,28 +109,28 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
     val groups = remember(visible) { visible.groupBy { it.audioBookId + "/" + it.toneId } }
     val downloadedBytes = remember(scopedEntries) { scopedEntries.sumOf { it.bytes } }
 
+    val pageBg = MaterialTheme.colorScheme.background
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = pageBg,
+        contentWindowInsets = if (embedded) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         topBar = {
-            TopAppBar(
-                modifier = Modifier.padding(horizontal = 8.dp),
-                title = { Text("下载与存储", style = MaterialTheme.typography.headlineSmall) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-            )
+            if (!embedded) {
+                TxDetailTopBar(
+                    title = "有声书离线缓存",
+                    onBack = onBack,
+                )
+            }
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { TxSnackbarHost(snackbar) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
         ) {
             if (initialBookId != null) {
                 item(key = "scope_tabs") {
                     Row(
-                        modifier = Modifier.padding(bottom = 8.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TxChip(label = "本书 · 全部音色", selected = currentBookOnly, onClick = { currentBookOnly = true })
@@ -129,7 +140,8 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
             }
 
             item(key = "storage_overview") {
-                Column(modifier = Modifier.padding(top = 6.dp, bottom = 18.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
                     Text(
                         "已下载音频",
                         style = MaterialTheme.typography.labelMedium,
@@ -138,8 +150,13 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                     Spacer(Modifier.height(4.dp))
                     Text(
                         size(downloadedBytes),
-                        style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.6).sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -147,13 +164,13 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = !busy, onClick = viewModel::clearTemporary)
-                            .padding(vertical = 15.dp),
+                            .padding(top = 14.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -172,24 +189,26 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                TxSectionBand()
                 }
             }
 
             item(key = "download_prefs") {
-                Column(modifier = Modifier.padding(bottom = 18.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
                     Text(
                         "下载偏好",
                         style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 6.dp),
+                        modifier = Modifier.padding(bottom = 4.dp),
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .toggleable(value = wifiOnly, enabled = !busy, role = Role.Switch, onValueChange = viewModel::wifi)
-                            .padding(vertical = 15.dp),
+                            .padding(vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -198,7 +217,7 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(12.dp))
-                        Switch(
+                        TxSwitch(
                             checked = wifiOnly,
                             onCheckedChange = null,
                             enabled = !busy,
@@ -210,7 +229,7 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                         modifier = Modifier
                             .fillMaxWidth()
                             .toggleable(value = saveText, enabled = !busy, role = Role.Switch, onValueChange = viewModel::text)
-                            .padding(vertical = 15.dp),
+                            .padding(top = 13.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -223,19 +242,20 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                             )
                         }
                         Spacer(Modifier.width(12.dp))
-                        Switch(
+                        TxSwitch(
                             checked = saveText,
                             onCheckedChange = null,
                             enabled = !busy,
                             modifier = Modifier.semantics { contentDescription = "同时保存正文" },
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                TxSectionBand()
                 }
             }
 
             item(key = "filter_tabs") {
-                Column(modifier = Modifier.padding(bottom = 10.dp)) {
+                Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 10.dp)) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -246,7 +266,13 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     if (busy) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .height(2.dp),
+                            trackColor = Color.Transparent,
+                        )
                     }
                 }
             }
@@ -254,9 +280,10 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
             if (visible.isEmpty()) {
                 item(key = "empty_downloads") {
                     EmptyState(
-                        icon = Icons.Default.CloudDownload,
+                        icon = Icons.Outlined.CloudDownload,
                         title = "暂无${listOf("下载记录", "进行中的下载", "已完成的下载", "失败的下载")[filter]}",
                         body = if (filter == 0) "在书籍详情页选择章节下载后，会显示在这里。" else "切换其他筛选查看已有任务。",
+                        modifier = Modifier.padding(horizontal = 20.dp),
                     )
                 }
             }
@@ -273,7 +300,7 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                             it.textError != null
                     }
 
-                    Column(modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp)) {
                         Text(
                             first.bookTitle,
                             style = MaterialTheme.typography.titleMedium,
@@ -320,7 +347,7 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                 }
                 itemsIndexed(rows, key = { _, row -> row.key }) { idx, row ->
                     val isError = row.state == OfflineDownload.FAILED || row.error != null || row.textError != null
-                    Column(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 8.dp, bottom = 8.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(start = 30.dp, end = 20.dp, top = 8.dp, bottom = 8.dp)) {
                         Text(
                             row.chapterTitle,
                             style = MaterialTheme.typography.bodyMedium,
@@ -371,20 +398,28 @@ fun DownloadsScreen(onBack: () -> Unit, initialBookId: Long? = null, viewModel: 
                     }
                 }
                 item(key = "group_end:$groupKey") {
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
                 }
             }
             item(key = "bottom_spacer") { Spacer(Modifier.height(24.dp)) }
         }
     }
     deleting?.let { keys ->
-        AlertDialog(
+        TxAlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("删除 ${keys.size} 章下载？") },
             text = { Text("涉及 ${entries.filter { it.key in keys }.map { it.audioBookId to it.toneId }.distinct().size} 组书籍音色。会先停止对应任务，再删除所选音频和离线正文。书籍、播放进度和书签会保留。") },
             confirmButton = {
                 TextButton(onClick = { viewModel.remove(keys); deleting = null }) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
+                    Text(
+                        "删除",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },

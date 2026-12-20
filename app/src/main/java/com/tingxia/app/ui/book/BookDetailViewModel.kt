@@ -26,6 +26,8 @@ import com.tingxia.app.data.policy.ChapterTitleAligner
 import com.tingxia.app.player.CacheManager
 import com.tingxia.app.player.LibraryMutationSnapshot
 import com.tingxia.app.player.PlayerController
+import com.tingxia.app.ximalaya.XimalayaErrorMapper
+import com.tingxia.app.ximalaya.XimalayaSessionManager
 import androidx.media3.common.util.UnstableApi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -54,6 +56,7 @@ class BookDetailViewModel @Inject constructor(
     private val chapterTextRepository: ChapterTextRepository,
     val cacheManager: CacheManager,
     private val preferences: com.tingxia.app.data.repo.UserPreferencesRepository,
+    private val ximalayaSession: XimalayaSessionManager,
 ) : ViewModel() {
 
     private val bookId: Long = checkNotNull(savedStateHandle["bookId"])
@@ -153,7 +156,7 @@ class BookDetailViewModel @Inject constructor(
             try {
                 val keys = chapters.value.filter { it.id in ids }.mapNotNull { chapter ->
                     chapter.remoteItemId?.let { itemId ->
-                        cacheManager.cacheKeyForChapter(book.remoteAudioBookId.orEmpty(), itemId, book.remoteToneId)
+                        cacheManager.cacheKeyForBookChapter(book, itemId)
                     }
                 }
                 downloads.remove(keys)
@@ -591,6 +594,31 @@ class BookDetailViewModel @Inject constructor(
         }
     }
 
+    fun applyXimalayaRecommendedSkip() {
+        viewModelScope.launch {
+            val current = book.value ?: return@launch
+            val albumId = current.remoteAudioBookId?.takeIf { current.isXimalaya && it.isNotBlank() } ?: return@launch
+            val creds = ximalayaSession.primaryCredentials()
+            if (creds == null) {
+                _message.value = "请先登录喜马拉雅账号以获取官方跳过建议"
+                return@launch
+            }
+            try {
+                val rec = ximalayaSession.skip.recommendation(creds, albumId)
+                if (rec == null || rec.isOff) {
+                    _message.value = "该专辑暂无官方推荐的跳过片头片尾时长"
+                    return@launch
+                }
+                playerController.setSkipOffsets(bookId, rec.introSeconds * 1_000L, rec.outroSeconds * 1_000L)
+                _message.value = "已应用官方推荐：片头 ${rec.introSeconds} 秒 · 片尾 ${rec.outroSeconds} 秒"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = XimalayaErrorMapper.messageFor(e)
+            }
+        }
+    }
+
     fun setChapterCompleted(chapterId: Long, completed: Boolean) {
         viewModelScope.launch {
             try {
@@ -662,7 +690,7 @@ class BookDetailViewModel @Inject constructor(
             val itemId = chapter.remoteItemId ?: return@launch
             try {
                 downloads.remove(listOf(
-                    cacheManager.cacheKeyForChapter(book.remoteAudioBookId.orEmpty(), itemId, book.remoteToneId),
+                    cacheManager.cacheKeyForBookChapter(book, itemId),
                 ))
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error

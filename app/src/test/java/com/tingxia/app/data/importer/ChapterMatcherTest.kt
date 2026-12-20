@@ -14,6 +14,8 @@ class ChapterMatcherTest {
         size: Long = 1000,
         duration: Long = 60_000,
         stable: String? = null,
+        clipStartMs: Long? = null,
+        clipEndMs: Long? = null,
     ) = Chapter(
         id = id,
         bookId = 1,
@@ -26,6 +28,8 @@ class ChapterMatcherTest {
         fileSize = size,
         documentId = "doc-$id",
         stableKey = stable,
+        clipStartMs = clipStartMs,
+        clipEndMs = clipEndMs,
     )
 
     private fun sc(
@@ -35,12 +39,16 @@ class ChapterMatcherTest {
         size: Long = 1000,
         duration: Long = 60_000,
         index: Int = 0,
+        clipStartMs: Long? = null,
+        clipEndMs: Long? = null,
+        documentId: String? = null,
     ): ScannedChapter {
-        val key = ChapterIdentity.stableKey(path, size, duration)
+        val keyPath = if (clipStartMs != null) "$path#$clipStartMs" else path
+        val key = ChapterIdentity.stableKey(keyPath, size, duration)
         return ScannedChapter(
             title = fileName.substringBeforeLast('.'),
             uri = uri,
-            documentId = null,
+            documentId = documentId,
             relativePath = path,
             fileName = fileName,
             fileSize = size,
@@ -48,6 +56,8 @@ class ChapterMatcherTest {
             durationMs = duration,
             index = index,
             stableKey = key,
+            clipStartMs = clipStartMs,
+            clipEndMs = clipEndMs,
         )
     }
 
@@ -152,6 +162,91 @@ class ChapterMatcherTest {
 
         val result = ChapterMatcher.match(old, scanned)
 
+        assertEquals(count, result.matches.size)
+        assertTrue(result.added.isEmpty())
+        assertTrue(result.removed.isEmpty())
+    }
+
+    @Test
+    fun m4bEmbeddedChaptersSharingSingleUriMatchByClipWindowWithoutCollision() {
+        val sharedUri = "content://tree/book/document/audiobook.m4b"
+        val old = (0 until 50).map { i ->
+            val start = i * 60_000L
+            val end = start + 60_000L
+            ch(
+                id = i + 1L,
+                fileName = "audiobook.m4b",
+                uri = sharedUri,
+                path = "audiobook.m4b",
+                size = 500_000_000L,
+                duration = 60_000L,
+                stable = ChapterIdentity.stableKey("audiobook.m4b#$start", 500_000_000L, 60_000L),
+                clipStartMs = start,
+                clipEndMs = end,
+            ).copy(documentId = "doc-m4b")
+        }
+        val scanned = (0 until 50).map { i ->
+            val start = i * 60_000L
+            val end = start + 60_000L
+            sc(
+                fileName = "audiobook.m4b",
+                uri = sharedUri,
+                path = "audiobook.m4b",
+                size = 500_000_000L,
+                duration = 60_000L,
+                index = i,
+                clipStartMs = start,
+                clipEndMs = end,
+                documentId = "doc-m4b",
+            )
+        }
+
+        val plan = RescanPlanner.plan(1L, old, scanned)
+        assertEquals(50, plan.autoMatches.size)
+        assertEquals(50, plan.unchangedCount)
+        assertTrue(plan.added.isEmpty())
+        assertTrue(plan.removed.isEmpty())
+        assertTrue(plan.ambiguous.isEmpty())
+        for (i in 0 until 50) {
+            assertEquals(i * 60_000L, plan.autoMatches[i + 1L]!!.clipStartMs)
+        }
+
+        // Reauth changes the SAF tree URI while preserving relativePath + clip windows.
+        val reauthUri = "content://tree/new-grant/document/audiobook.m4b"
+        val reauthScanned = scanned.map { it.copy(uri = reauthUri, documentId = "new-doc-m4b") }
+        val reauthPlan = RescanPlanner.plan(1L, old, reauthScanned)
+        assertEquals(50, reauthPlan.autoMatches.size)
+        assertTrue(reauthPlan.added.isEmpty())
+        assertTrue(reauthPlan.removed.isEmpty())
+        assertTrue(reauthPlan.ambiguous.isEmpty())
+        for (i in 0 until 50) {
+            assertEquals(i * 60_000L, reauthPlan.autoMatches[i + 1L]!!.clipStartMs)
+        }
+    }
+
+    @Test(timeout = 5_000)
+    fun twoThousandChapterBookMatchesInLinearTime() {
+        val count = 2_000
+        val old = (1..count).map { index ->
+            ch(
+                id = index.toLong(),
+                fileName = "%04d.mp3".format(index),
+                uri = "content://doc/$index",
+                size = 10_000L + index,
+                duration = 60_000L + index,
+            )
+        }
+        val scanned = (1..count).map { index ->
+            sc(
+                fileName = "%04d.mp3".format(index),
+                uri = "content://doc/$index",
+                size = 10_000L + index,
+                duration = 60_000L + index,
+                index = index - 1,
+            )
+        }
+
+        val result = ChapterMatcher.match(old, scanned)
         assertEquals(count, result.matches.size)
         assertTrue(result.added.isEmpty())
         assertTrue(result.removed.isEmpty())

@@ -52,7 +52,9 @@ class BackupMusicTest {
     }
     @Test fun invalidLyricSizeAndOffsetsAreRejected() {
         assertThrows(IllegalArgumentException::class.java) { music.copy(tracks = listOf(track.copy(lyricOffsetMs = Long.MAX_VALUE))).validate() }
-        assertThrows(IllegalArgumentException::class.java) { music.copy(tracks = listOf(track.copy(lyrics = "x".repeat(262145), lyricSource = "local", manualLyrics = true))).validate() }
+        assertThrows(IllegalArgumentException::class.java) {
+            music.copy(tracks = listOf(track.copy(lyrics = "x".repeat(com.tingxia.app.music.lyrics.LrcParser.MAX_BYTES + 1), lyricSource = "local", manualLyrics = true))).validate()
+        }
     }
     @Test fun invalidMembersAndConflictingSourceIdentitiesAreRejectedBeforeRestore() {
         assertThrows(IllegalArgumentException::class.java) { music.copy(playlists = listOf(BackupMusicPlaylist("失效", 1, false, listOf("unknown")))).validate() }

@@ -99,3 +99,5 @@ class MusicMetadataProvider @Inject constructor(private val http: MusicHttp) {
         }.getOrDefault(false)
     }
 }
+
+private fun org.json.JSONArray.objects(): List<org.json.JSONObject> = (0 until length()).mapNotNull(::optJSONObject)

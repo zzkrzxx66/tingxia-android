@@ -14,8 +14,8 @@ android {
         applicationId = "com.tingxia.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 64
-        versionName = "0.18.11"
+        versionCode = 66
+        versionName = "0.19.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -121,8 +121,15 @@ android {
 }
 
 dependencies {
+    implementation(project(":core:musicfree-plugin"))
+    implementation(project(":core:ximalaya-model"))
+    implementation(project(":core:ximalaya-protocol"))
+    implementation(project(":core:ximalaya-account"))
+    implementation(libs.kotlinx.serialization.json)
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
+    implementation("net.jthink:jaudiotagger:3.0.1")
     implementation(libs.okhttp)
+    implementation(libs.androidx.webkit)
     implementation(libs.work.runtime.ktx)
     debugImplementation(libs.zxing.core)
     implementation(libs.media3.exoplayer.hls)
@@ -174,4 +181,6 @@ dependencies {
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.room.testing)
+    androidTestImplementation(libs.okhttp.mockwebserver)
+    androidTestImplementation(project(":core:quickjs"))
 }

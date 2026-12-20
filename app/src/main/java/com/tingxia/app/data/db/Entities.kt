@@ -7,7 +7,11 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "books",
-    indices = [Index(value = ["rootUri"], unique = true)],
+    indices = [
+        Index(value = ["rootUri"], unique = true),
+        Index(value = ["lastPlayedAt"]),
+        Index(value = ["sourceType"]),
+    ],
 )
 data class BookEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -68,6 +72,8 @@ data class BookEntity(
         Index("bookId"),
         Index(value = ["bookId", "index"], unique = true),
         Index("stableKey"),
+        Index(value = ["bookId", "completionState"]),
+        Index(value = ["bookId", "remoteItemId"]),
     ]
 )
 data class ChapterEntity(
@@ -130,7 +136,11 @@ data class ListenSessionEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("bookId"), Index("chapterId")],
+    indices = [
+        Index("bookId"),
+        Index("chapterId"),
+        Index(value = ["bookId", "chapterId", "createdAt"]),
+    ],
 )
 data class BookmarkEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

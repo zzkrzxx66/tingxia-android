@@ -155,6 +155,20 @@ data class FqChapterTimeline(
     val plainText: String get() = paragraphs.joinToString("\n") { it.text }
 }
 
+/** Short-lived CDN audio playback descriptor returned by `/audio/play/{audioBookId}/{itemId}`. */
+data class FqAudioPlayInfo(
+    val mainUrl: String?,
+    val backupUrl: String?,
+    val isEncrypt: Boolean,
+    val encryptionKey: String?,
+    val durationMs: Long = 0L,
+    val indateSec: Long = 0L,
+    val loudnessLufs: Double? = null,
+    val peak: Double? = null,
+) {
+    val candidateUrls: List<String> get() = listOfNotNull(mainUrl, backupUrl).distinct()
+}
+
 class FqNovelApi(
     private val baseUrl: String = FqEndpoints.baseUrl,
     private val apiToken: String = FqEndpoints.apiToken,
@@ -311,6 +325,75 @@ class FqNovelApi(
         get("/audio/duration/${seg(audioBookId)}/${seg(itemId)}?toneId=${seg(toneId)}").optLong("data", 0L)
     }
 
+    /**
+     * Fetches short-lived CDN URLs and optional `spade_a` encryption key for one chapter.
+     * Decryption happens client-side in [com.tingxia.app.player.FqNovelBookDataSource].
+     */
+    suspend fun audioPlayInfo(
+        audioBookId: String,
+        itemId: String,
+        toneId: String = FqEndpoints.DEFAULT_TONE,
+        download: Boolean = false,
+    ): FqAudioPlayInfo = withContext(Dispatchers.IO) {
+        val root = get(
+            "/audio/play/${seg(audioBookId)}/${seg(itemId)}?toneId=${seg(toneId)}&download=$download",
+        )
+        val rawData = root.opt("data")
+        val item = when (rawData) {
+            is JSONArray -> rawData.optJSONObject(0)
+            is JSONObject -> rawData
+            else -> null
+        } ?: error("番茄服务未返回音频播放信息")
+        val mainUrl = item.optString("main_url").takeIf { it.isNotBlank() }
+        val backupUrl = item.optString("backup_url").takeIf { it.isNotBlank() }
+        if (mainUrl == null && backupUrl == null) {
+            error("番茄服务未返回可用的音频地址")
+        }
+        val encryptionKey = item.optString("encryption_key").takeIf { it.isNotBlank() }
+        val isEncrypt = item.optBoolean("is_encrypt", encryptionKey != null)
+        val videoModelObj = parseVideoModelObject(item)
+        val durationMs = parsePlayInfoDurationMs(item, videoModelObj)
+        val (loudnessLufs, peak) = parsePlayInfoLoudness(videoModelObj)
+        val indateSec = item.optLong("indate", 0L).coerceAtLeast(0L)
+        FqAudioPlayInfo(
+            mainUrl = mainUrl,
+            backupUrl = backupUrl,
+            isEncrypt = isEncrypt,
+            encryptionKey = encryptionKey,
+            durationMs = durationMs,
+            indateSec = indateSec,
+            loudnessLufs = loudnessLufs,
+            peak = peak,
+        )
+    }
+
+    private fun parseVideoModelObject(item: JSONObject): JSONObject? {
+        val videoModel = item.optString("video_model").takeIf { it.isNotBlank() } ?: return null
+        return runCatching { JSONObject(videoModel) }.getOrNull()
+    }
+
+    private fun parsePlayInfoDurationMs(item: JSONObject, videoModel: JSONObject?): Long {
+        if (videoModel != null) {
+            val sec = videoModel.optDouble("video_duration", 0.0)
+            if (sec > 0.0 && !sec.isNaN() && !sec.isInfinite()) return Math.round(sec * 1000.0)
+        }
+        val fallback = item.optDouble("duration", 0.0)
+        return if (fallback > 0.0 && !fallback.isNaN() && !fallback.isInfinite()) Math.round(fallback * 1000.0) else 0L
+    }
+
+    private fun parsePlayInfoLoudness(videoModel: JSONObject?): Pair<Double?, Double?> {
+        if (videoModel == null) return null to null
+        val firstStreamVol = videoModel.optJSONArray("video_list")
+            ?.optJSONObject(0)
+            ?.optJSONObject("volume")
+        val vol = firstStreamVol ?: videoModel.optJSONObject("volume") ?: return null to null
+        val rawLufs = if (vol.has("loudness") && !vol.isNull("loudness")) vol.optDouble("loudness", Double.NaN) else Double.NaN
+        val rawPeak = if (vol.has("peak") && !vol.isNull("peak")) vol.optDouble("peak", Double.NaN) else Double.NaN
+        val lufs = rawLufs.takeIf { it.isFinite() && it in -45.0..0.0 }
+        val peak = rawPeak.takeIf { it.isFinite() && it in 0.01..2.0 }
+        return lufs to peak
+    }
+
     /** Chapter text of the linked novel, for the read-along drawer. */
     suspend fun chapterText(bookId: String, itemId: String): FqChapterText? = withContext(Dispatchers.IO) {
         val data = get("/chapter/${seg(bookId)}/${seg(itemId)}").optJSONObject("data") ?: return@withContext null
@@ -388,17 +471,7 @@ class FqNovelApi(
         )
     }
 
-    /**
-     * Ask the stream service to prepare a chapter ahead of time. Returns without
-     * waiting for the transcode; failures are not worth surfacing to the user.
-     */
-    suspend fun warm(audioBookId: String, itemId: String, toneId: String = "0"): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching { get("/audio/warm/${seg(audioBookId)}/${seg(itemId)}?toneId=${seg(toneId)}", requireCode = false) }
-                .isSuccess
-        }
-
-    /** Playable URL for one chapter. */
+    /** Lazy in-app playable stream URI for one chapter. */
     fun streamUrl(audioBookId: String, itemId: String, toneId: String = FqEndpoints.DEFAULT_TONE): String =
         FqEndpoints.streamUrl(audioBookId, itemId, toneId)
 

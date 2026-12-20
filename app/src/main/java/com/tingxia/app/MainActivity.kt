@@ -11,8 +11,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tingxia.app.data.repo.UserPreferencesRepository
@@ -25,28 +28,17 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    private val musicDownloadsOpenRequests = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val downloadsOpenRequests = MutableStateFlow(0L)
     private val musicOpenRequests = MutableStateFlow(0L)
-    private val sharedMusic = MutableStateFlow<String?>(null)
-
-    private fun receiveShare(intent: Intent) {
-        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            sharedMusic.value = intent.getStringExtra(Intent.EXTRA_TEXT)?.take(16_384)
-        }
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString("pendingMusicShare", sharedMusic.value)
-        super.onSaveInstanceState(outState)
-    }
-
+    private val bookPlayerOpenRequests = MutableStateFlow(0L)
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        receiveShare(intent)
         if (intent.getBooleanExtra("open_music", false)) musicOpenRequests.value++
+        if (intent.getBooleanExtra("open_book_player", false)) bookPlayerOpenRequests.value++
         if (intent.getBooleanExtra("open_downloads", false)) downloadsOpenRequests.value++
+        if (intent.getBooleanExtra("open_music_downloads", false)) musicDownloadsOpenRequests.value++
     }
 
     @Inject
@@ -55,21 +47,30 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var downloadRepository: com.tingxia.app.download.DownloadRepository
 
+    @Inject
+    lateinit var musicDownloadRepository: com.tingxia.app.music.download.MusicDownloadRepository
+
     override fun onStart() {
         super.onStart()
+        com.tingxia.app.music.audio.MusicAppVisibility.visible.value = true
         downloadRepository.launch { kickPendingIfNeeded() }
+        musicDownloadRepository.kickPendingIfNeeded()
+    }
+
+    override fun onStop() {
+        com.tingxia.app.music.audio.MusicAppVisibility.visible.value = false
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            receiveShare(intent)
             if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
                 if (intent.getBooleanExtra("open_music", false)) musicOpenRequests.value++
+                if (intent.getBooleanExtra("open_book_player", false)) bookPlayerOpenRequests.value++
                 if (intent.getBooleanExtra("open_downloads", false)) downloadsOpenRequests.value++
+                if (intent.getBooleanExtra("open_music_downloads", false)) musicDownloadsOpenRequests.value++
             }
-        } else {
-            sharedMusic.value = savedInstanceState.getString("pendingMusicShare")
         }
         enableEdgeToEdge()
         setContent {
@@ -79,35 +80,57 @@ class MainActivity : ComponentActivity() {
             val dynamicColor by userPreferencesRepository.dynamicColor.collectAsStateWithLifecycle(
                 initialValue = false,
             )
+            val oledBlack by userPreferencesRepository.oledBlack.collectAsStateWithLifecycle(
+                initialValue = false,
+            )
+            val accentPreset by userPreferencesRepository.accentPreset.collectAsStateWithLifecycle(
+                initialValue = null,
+            )
+            val appTextScale by userPreferencesRepository.appTextScale.collectAsStateWithLifecycle(
+                initialValue = 1.0f,
+            )
             val useDark = when (themeMode) {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
-            SideEffect {
+            val darkSystemBars = useDark
+            DisposableEffect(darkSystemBars) {
                 enableEdgeToEdge(
-                    statusBarStyle = if (useDark) {
+                    statusBarStyle = if (darkSystemBars) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                     },
-                    navigationBarStyle = if (useDark) {
+                    navigationBarStyle = if (darkSystemBars) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                     },
                 )
+                onDispose {}
             }
-            TingXiaTheme(darkTheme = useDark, dynamicColor = dynamicColor) {
+            TingXiaTheme(
+                darkTheme = useDark,
+                oledBlack = oledBlack,
+                dynamicColor = dynamicColor,
+                accentKey = accentPreset,
+                textScale = appTextScale,
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = androidx.compose.material3.MaterialTheme.colorScheme.background,
                 ) {
                     val musicOpenRequest by musicOpenRequests.collectAsStateWithLifecycle()
+                    val bookPlayerOpenRequest by bookPlayerOpenRequests.collectAsStateWithLifecycle()
+                    val musicDownloadRequest by musicDownloadsOpenRequests.collectAsStateWithLifecycle()
                     val downloadRequest by downloadsOpenRequests.collectAsStateWithLifecycle()
-                    val sharedText by sharedMusic.collectAsStateWithLifecycle()
-                    TingXiaNavHost(musicOpenRequest = musicOpenRequest, downloadsOpenRequest = downloadRequest, sharedMusicText = sharedText,
-                        onMusicShareConsumed = { sharedMusic.value = null })
+                    TingXiaNavHost(
+                        musicOpenRequest = musicOpenRequest,
+                        bookPlayerOpenRequest = bookPlayerOpenRequest,
+                        downloadsOpenRequest = downloadRequest,
+                        musicDownloadsOpenRequest = musicDownloadRequest,
+                    )
                 }
             }
         }

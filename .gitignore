@@ -29,6 +29,11 @@ out/
 *.wav
 *.aac
 
+# One-second synthetic tones used only to validate music file tags and decoding.
+!/app/src/androidTest/assets/music-tags/*.mp3
+!/app/src/androidTest/assets/music-tags/*.flac
+!/app/src/androidTest/assets/music-tags/*.m4a
+
 # Keystores & local env: ignore private keys; commit only the public debug/CI keystore
 *.keystore
 *.jks
@@ -41,8 +46,14 @@ keystore/*
 # Local test evidence / UI dumps / scratch reports
 docs/test-evidence/
 docs/ui/
+dsh-image-gen/
+ui-prototype/
 disk-cleanup-*.md
 
 # Python service build artifacts
 __pycache__/
 *.pyc
+
+# Imported library modules and JS dependency installs
+/core/*/build/
+/tools/plugin-runtime/node_modules/

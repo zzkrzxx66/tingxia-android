@@ -16,3 +16,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "TingXia"
 include(":app")
+
+include(":core:musicfree-model", ":core:musicfree-plugin")
+include(":core:quickjs")
+include(":core:ximalaya-model", ":core:ximalaya-protocol", ":core:ximalaya-account")

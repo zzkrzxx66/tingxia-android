@@ -66,7 +66,11 @@ object PlaybackWidgetUpdater {
             chapterCount = if (isMusic) player.mediaItemCount else extras?.getInt(PlayerController.KEY_CHAPTER_COUNT) ?: 0,
             positionMs = player.currentPosition.coerceAtLeast(0L),
             durationMs = player.duration.coerceAtLeast(0L),
-            isPlaying = player.playWhenReady,
+            isPlaying = widgetIsPlaying(
+                playWhenReady = player.playWhenReady,
+                playbackState = player.playbackState,
+                hasError = player.playerError != null,
+            ),
         )
         PlaybackWidgetStateStore.save(context, snapshot)
         render(context, snapshot)
@@ -342,7 +346,7 @@ object PlaybackWidgetUpdater {
         fallbackCache.get(key)?.let { return it }
         val width = spec.widthPx
         val height = spec.heightPx
-        val base = FALLBACK_PALETTE[kotlin.math.abs(title.hashCode()) % FALLBACK_PALETTE.size]
+        val base = FALLBACK_PALETTE[safePaletteIndex(title.hashCode(), FALLBACK_PALETTE.size)]
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val shape = startRoundedPath(spec)
@@ -432,13 +436,14 @@ object PlaybackWidgetUpdater {
 
     /** The palette colour the generated cover would use, so an undecoded book still tints the panel. */
     private fun fallbackBase(title: String): Int =
-        FALLBACK_PALETTE[kotlin.math.abs(title.hashCode()) % FALLBACK_PALETTE.size]
+        FALLBACK_PALETTE[safePaletteIndex(title.hashCode(), FALLBACK_PALETTE.size)]
 
     private fun openAppIntent(context: Context, music: Boolean): PendingIntent = PendingIntent.getActivity(
         context,
         REQUEST_OPEN_APP,
         Intent(context, MainActivity::class.java).apply {
             putExtra("open_music", music)
+            putExtra("open_book_player", !music)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

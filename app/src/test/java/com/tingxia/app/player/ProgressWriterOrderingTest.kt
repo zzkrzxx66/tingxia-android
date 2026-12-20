@@ -191,4 +191,21 @@ class ProgressWriterOrderingTest {
         assertFalse(deferred.await())
         assertTrue("final direct save must not race the old writer", saved.none { it.chapterId == 2L })
     }
+
+    @Test
+    fun saveWithRetry_invokesOnWriteFailureAfterAllAttemptsFail() = runTest {
+        val failures = CopyOnWriteArrayList<Throwable>()
+        val writer = ProgressWriter(
+            scope = this,
+            save = { _, _, _ -> throw IllegalStateException("disk full") },
+            writerDispatcher = UnconfinedTestDispatcher(testScheduler),
+            finalMaxAttempts = 3,
+            retryDelayMs = 1,
+            onWriteFailure = { failures += it },
+        )
+        val ok = writer.closeWithFinal(1, 2, 500, timeoutMs = 5_000)
+        assertFalse(ok)
+        assertTrue("Expected onWriteFailure callback after retries exhausted", failures.isNotEmpty())
+        assertEquals("disk full", failures.last().message)
+    }
 }

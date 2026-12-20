@@ -39,14 +39,19 @@ class MusicViewModel @Inject constructor(
     private val store: MusicPlaybackStore,
     metadataRepository: MusicMetadataRepository,
     private val mediaPreferences: com.tingxia.app.data.repo.MediaPreferencesRepository,
+    private val plugins: com.tingxia.app.music.provider.MusicPluginRepository,
+    val downloads: com.tingxia.app.music.download.MusicDownloadRepository,
 ) : ViewModel() {
+    val musicExtraPanel = MutableStateFlow<String?>(null)
+    fun openExtraPanel(panel: String?) { musicExtraPanel.value = panel }
+    fun supportsComments() = playback.value.item?.partId?.let(plugins.lyrics::supportsComments) == true
     val lyricFontSize = mediaPreferences.lyricFontSize
     fun setLyricFontSize(value: Int) = work { mediaPreferences.setLyricFontSize(value) }
     val playback = store.state
     fun playbackDiagnosticReport(): String = buildString {
         appendLine("听匣 ${com.tingxia.app.BuildConfig.VERSION_NAME} (${com.tingxia.app.BuildConfig.VERSION_CODE}) · Android API ${android.os.Build.VERSION.SDK_INT}")
         val state = playback.value
-        state.item?.let { appendLine("曲目：${it.stableId}"); appendLine("来源：${it.webUrl}") }
+        state.item?.let { appendLine("曲目：${it.stableId}"); appendLine("来源：${it.sourceLabel}") }
         appendLine("播放位置：${state.positionMs} ms")
         state.error?.let { appendLine("错误：$it") }
         appendLine("以下记录不包含账号凭据或临时音源地址：")
@@ -60,14 +65,14 @@ class MusicViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val playlistSummaries: StateFlow<Map<Long, PlaylistVisualSummary>> = combine(
         repository.playlistEntries(),
-        tracks,
-    ) { entries, allTracks ->
+        tracks, playlists,
+    ) { entries, allTracks, allPlaylists ->
         val byId = allTracks.associateBy { it.id }
         entries.groupBy { it.playlistId }.mapValues { (_, list) ->
             val resolved = list.mapNotNull { byId[it.trackId] }
             PlaylistVisualSummary(
                 count = resolved.size,
-                covers = resolved.map { it.displayCover }.filter { it.isNotBlank() }.distinct().take(4),
+                covers = allPlaylists.firstOrNull { it.id == list.firstOrNull()?.playlistId }?.customCover?.let { listOf(it) } ?: resolved.map { it.displayCover }.filter { it.isNotBlank() }.distinct().take(4),
                 totalDurationMs = resolved.sumOf { it.durationMs.coerceAtLeast(0L) },
             )
         }
@@ -81,43 +86,47 @@ class MusicViewModel @Inject constructor(
     val importState = MutableStateFlow(MusicImportState())
     val message = MutableStateFlow<String?>(null)
     val deletingTrack = MutableStateFlow<String?>(null)
-    val search = MusicSearch(viewModelScope, repository::search)
-    val metadata = MusicMetadataController(viewModelScope, metadataRepository, playback) { message.value = it }
-    private var parsing: Job? = null
-    private var importGeneration = 0L
-
-    fun openImport() { importGeneration++; parsing?.cancel(); importState.value = MusicImportState(open = true) }
-    fun closeImport() { importGeneration++; parsing?.cancel(); importState.value = MusicImportState() }
-    fun editLink(value: String) {
-        importGeneration++
-        parsing?.cancel()
-        importState.value = MusicImportState(open = true, text = value.take(16_384))
+    val selectedSource = MutableStateFlow("")
+    val searchSources = plugins.plugins.map { installed ->
+        installed.orEmpty()
+            .filter { it.enabled && "search" in it.info.methods }
+            .map { com.tingxia.app.music.provider.MusicSearchSource("plugin:${it.platform}", com.tingxia.app.music.model.musicSourceLabel(it.platform)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000),
+        emptyList())
+    val search = MusicSearch(viewModelScope, enrich = repository::qualityInfo) { query, page -> repository.search(query, page, selectedSource.value) }
+    fun selectSource(source: String) {
+        if (source == selectedSource.value) return
+        selectedSource.value = source
+        search.submit(search.state.value.query)
     }
-    fun selectPart(index: Int) { if (!importState.value.saving) importState.value = importState.value.copy(selected = index) }
-    fun previewResult(item: MusicItem) {
-        editLink(item.webUrl)
-        importState.value = importState.value.copy(searchHint = item)
-        parse()
-    }
-    fun parse() {
-        parsing?.cancel()
-        val text = importState.value.text
-        val searchHint = importState.value.searchHint
-        importState.value = importState.value.copy(loading = true, error = null)
-        parsing = viewModelScope.launch {
-            try {
-                val preview = repository.preview(text, searchHint)
-                ensureActive()
-                importState.value = importState.value.copy(loading = false, preview = preview, selected = preview.selectedPart)
-            } catch (_: TimeoutCancellationException) {
-                importState.value = importState.value.copy(loading = false, error = "解析超时，请检查网络后重试")
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                importState.value = importState.value.copy(loading = false,
-                    error = if (error is MusicException) error.message else "暂时无法解析，请稍后重试")
+    init {
+        work { plugins.start() }
+        work { downloads.start() }
+        viewModelScope.launch {
+            plugins.plugins.filterNotNull().collect { installed ->
+                val selected = selectedSource.value
+                if (installed.none { it.enabled && "search" in it.info.methods && "plugin:${it.platform}" == selected }) {
+                    selectedSource.value = installed.firstOrNull { it.enabled && "search" in it.info.methods }?.let { "plugin:${it.platform}" }.orEmpty()
+                    search.submit("")
+                }
             }
         }
     }
+    val metadata = MusicMetadataController(viewModelScope, metadataRepository, playback) { message.value = it }
+    private var importGeneration = 0L
+
+    fun closeImport() { importGeneration++; importState.value = MusicImportState() }
+    fun previewResult(item: MusicItem) {
+        importGeneration++
+        importState.value = MusicImportState(open = true, preview = MusicLinkPreview(listOf(item), 0, 0))
+    }
+    val builtinSources = plugins.builtinState
+    val defaultQuality = mediaPreferences.pluginQuality
+    val cellularQuality = mediaPreferences.cellularPluginQuality
+    fun setCellularQuality(value: String) = work { mediaPreferences.setCellularPluginQuality(value) }
+    fun ensureBuiltinSources() = work { plugins.ensureBuiltinSubscription() }
+    fun retryBuiltinSources() = work { plugins.ensureBuiltinSubscription(retry = true) }
+    fun switchQuality(quality: String) = command("quality", bundleOf("quality" to quality))
     fun saveImport(action: String, onPlayed: () -> Unit, playlistId: Long? = null) {
         val state = importState.value
         if (state.saving) return
@@ -145,6 +154,27 @@ class MusicViewModel @Inject constructor(
         }
     }
     fun playShuffled(rows: List<MusicTrackSummary>) = play(rows, index = 0, shuffle = true)
+    fun playItems(items: List<MusicItem>, index: Int = 0, shuffle: Boolean = false) = work {
+        val rows = items.distinctBy { it.stableId }.take(MusicQueueSnapshot.MAX_ENTRIES)
+        if (rows.isNotEmpty()) {
+            repository.saveSongs(rows)
+            playIds(rows.map { it.stableId }, index.coerceIn(rows.indices), shuffle = shuffle)
+        }
+    }
+    fun saveItems(items: List<MusicItem>) = work { repository.saveSongs(items); message.value = "已保存到我的音乐" }
+    fun downloadSongs(items: List<MusicItem>, quality: String = downloads.quality.value) = work {
+        downloads.enqueue(items, quality); message.value = "已加入音乐下载队列"
+    }
+    fun downloadAction(action: String, key: String? = null) = work {
+        when (action) {
+            "pause" -> downloads.pause(key)
+            "resume" -> downloads.resume(key)
+            "remove" -> downloads.remove(requireNotNull(key))
+            "clearCache" -> { downloads.audio.clear(); message.value = "音乐缓存已清理" }
+        }
+    }
+    fun setDownloadQuality(value: String) = work { downloads.setQuality(value) }
+    fun setMusicDownloadWifiOnly(value: Boolean) = work { downloads.setWifiOnly(value) }
     private suspend fun playIds(ids: List<String>, index: Int, position: Long = 0, shuffle: Boolean = false) {
         check(controller.musicQueueCommand("play", Bundle().apply {
             putStringArrayList("ids", ArrayList(ids))
@@ -172,6 +202,8 @@ class MusicViewModel @Inject constructor(
     fun shuffle() = command("modes", bundleOf("repeat" to playback.value.repeatMode, "shuffle" to !playback.value.shuffleEnabled))
     fun like(item: MusicItem) = work { repository.toggleLike(item) }
     fun createPlaylist(name: String) = work { selectedPlaylist.value = repository.createPlaylist(name) }
+    fun setPlaylistCover(id: Long, url: String) = work { repository.setPlaylistCover(id, url) }
+    fun movePlaylist(id: Long, delta: Int) = work { repository.movePlaylist(id, delta) }
     fun renamePlaylist(id: Long, name: String) = work { repository.renamePlaylist(id, name) }
     fun deletePlaylist(id: Long) = work {
         if (selectedPlaylist.value == id) selectedPlaylist.value = null

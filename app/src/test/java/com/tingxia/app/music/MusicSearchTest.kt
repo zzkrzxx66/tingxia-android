@@ -2,10 +2,8 @@ package com.tingxia.app.music
 
 import com.tingxia.app.music.model.*
 import com.tingxia.app.music.ui.MusicSearch
-import com.tingxia.app.music.provider.BiliSearchResults
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,21 +37,23 @@ class MusicSearchTest {
         search.submit(" "); runCurrent()
         assertFalse(search.state.value.searched); assertTrue(search.state.value.items.isEmpty())
     }
-    @Test fun searchParserCleansTitlesSkipsAdsAndRequiresPartPreview() {
-        val data = JSONObject("""{"numResults":3,"numPages":2,"result":[
-            {"type":"video","bvid":"BV1xx411c7mD","title":"<em>歌名</em> &amp; Test","author":"UP","duration":"04:12","pic":"//img.example/a.jpg"},
-            {"type":"ketang","bvid":"BV1q4FTeBEMj","title":"ad"},
-            {"title":"missing bvid"}]}""")
-        val page = BiliSearchResults.parse(data, 1)
-        assertEquals(1, page.items.size); assertEquals(2, page.nextPage)
-        assertEquals("歌名 & Test", page.items.single().title)
-        assertEquals(252_000L, page.items.single().durationMs)
-        assertEquals("", page.items.single().partId)
-        assertEquals("https://img.example/a.jpg", page.items.single().cover)
-    }
-    @Test fun incompleteSearchIsAnErrorWhileExplicitZeroIsEmpty() {
-        assertThrows(MusicException::class.java) { BiliSearchResults.parse(JSONObject(), 1) }
-        assertThrows(MusicException::class.java) { BiliSearchResults.parse(JSONObject("""{"numResults":20}"""), 1) }
-        assertTrue(BiliSearchResults.parse(JSONObject("""{"numResults":0,"numPages":0}"""), 1).items.isEmpty())
+
+    @Test fun qualityDetailsArriveAfterResultsAndCannotOverwriteANewerQuery() = runTest {
+        val first = MusicItem(MusicPlatform.MUSICFREE, "1", "Fixture", title = "First",
+            pluginData = """{"id":"1","platform":"Fixture"}""")
+        val delayed = CompletableDeferred<MusicItem>()
+        val search = MusicSearch(backgroundScope, enrich = { item ->
+            if (item.videoId == "1") withContext(NonCancellable) { delayed.await() }
+            else item.copy(pluginData = """{"id":"2","platform":"Fixture","qualities":{"flac":true}}""")
+        }) { query, _ -> MusicPage(listOf(if (query == "first") first else first.copy(videoId = "2", title = "Second"))) }
+        search.submit("first"); runCurrent()
+        assertFalse(search.state.value.loading)
+        assertEquals("First", search.state.value.items.single().title)
+        assertTrue(first.stableId in search.state.value.qualityLoading)
+        search.submit("second"); runCurrent()
+        delayed.complete(first.copy(title = "Late first")); runCurrent()
+        assertEquals("Second", search.state.value.items.single().title)
+        assertTrue(search.state.value.items.single().pluginData!!.contains("flac"))
+        assertTrue(search.state.value.qualityLoading.isEmpty())
     }
 }

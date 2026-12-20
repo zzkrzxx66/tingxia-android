@@ -23,10 +23,24 @@ data class AutoLyricsResult(val candidates: List<LyricCandidate> = emptyList(), 
 @Singleton
 class MusicMetadataRepository @Inject constructor(
     private val database: TingXiaDatabase, private val dao: MusicDao,
-    private val provider: MusicMetadataProvider, private val bili: dagger.Lazy<BiliMusicProvider>,
+    private val provider: MusicMetadataProvider,
+    private val plugins: com.tingxia.app.music.provider.MusicPluginRepository,
 ) {
     private val generations = ConcurrentHashMap<String, AtomicLong>()
-    private fun generation(id: String) = generations.getOrPut(id) { AtomicLong() }
+    private fun generation(id: String): AtomicLong {
+        generations[id]?.let { return it }
+        if (generations.size >= MAX_GENERATION_ENTRIES) {
+            val iterator = generations.keys.iterator()
+            var removed = 0
+            val target = MAX_GENERATION_ENTRIES / 2
+            while (iterator.hasNext() && removed < target) {
+                iterator.next()
+                iterator.remove()
+                removed++
+            }
+        }
+        return generations.computeIfAbsent(id) { AtomicLong() }
+    }
     internal fun beginRequest(track: MusicTrackEntity) = MetadataTicket(track.id, track.sourceRevision, track.metadataRevision, generation(track.id).incrementAndGet())
     fun observe(id: String) = dao.observeTrack(id)
     suspend fun searchLyrics(query: String) = provider.lyrics(query)
@@ -43,12 +57,22 @@ class MusicMetadataRepository @Inject constructor(
             return AutoLyricsResult(message = "已读取选定歌词")
         }
         if (!track.autoMatchEnabled || track.manualLyrics || track.lyrics != null) return AutoLyricsResult()
-        val bgm = if (track.platform == MusicPlatform.BILIBILI.name) try {
-            withTimeoutOrNull(5_000) { bili.get().bgmName(track.item()) }
-        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } else null
-        val title = track.customTitle ?: bgm ?: LyricMatcher.cleanTitle(track.title)
+        if (track.platform == MusicPlatform.MUSICFREE.name) {
+            val content = try { withTimeoutOrNull(15_000) { plugins.lyric(track.item()) } }
+            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+            if (!content.isNullOrBlank()) {
+                val parsed = runCatching { LrcParser.parse(content) }.getOrNull()
+                if (parsed != null && (parsed.synced || parsed.plain.isNotBlank())) {
+                    if (commitAutomatic(ticket) { it.copy(lyrics = content, lyricSource = "musicfree", manualLyrics = false) }) {
+                        return AutoLyricsResult(message = "已读取插件歌词")
+                    }
+                    return AutoLyricsResult()
+                }
+            }
+        }
+        val title = track.customTitle ?: LyricMatcher.cleanTitle(track.title)
         // A video uploader is not a verified performer. Only an explicit user artist is trusted here.
-        val artist = track.customArtist
+        val artist = track.customArtist ?: track.artist.takeIf { track.platform == MusicPlatform.MUSICFREE.name && it.isNotBlank() }
         val candidates = provider.lyrics(listOfNotNull(title, artist).joinToString(" "))
         val match = LyricMatcher.automatic(title, artist, track.durationMs, candidates)
             ?: if (artist == null) LyricMatcher.fromLabeledVideoTitle(track.customTitle ?: track.title, track.durationMs, candidates) else null
@@ -94,6 +118,14 @@ class MusicMetadataRepository @Inject constructor(
         candidate.content?.let(LrcParser::parse)
         edit(id) { it.copy(lyrics = candidate.content ?: "", lyricSource = candidate.source, manualLyrics = true, lyricOffsetMs = 0) }
     }
+    suspend fun choosePluginLyrics(id: String, match: io.github.marckuku.listentime.core.model.MusicItem) {
+        val track = dao.track(id) ?: return
+        val ticket = beginRequest(track)
+        val source = plugins.lyrics.lyric(match) ?: error("此候选没有可用歌词")
+        val content = mergePluginLyrics(source.rawLrc, source.translation) ?: error("此候选没有可用歌词")
+        LrcParser.parse(content)
+        check(commitAutomatic(ticket) { it.copy(lyrics = content, lyricSource = "musicfree:${match.platform}:${match.id}", manualLyrics = true, lyricOffsetMs = 0) }) { "歌曲信息已更改，请重新选择" }
+    }
     suspend fun importLyrics(id: String, content: String) {
         val parsed = LrcParser.parse(content)
         require(parsed.lines.any { it.text.isNotBlank() } || parsed.plain.isNotBlank()) { "文件里没有可显示的歌词" }
@@ -113,10 +145,21 @@ class MusicMetadataRepository @Inject constructor(
         it.copy(lyricOffsetMs = if (delta == null) 0 else (it.lyricOffsetMs + delta).coerceIn(-LrcParser.MAX_OFFSET, LrcParser.MAX_OFFSET))
     }
     suspend fun enableAutomatic(id: String, enabled: Boolean) = edit(id) { it.copy(autoMatchEnabled = enabled) }
-    suspend fun reset(id: String, field: String) = edit(id) { when (field) {
-        "lyrics" -> it.copy(lyrics = null, lyricSource = null, manualLyrics = false, lyricOffsetMs = 0)
-        "cover" -> it.copy(customCover = null, matchedCover = null, coverSource = null)
-        "names" -> it.copy(customTitle = null, customArtist = null)
-        else -> it
-    } }
+    suspend fun reset(id: String, field: String) {
+        if (field == "lyrics") {
+            dao.track(id)?.takeIf { it.platform == MusicPlatform.MUSICFREE.name }?.let { track ->
+                runCatching { plugins.clearLyricCache(track.item()) }
+            }
+        }
+        edit(id) { when (field) {
+            "lyrics" -> it.copy(lyrics = null, lyricSource = null, manualLyrics = false, lyricOffsetMs = 0)
+            "cover" -> it.copy(customCover = null, matchedCover = null, coverSource = null)
+            "names" -> it.copy(customTitle = null, customArtist = null)
+            else -> it
+        } }
+    }
+
+    private companion object {
+        const val MAX_GENERATION_ENTRIES = 512
+    }
 }

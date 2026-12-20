@@ -1,17 +1,16 @@
 package com.tingxia.app.music.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.tingxia.app.ui.designsystem.TxDropdownMenu
+import com.tingxia.app.ui.designsystem.TxDropdownMenuItem
+import androidx.compose.material.icons.rounded.Checklist
+import com.tingxia.app.ui.components.AppIcons
 
 /** Compact sort + batch-organize icon controls that sit cleanly inside the songs header row. */
 @Composable
@@ -26,17 +25,17 @@ internal fun MusicCompactLibraryActions(
     Box {
         IconButton(onClick = { sorting = true }, enabled = !busy) {
             Icon(
-                Icons.AutoMirrored.Filled.Sort,
+                AppIcons.SortArrows,
                 contentDescription = "排序 · ${listOf("默认", "歌名", "歌手")[sort]}",
                 tint = if (sort != 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
         }
-        DropdownMenu(sorting, onDismissRequest = { sorting = false }) {
+        TxDropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
             listOf("默认顺序", "按歌名", "按歌手").forEachIndexed { i, title ->
-                DropdownMenuItem(
-                    text = { Text(title) },
-                    leadingIcon = { if (sort == i) Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp)) },
+                TxDropdownMenuItem(
+                    text = title,
+                    selected = sort == i,
                     onClick = { onSort(i); sorting = false },
                 )
             }
@@ -44,7 +43,7 @@ internal fun MusicCompactLibraryActions(
     }
     IconButton(onClick = onToggleSelect, enabled = !busy) {
         Icon(
-            Icons.Default.Checklist,
+            Icons.Rounded.Checklist,
             contentDescription = if (selecting) "取消选择" else "批量整理",
             tint = if (selecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),

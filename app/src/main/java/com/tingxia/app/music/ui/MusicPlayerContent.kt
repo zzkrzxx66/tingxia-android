@@ -1,7 +1,5 @@
 package com.tingxia.app.music.ui
 
-import androidx.compose.ui.text.font.FontFamily
-
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -46,30 +44,19 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import com.tingxia.app.ui.components.playbackProgressSemantics
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -101,12 +88,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tingxia.app.music.model.MusicItem
+import com.tingxia.app.music.model.MusicPlatform
+import com.tingxia.app.music.model.MusicQuality
 import com.tingxia.app.music.playback.MusicPlaybackState
 import com.tingxia.app.player.PlaybackFeedback
+import com.tingxia.app.ui.components.playbackProgressSemantics
+import com.tingxia.app.ui.designsystem.TxSettlingPager
+import com.tingxia.app.ui.designsystem.pressable
 import com.tingxia.app.ui.player.BufferingPill
 import com.tingxia.app.ui.player.LoadingRing
 import com.tingxia.app.ui.player.PlayPauseGlyph
 import com.tingxia.app.ui.player.rememberSmoothPositionMs
+import com.tingxia.app.ui.theme.CoverCorner
+import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.TxHeartRed
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
+import com.tingxia.app.ui.components.AppIcons
 
 @Composable
 internal fun MusicPlayerContent(
@@ -124,14 +128,13 @@ internal fun MusicPlayerContent(
     modifier: Modifier = Modifier,
     onCorrect: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onSource: () -> Unit,
     onSleep: () -> Unit,
     onQueue: () -> Unit,
     onCopyDiagnostics: () -> Unit,
     diagnosticsCopied: Boolean,
 ) {
     val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(modifier.padding(horizontal = 24.dp, vertical = 4.dp)) {
+    BoxWithConstraints(modifier.padding(horizontal = 26.dp, vertical = 4.dp)) {
         val containerMaxHeight = maxHeight
         val landscape = maxWidth >= 500.dp && maxWidth > maxHeight
         val compact = landscape || maxHeight < 475.dp || fontScale > 1.25f
@@ -149,18 +152,19 @@ internal fun MusicPlayerContent(
                             lyricFontSize = lyricFontSize,
                             modifier = Modifier.fillMaxSize(),
                             compact = compact,
+                            isActive = true,
                             item = item,
                             liked = liked,
                             showIdentityBar = false,
                             onCorrect = onCorrect,
                             onAddToPlaylist = onAddToPlaylist,
-                            onOpenSource = onSource,
                             onCopyDiagnostics = onCopyDiagnostics,
                             diagnosticsCopied = diagnosticsCopied,
                         )
                     } else {
                         MusicHeroCoverStage(
                             item = item,
+                            accent = accent,
                             isPlaying = state.isPlaying,
                             isPreparing = state.isPreparing,
                             onTapCover = { onLyrics(true) },
@@ -183,7 +187,6 @@ internal fun MusicPlayerContent(
                     sleepAccessibilityLabel = sleepAccessibilityLabel,
                     onCorrect = onCorrect,
                     onAddToPlaylist = onAddToPlaylist,
-                    onSource = onSource,
                     onSleep = onSleep,
                     onQueue = onQueue,
                     onCopyDiagnostics = onCopyDiagnostics,
@@ -211,7 +214,7 @@ internal fun MusicPlayerContent(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                HorizontalPager(
+                TxSettlingPager(
                     state = pagerState,
                     modifier = Modifier
                         .weight(1f)
@@ -226,6 +229,7 @@ internal fun MusicPlayerContent(
                                 .fillMaxSize()
                                 .padding(bottom = 2.dp),
                             compact = compact,
+                            isActive = pagerState.currentPage == 1 || pagerState.targetPage == 1,
                             item = item,
                             liked = liked,
                             showIdentityBar = true,
@@ -233,13 +237,13 @@ internal fun MusicPlayerContent(
                             onToggleLike = { viewModel.like(item) },
                             onCorrect = onCorrect,
                             onAddToPlaylist = onAddToPlaylist,
-                            onOpenSource = onSource,
                             onCopyDiagnostics = onCopyDiagnostics,
                             diagnosticsCopied = diagnosticsCopied,
                         )
                     } else {
                         MusicHeroCoverStage(
                             item = item,
+                            accent = accent,
                             isPlaying = state.isPlaying,
                             isPreparing = state.isPreparing,
                             onTapCover = { onLyrics(true) },
@@ -248,9 +252,18 @@ internal fun MusicPlayerContent(
                     }
                 }
 
-                Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+                Spacer(Modifier.height(if (compact) 4.dp else 10.dp))
 
-                val controlsMaxHeight = if (lyrics) containerMaxHeight * 0.38f else containerMaxHeight * 0.50f
+                val needsConstrainedControls = containerMaxHeight < 420.dp || fontScale > 1.25f
+                val controlsModifier = if (needsConstrainedControls) {
+                    val controlsMaxHeight = if (lyrics) containerMaxHeight * 0.44f else containerMaxHeight * 0.56f
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = controlsMaxHeight)
+                        .verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                }
                 MusicTransportConsole(
                     viewModel = viewModel,
                     state = state,
@@ -266,15 +279,11 @@ internal fun MusicPlayerContent(
                     sleepAccessibilityLabel = sleepAccessibilityLabel,
                     onCorrect = onCorrect,
                     onAddToPlaylist = onAddToPlaylist,
-                    onSource = onSource,
                     onSleep = onSleep,
                     onQueue = onQueue,
                     onCopyDiagnostics = onCopyDiagnostics,
                     diagnosticsCopied = diagnosticsCopied,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = controlsMaxHeight)
-                        .verticalScroll(rememberScrollState()),
+                    modifier = controlsModifier,
                 )
             }
         }
@@ -282,38 +291,49 @@ internal fun MusicPlayerContent(
 }
 
 /**
- * Apple Music-inspired hero album stage:
- * Subtle play/pause motion preserves the cover position and size.
+ * Unified 1:1 Hero Cover stage (12dp radius, crisp soft shadow, smooth pause settle).
  */
 @Composable
 private fun MusicHeroCoverStage(
     item: MusicItem,
+    accent: Color,
     isPlaying: Boolean,
     isPreparing: Boolean,
     onTapCover: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = LocalAppDarkTheme.current
     val active = isPlaying || isPreparing
     val coverScale by animateFloatAsState(
-        targetValue = if (active) 1f else 0.90f,
+        targetValue = if (active) 1f else 0.91f,
         animationSpec = spring(
-            dampingRatio = 0.74f,
+            dampingRatio = 0.76f,
             stiffness = 320f,
         ),
         label = "heroCoverScale",
     )
     val shadowDp by animateDpAsState(
-        targetValue = if (active) 20.dp else 6.dp,
+        targetValue = if (active) 22.dp else 6.dp,
         animationSpec = tween(320, easing = FastOutSlowInEasing),
         label = "heroCoverShadow",
     )
+    val ambientShadowColor = if (isDark) {
+        accent.copy(alpha = 0.28f)
+    } else {
+        accent.copy(alpha = 0.20f)
+    }
+    val spotShadowColor = if (isDark) {
+        Color.Black.copy(alpha = 0.72f)
+    } else {
+        accent.copy(alpha = 0.32f)
+    }
 
     BoxWithConstraints(
         modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
-        val artSize = minOf(maxWidth * 0.88f, maxHeight * 0.82f, 340.dp).coerceAtLeast(88.dp)
-        val coverShape = RoundedCornerShape(10.dp)
+        val artSize = minOf(maxWidth * 0.90f, maxHeight * 0.86f, 312.dp).coerceAtLeast(88.dp)
+        val coverShape = RoundedCornerShape(CoverCorner.Hero)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -325,8 +345,8 @@ private fun MusicHeroCoverStage(
                     .shadow(
                         elevation = shadowDp,
                         shape = coverShape,
-                        ambientColor = Color.Black.copy(alpha = 0.72f),
-                        spotColor = Color.Black.copy(alpha = 0.72f),
+                        ambientColor = ambientShadowColor,
+                        spotColor = spotShadowColor,
                     )
                     .clip(coverShape)
                     .clickable(
@@ -337,7 +357,7 @@ private fun MusicHeroCoverStage(
             ) {
                 MusicArt(
                     item = item,
-                    corner = 10.dp,
+                    corner = CoverCorner.Hero,
                     heroMode = true,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -350,6 +370,7 @@ private fun MusicHeroCoverStage(
             ) {
                 BufferingPill(
                     text = "正在解析音源…",
+                    onArtwork = isDark,
                     modifier = Modifier.padding(top = 12.dp),
                 )
             }
@@ -374,14 +395,27 @@ private fun MusicTransportConsole(
     sleepAccessibilityLabel: String,
     onCorrect: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onSource: () -> Unit,
     onSleep: () -> Unit,
     onQueue: () -> Unit,
     onCopyDiagnostics: () -> Unit,
     diagnosticsCopied: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = LocalAppDarkTheme.current
+    val primaryInk = if (isDark) Color(0xFFF4F5F7) else Color(0xFF121316)
+    val secondaryInk = if (isDark) Color(0xFF9EA4B0) else Color(0xFF686D76)
+    val tertiaryInk = if (isDark) Color(0xFF6E7480) else Color(0xFF9CA2AE)
+    val trackBg = if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF121316).copy(alpha = 0.10f)
+
     val haptics = LocalHapticFeedback.current
+    val audioSpecLabel = remember(state.actualAudioFormat, state.requestedQuality, item.platform) {
+        when {
+            !state.actualAudioFormat.isNullOrBlank() -> state.actualAudioFormat
+            item.platform == MusicPlatform.LOCAL -> "本地无损"
+            else -> state.requestedQuality?.let { MusicQuality.fromKey(it)?.label } ?: "高品音质"
+        }
+    }
+
     Column(modifier = modifier) {
         AnimatedVisibility(
             visible = showTrackHeader,
@@ -406,27 +440,33 @@ private fun MusicTransportConsole(
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleLarge.copy(
-                                fontSize = if (compact) 19.sp else 22.sp,
-                                lineHeight = if (compact) 25.sp else 29.sp,
+                                fontSize = if (compact) 20.sp else 22.sp,
+                                lineHeight = if (compact) 26.sp else 28.sp,
+                                letterSpacing = (-0.45).sp,
                                 fontWeight = FontWeight.Bold,
                             ),
-                            color = Color.White,
+                            color = primaryInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = item.artist.ifBlank { "未知艺术家" },
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        fontWeight = FontWeight.Normal,
-                        color = Color.White.copy(alpha = 0.60f),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.5.sp,
+                            lineHeight = 20.sp,
+                        ),
+                        color = secondaryInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     SubtleCircleLikeButton(
                         liked = liked,
                         onClick = {
@@ -439,44 +479,55 @@ private fun MusicTransportConsole(
                         diagnosticsCopied = diagnosticsCopied,
                         onOpenMetadata = onCorrect,
                         onAddToPlaylist = onAddToPlaylist,
-                        onOpenSource = onSource,
                         onRetrySource = viewModel::retry,
                         onCopyDiagnostics = onCopyDiagnostics,
+                        onDownload = if (item.platform == MusicPlatform.LOCAL) null else { { viewModel.openExtraPanel("download") } },
+                        onAudio = { viewModel.openExtraPanel("audio") },
+                        onComments = if (viewModel.supportsComments()) { { viewModel.openExtraPanel("comments") } } else null,
+                        onLyricSearch = { viewModel.openExtraPanel("lyrics") },
                     )
                 }
             }
         }
 
-        // Apple Music knobless touch-expanding scrub bar
+        // Thumb-free 4dp precision pill scrub track + centered quiet audio spec
         MusicKnoblessScrubSection(
             positionMs = state.positionMs,
             bufferedMs = state.bufferedMs,
             durationMs = state.durationMs,
             isPlaying = state.isPlaying,
             isPreparing = state.isPreparing,
+            audioSpecLabel = audioSpecLabel,
+            primaryInk = primaryInk,
+            secondaryInk = secondaryInk,
+            tertiaryInk = tertiaryInk,
+            trackBg = trackBg,
             onSeek = viewModel::seek,
         )
 
-        Spacer(Modifier.height(if (compact) 6.dp else 14.dp))
+        Spacer(Modifier.height(if (compact) 10.dp else 20.dp))
 
-        // Frameless sculpted white transport glyphs
+        // Bare Apple Music / B&O solid-ink transport glyphs (NO circular button background!)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ModeToggleIconButton(
-                icon = Icons.Default.Shuffle,
+                icon = Icons.Rounded.Shuffle,
                 active = state.shuffleEnabled,
-                accentColor = accent,
+                primaryInk = primaryInk,
+                tertiaryInk = tertiaryInk,
                 contentDescription = if (state.shuffleEnabled) "关闭随机播放" else "开启随机播放",
                 onClick = viewModel::shuffle,
             )
 
             FramelessSkipButton(
-                icon = Icons.Default.SkipPrevious,
+                icon = Icons.Rounded.SkipPrevious,
                 enabled = state.canPrevious,
                 compact = compact,
+                primaryInk = primaryInk,
+                tertiaryInk = tertiaryInk,
                 contentDescription = "上一首",
                 onClick = viewModel::previous,
             )
@@ -485,21 +536,25 @@ private fun MusicTransportConsole(
                 isPlaying = state.isPlaying,
                 loading = state.isPreparing,
                 compact = compact,
+                tint = primaryInk,
                 onClick = viewModel::toggle,
             )
 
             FramelessSkipButton(
-                icon = Icons.Default.SkipNext,
+                icon = Icons.Rounded.SkipNext,
                 enabled = state.canNext,
                 compact = compact,
+                primaryInk = primaryInk,
+                tertiaryInk = tertiaryInk,
                 contentDescription = "下一首",
                 onClick = viewModel::next,
             )
 
             ModeToggleIconButton(
-                icon = if (state.repeatMode == 1) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                icon = if (state.repeatMode == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                 active = state.repeatMode != 0,
-                accentColor = accent,
+                primaryInk = primaryInk,
+                tertiaryInk = tertiaryInk,
                 contentDescription = "${repeatLabel(state.repeatMode)}，点击切换",
                 onClick = viewModel::cycleRepeat,
             )
@@ -508,8 +563,8 @@ private fun MusicTransportConsole(
         state.error?.let { error ->
             Spacer(Modifier.height(8.dp))
             Surface(
-                color = Color(0xFF4A1818).copy(alpha = 0.88f),
-                border = BorderStroke(0.5.dp, Color(0xFFFFB4AB).copy(alpha = 0.28f)),
+                color = MaterialTheme.colorScheme.errorContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -517,64 +572,86 @@ private fun MusicTransportConsole(
                     Text(
                         text = error,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFFDAD6),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = viewModel::retry) {
-                            Text("重试", color = Color.White)
+                            Text("重试", color = MaterialTheme.colorScheme.onErrorContainer)
                         }
                         TextButton(onClick = viewModel::next, enabled = state.canNext) {
-                            Text("下一首", color = Color.White.copy(alpha = if (state.canNext) 1f else 0.4f))
+                            Text(
+                                "下一首",
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = if (state.canNext) 1f else 0.4f),
+                            )
                         }
                         TextButton(onClick = onCopyDiagnostics) {
-                            Text(if (diagnosticsCopied) "已复制" else "复制诊断", color = Color.White.copy(alpha = 0.85f))
+                            Text(
+                                if (diagnosticsCopied) "已复制" else "复制诊断",
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                            )
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(if (compact) 6.dp else 14.dp))
+        Spacer(Modifier.height(if (compact) 10.dp else 22.dp))
 
-        // Clean 3-icon Apple Music bottom dock: Lyrics · Sleep Timer · Queue
+        // Clean bare 4-item bottom dock: 歌词 · 音效 · 定时 · 队列 (ZERO pill boxes!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 2.dp),
+                .padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MusicDockIconButton(
-                icon = Icons.Default.Lyrics,
-                label = null,
+                icon = AppIcons.LyricsLines,
+                label = if (lyricsActive) "封面" else "歌词",
                 contentDescription = if (lyricsActive) "切换回封面" else "查看歌词",
                 active = lyricsActive,
-                accent = accent,
+                primaryInk = primaryInk,
+                secondaryInk = secondaryInk,
                 onClick = onToggleLyrics,
+                modifier = Modifier.weight(1f),
             )
             MusicDockIconButton(
-                icon = Icons.Default.Bedtime,
-                label = sleepShortLabel,
+                icon = Icons.Rounded.Tune,
+                label = "音效",
+                contentDescription = "音效与桌面歌词",
+                active = false,
+                primaryInk = primaryInk,
+                secondaryInk = secondaryInk,
+                onClick = { viewModel.openExtraPanel("audio") },
+                modifier = Modifier.weight(1f),
+            )
+            MusicDockIconButton(
+                icon = AppIcons.SleepMoon,
+                label = sleepShortLabel ?: "定时",
                 contentDescription = sleepAccessibilityLabel,
                 active = sleepActive,
-                accent = accent,
+                primaryInk = primaryInk,
+                secondaryInk = secondaryInk,
                 onClick = onSleep,
+                modifier = Modifier.weight(1f),
             )
             MusicDockIconButton(
-                icon = Icons.AutoMirrored.Filled.QueueMusic,
-                label = null,
+                icon = AppIcons.QueueList,
+                label = if (state.queue.size > 1) "队列 ${state.queue.size}" else "队列",
                 contentDescription = "待播清单，共 ${state.queue.size} 首",
                 active = false,
-                accent = accent,
+                primaryInk = primaryInk,
+                secondaryInk = secondaryInk,
                 onClick = onQueue,
+                modifier = Modifier.weight(1f),
             )
         }
     }
 }
 
 /**
- * Apple Music-style knobless progress bar:
- * 4.5dp sleek rounded bar at rest that springs to 9dp height and full white luminance while scrubbing.
+ * Thumb-free 4dp precision pill scrubber track (expands smoothly to 6dp while scrubbing)
+ * paired with a symmetric 3-part timestamp + quiet centered audio spec row.
  */
 @Composable
 private fun MusicKnoblessScrubSection(
@@ -583,6 +660,11 @@ private fun MusicKnoblessScrubSection(
     durationMs: Long,
     isPlaying: Boolean,
     isPreparing: Boolean,
+    audioSpecLabel: String,
+    primaryInk: Color,
+    secondaryInk: Color,
+    tertiaryInk: Color,
+    trackBg: Color,
     onSeek: (Long) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -602,17 +684,12 @@ private fun MusicKnoblessScrubSection(
     }
 
     val barHeight by animateDpAsState(
-        targetValue = if (scrubbing) 9.dp else 4.5.dp,
+        targetValue = if (scrubbing) 6.dp else 4.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = 520f,
         ),
         label = "knoblessBarHeight",
-    )
-    val fillAlpha by animateFloatAsState(
-        targetValue = if (scrubbing) 1f else 0.84f,
-        animationSpec = tween(160),
-        label = "knoblessFillAlpha",
     )
 
     val indeterminate = isPreparing || duration <= 0f
@@ -638,7 +715,7 @@ private fun MusicKnoblessScrubSection(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(34.dp)
                 .playbackProgressSemantics(positionMs, durationMs, onSeek)
                 .pointerInput(duration) {
                     awaitEachGesture {
@@ -693,7 +770,7 @@ private fun MusicKnoblessScrubSection(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.fillMaxWidth().height(14.dp)) {
+            Canvas(modifier = Modifier.fillMaxWidth().height(12.dp)) {
                 val h = barHeight.toPx()
                 val top = (size.height - h) / 2f
                 val w = size.width.coerceAtLeast(1f)
@@ -706,19 +783,17 @@ private fun MusicKnoblessScrubSection(
                     durationMs = duration.toLong(),
                 )
 
-                // Base translucent track
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.18f),
+                    color = trackBg,
                     topLeft = Offset(0f, top),
                     size = Size(w, h),
                     cornerRadius = corner,
                 )
 
-                // Clipped inside rounded pill track so fills never bleed past ends
                 clipRect(left = 0f, top = top, right = w, bottom = top + h) {
                     if (bufferedFraction != null && bufferedFraction > 0f) {
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.30f),
+                            color = primaryInk.copy(alpha = 0.22f),
                             topLeft = Offset(0f, top),
                             size = Size(w * bufferedFraction, h),
                             cornerRadius = corner,
@@ -731,7 +806,7 @@ private fun MusicKnoblessScrubSection(
                             brush = Brush.horizontalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    Color.White.copy(alpha = 0.50f),
+                                    primaryInk.copy(alpha = 0.38f),
                                     Color.Transparent,
                                 ),
                                 startX = bandStart,
@@ -743,7 +818,7 @@ private fun MusicKnoblessScrubSection(
                     }
                     if (playedFraction > 0f) {
                         drawRoundRect(
-                            color = Color.White.copy(alpha = fillAlpha),
+                            color = primaryInk,
                             topLeft = Offset(0f, top),
                             size = Size((w * playedFraction).coerceAtLeast(h * 0.5f), h),
                             cornerRadius = corner,
@@ -753,7 +828,7 @@ private fun MusicKnoblessScrubSection(
             }
         }
 
-        val timeAlpha = if (scrubbing) 0.92f else 0.65f
+        val timeColor = if (scrubbing) primaryInk else tertiaryInk
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -761,31 +836,46 @@ private fun MusicKnoblessScrubSection(
         ) {
             Text(
                 text = if (durationMs <= 0L && isPreparing) "--:--" else musicTime(displayedMs),
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = Color.White.copy(alpha = timeAlpha),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = timeColor,
             )
-            if (scrubbing && fineScrub) {
-                Text(
-                    text = "精确微调",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.85f),
-                )
-            }
+            Text(
+                text = if (scrubbing && fineScrub) "精确微调" else audioSpecLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = if (scrubbing && fineScrub) primaryInk else secondaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             val remainingMs = (durationMs - displayedMs).coerceAtLeast(0L)
             Text(
                 text = if (durationMs > 0L) "-${musicTime(remainingMs)}" else "--:--",
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = Color.White.copy(alpha = timeAlpha),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = timeColor,
             )
         }
     }
 }
 
+/**
+ * Bare Heart favorite button (zero grey circle disc; active state uses [TxHeartRed]).
+ */
 @Composable
 internal fun SubtleCircleLikeButton(
     liked: Boolean,
     onClick: () -> Unit,
 ) {
+    val isDark = LocalAppDarkTheme.current
+    val idleInk = if (isDark) Color(0xFF9EA4B0) else Color(0xFF686D76)
     val scale by animateFloatAsState(
         targetValue = if (liked) 1.12f else 1f,
         animationSpec = spring(
@@ -794,22 +884,18 @@ internal fun SubtleCircleLikeButton(
         ),
         label = "heartBounce",
     )
-    Surface(
+    IconButton(
         onClick = onClick,
-        shape = CircleShape,
-        color = Color.White.copy(alpha = 0.10f),
-        modifier = Modifier.size(32.dp),
+        modifier = Modifier.size(36.dp),
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = if (liked) "取消喜欢" else "喜欢这首歌",
-                tint = if (liked) LikedHeartColor else Color.White.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .size(18.dp)
-                    .scale(scale),
-            )
-        }
+        Icon(
+            imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            contentDescription = if (liked) "取消喜欢" else "喜欢这首歌",
+            tint = if (liked) TxHeartRed else idleInk,
+            modifier = Modifier
+                .size(21.dp)
+                .scale(scale),
+        )
     }
 }
 
@@ -817,7 +903,8 @@ internal fun SubtleCircleLikeButton(
 private fun ModeToggleIconButton(
     icon: ImageVector,
     active: Boolean,
-    accentColor: Color,
+    primaryInk: Color,
+    tertiaryInk: Color,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
@@ -825,13 +912,13 @@ private fun ModeToggleIconButton(
         modifier = Modifier
             .size(42.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .pressable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) Color.White else Color.White.copy(alpha = 0.38f),
+            tint = if (active) primaryInk else tertiaryInk,
             modifier = Modifier.size(20.dp),
         )
         if (active) {
@@ -839,9 +926,9 @@ private fun ModeToggleIconButton(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 5.dp)
-                    .size(4.dp)
+                    .size(3.5.dp)
                     .clip(CircleShape)
-                    .background(accentColor),
+                    .background(primaryInk),
             )
         }
     }
@@ -852,19 +939,21 @@ private fun FramelessSkipButton(
     icon: ImageVector,
     enabled: Boolean,
     compact: Boolean,
+    primaryInk: Color,
+    tertiaryInk: Color,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.85f else 1f,
+        targetValue = if (pressed) 0.86f else 1f,
         animationSpec = spring(stiffness = 700f),
         label = "skipPress",
     )
     Box(
         modifier = Modifier
-            .size(50.dp)
+            .size(48.dp)
             .scale(scale)
             .semantics {
                 this.contentDescription = contentDescription
@@ -881,33 +970,36 @@ private fun FramelessSkipButton(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White.copy(alpha = if (enabled) 0.96f else 0.28f),
-            modifier = Modifier.size(if (compact) 32.dp else 38.dp),
+            tint = if (enabled) primaryInk else tertiaryInk.copy(alpha = 0.4f),
+            modifier = Modifier.size(if (compact) 28.dp else 32.dp),
         )
     }
 }
 
+/**
+ * Bare Apple Music / B&O solid-ink Play/Pause glyph (ZERO filled circular backdrop or shadow).
+ */
 @Composable
 private fun FramelessPrimaryPlayButton(
     isPlaying: Boolean,
     loading: Boolean,
     compact: Boolean,
+    tint: Color,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = spring(stiffness = 700f),
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 800f),
         label = "musicPlayPress",
     )
-    val hitSize = if (compact) 60.dp else 68.dp
+    val hitSize = if (compact) 58.dp else 68.dp
     Box(
         modifier = Modifier
             .size(hitSize)
             .scale(scale)
-            .clip(CircleShape)
-            .background(Color.White)
+            .semantics { role = Role.Button }
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -917,15 +1009,15 @@ private fun FramelessPrimaryPlayButton(
     ) {
         if (loading) {
             LoadingRing(
-                modifier = Modifier.size(hitSize - 6.dp),
-                color = Color(0xFF242522).copy(alpha = 0.65f),
+                modifier = Modifier.size(hitSize - 8.dp),
+                color = tint.copy(alpha = 0.45f),
                 strokeWidth = 2.dp,
             )
         }
         PlayPauseGlyph(
             isPlaying = isPlaying,
-            tint = Color(0xFF242522),
-            size = 36.dp,
+            tint = if (loading) tint.copy(alpha = 0.50f) else tint,
+            size = if (compact) 36.dp else 42.dp,
         )
     }
 }
@@ -936,36 +1028,40 @@ private fun MusicDockIconButton(
     label: String?,
     contentDescription: String,
     active: Boolean,
-    accent: Color = Color.White,
+    primaryInk: Color,
+    secondaryInk: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (active) accent.copy(alpha = 0.18f) else Color.Transparent,
-        modifier = Modifier.height(38.dp),
+    val activeTint = if (active) primaryInk else secondaryInk
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = if (active) accent else Color.White.copy(alpha = 0.64f),
-                modifier = Modifier.size(21.dp),
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = activeTint,
+            modifier = Modifier.size(20.dp),
+        )
+        if (!label.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.1.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = activeTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            if (!label.isNullOrBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (active) accent else Color.White,
-                    maxLines = 1,
-                )
-            }
         }
     }
 }

@@ -8,19 +8,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,7 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tingxia.app.R
 import com.tingxia.app.data.model.Chapter
 import com.tingxia.app.data.model.ChapterFilter
@@ -47,6 +42,10 @@ import com.tingxia.app.data.model.ChapterGroup
 import com.tingxia.app.data.model.ChapterOrder
 import com.tingxia.app.ui.components.TxChip
 import com.tingxia.app.ui.components.TxSearchField
+import com.tingxia.app.ui.designsystem.TxDropdownMenu
+import com.tingxia.app.ui.designsystem.TxDropdownMenuItem
+import androidx.compose.material.icons.rounded.Close
+import com.tingxia.app.ui.components.AppIcons
 
 /**
  * Search / order / filter / locate bar plus the 选集 jump strip, shared by the book-detail list
@@ -91,10 +90,11 @@ fun ChapterToolbar(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f).padding(start = 8.dp),
             )
-            IconButton(onClick = onToggleSearch) {
+            IconButton(onClick = onToggleSearch, modifier = Modifier.size(36.dp)) {
                 Icon(
-                    if (controls.searchOpen) Icons.Default.Close else Icons.Default.Search,
+                    if (controls.searchOpen) Icons.Rounded.Close else AppIcons.Search,
                     contentDescription = stringResource(R.string.chapter_search),
+                    modifier = Modifier.size(18.dp),
                     tint = if (controls.query.isNotBlank()) {
                         accent
                     } else {
@@ -102,10 +102,11 @@ fun ChapterToolbar(
                     },
                 )
             }
-            IconButton(onClick = onToggleOrder) {
+            IconButton(onClick = onToggleOrder, modifier = Modifier.size(36.dp)) {
                 Icon(
-                    Icons.AutoMirrored.Filled.Sort,
+                    AppIcons.SortArrows,
                     contentDescription = stringResource(R.string.chapter_order_toggle),
+                    modifier = Modifier.size(18.dp),
                     tint = if (controls.order == ChapterOrder.DESC) {
                         accent
                     } else {
@@ -114,10 +115,11 @@ fun ChapterToolbar(
                 )
             }
             Box {
-                IconButton(onClick = { filterMenu = true }) {
+                IconButton(onClick = { filterMenu = true }, modifier = Modifier.size(36.dp)) {
                     Icon(
-                        Icons.Default.FilterList,
+                        AppIcons.FilterBars,
                         contentDescription = stringResource(R.string.chapter_filter),
+                        modifier = Modifier.size(18.dp),
                         tint = if (controls.filter != ChapterFilter.ALL) {
                             accent
                         } else {
@@ -125,20 +127,16 @@ fun ChapterToolbar(
                         },
                     )
                 }
-                DropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
+                TxDropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
                     val options = buildList {
                         add(ChapterFilter.ALL to R.string.chapter_filter_all)
                         add(ChapterFilter.UNFINISHED to R.string.chapter_filter_unfinished)
                         if (cachedCount != null) add(ChapterFilter.CACHED to R.string.chapter_filter_cached)
                     }
                     options.forEach { (value, label) ->
-                        DropdownMenuItem(
-                            text = { Text(stringResource(label)) },
-                            leadingIcon = {
-                                if (controls.filter == value) {
-                                    Icon(Icons.Default.Check, contentDescription = null)
-                                }
-                            },
+                        TxDropdownMenuItem(
+                            text = stringResource(label),
+                            selected = controls.filter == value,
                             onClick = {
                                 filterMenu = false
                                 onFilterChange(value)
@@ -147,10 +145,11 @@ fun ChapterToolbar(
                     }
                 }
             }
-            IconButton(onClick = onLocateCurrent) {
+            IconButton(onClick = onLocateCurrent, modifier = Modifier.size(36.dp)) {
                 Icon(
-                    Icons.Default.MyLocation,
+                    AppIcons.LocateCurrent,
                     contentDescription = stringResource(R.string.chapter_locate_current),
+                    modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -215,7 +214,7 @@ fun ChapterSelectionBar(
     Column(modifier = modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onCancel) {
-                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cancel))
+                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cancel))
             }
             Text(
                 stringResource(R.string.chapters_selected, selectedCount),
@@ -293,14 +292,17 @@ fun LazyListScope.chapterGroupItems(
         val label = group.label
         if (label != null) {
             val headerContent: @Composable () -> Unit = {
-                val resolvedAccent = accent ?: MaterialTheme.colorScheme.primary
                 Surface(color = headerColor, modifier = Modifier.fillMaxWidth()) {
                     Column {
                         Text(
                             stringResource(R.string.chapter_group_block, label.first, label.last),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = resolvedAccent,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 7.dp),
                         )
                         HorizontalDivider(
                             thickness = 0.5.dp,

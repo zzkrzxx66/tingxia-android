@@ -17,6 +17,7 @@ import com.tingxia.app.data.remote.FqVoiceChoice
 import com.tingxia.app.data.remote.FqVoices
 import com.tingxia.app.data.repo.OnlineUpdateChecker
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -65,8 +66,7 @@ class ShelfViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Drives the 需重新授权 filter chip, which is noise on a shelf where nothing is broken. */
-    val hasReauthBooks: StateFlow<Boolean> = bookRepository.observeBooks()
-        .map { list -> list.any { it.needsReauth } }
+    val hasReauthBooks: StateFlow<Boolean> = bookRepository.observeHasReauthBooks()
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
@@ -112,7 +112,10 @@ class ShelfViewModel @Inject constructor(
             val remaining = com.tingxia.app.player.remainingPlaybackMs(book, byBook[book.id].orEmpty().map { it.asChapter() }, book.currentChapterId, book.currentPositionMs)
             book.id to remaining?.let { (it / (book.playbackSpeed ?: globalSpeed).coerceAtLeast(0.25f)).toLong() }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     fun setListView(value: Boolean) { viewModelScope.launch { preferences.setShelfListView(value) } }
     private var activeSearchQuery = ""

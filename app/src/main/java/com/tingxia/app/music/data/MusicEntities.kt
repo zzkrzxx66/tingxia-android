@@ -8,7 +8,13 @@ import androidx.room.PrimaryKey
 import com.tingxia.app.music.model.MusicItem
 import com.tingxia.app.music.model.MusicPlatform
 
-@Entity(tableName = "music_tracks", indices = [Index(value = ["platform", "videoId", "partId"], unique = true)])
+@Entity(
+    tableName = "music_tracks",
+    indices = [
+        Index(value = ["platform", "videoId", "partId"], unique = true),
+        Index(value = ["lastPlayedAt"]),
+    ],
+)
 data class MusicTrackEntity(
     @PrimaryKey val id: String,
     val platform: String,
@@ -34,19 +40,22 @@ data class MusicTrackEntity(
     @ColumnInfo(defaultValue = "0") val sourceRevision: Long = 0,
     val matchedCover: String? = null,
     val coverSource: String? = null,
+    val pluginData: String? = null,
 ) {
     val displayTitle get() = customTitle?.takeIf { it.isNotBlank() } ?: title
     val displayArtist get() = customArtist?.takeIf { it.isNotBlank() } ?: artist
     val displayCover get() = customCover?.takeIf { it.isNotBlank() } ?: matchedCover?.takeIf { it.isNotBlank() } ?: cover
-    fun item() = MusicItem(MusicPlatform.valueOf(platform), videoId, partId, aid, displayTitle, displayArtist, creatorId, displayCover, durationMs, partIndex)
+    fun item() = MusicItem(MusicPlatform.valueOf(platform), videoId, partId, aid, displayTitle, displayArtist, creatorId, displayCover, durationMs, partIndex, pluginData)
 }
 
-fun MusicItem.entity() = MusicTrackEntity(stableId, platform.name, videoId, partId, aid, title, artist, creatorId, cover, durationMs, partIndex)
+fun MusicItem.entity() = MusicTrackEntity(stableId, platform.name, videoId, partId, aid, title, artist, creatorId, cover, durationMs, partIndex, pluginData = pluginData)
 
 @Entity(tableName = "music_playlists", indices = [Index(value = ["accountId", "remoteFolderId"], unique = true)])
 data class MusicPlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
+    val customCover: String? = null,
+    @ColumnInfo(defaultValue = "0") val sortOrder: Long = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val revision: Long = 0,
     val accountId: String? = null,
@@ -57,6 +66,8 @@ data class MusicPlaylistEntity(
     val syncError: String? = null,
     val baselineReady: Boolean = false,
     val paused: Boolean = false,
+    val remoteCollection: String? = null,
+    @ColumnInfo(defaultValue = "'[]'") val remoteSeen: String = "[]",
 )
 
 @Entity(tableName = "music_playlist_entries", primaryKeys = ["playlistId", "trackId"], indices = [Index("trackId")], foreignKeys = [

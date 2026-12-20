@@ -9,13 +9,42 @@ import kotlin.coroutines.resumeWithException
 
 /** Signal cancellation immediately, but keep ownership until the IO worker has exited. */
 internal suspend fun <T> cancellableIo(cancel: () -> Unit, block: () -> T): T = coroutineScope {
+    val threadLock = Any()
+    var workerThread: Thread? = null
+    var cancelled = false
     suspendCancellableCoroutine { continuation ->
-        continuation.invokeOnCancellation { cancel() }
+        continuation.invokeOnCancellation {
+            runCatching { cancel() }
+            synchronized(threadLock) {
+                cancelled = true
+                workerThread?.interrupt()
+            }
+        }
         launch(Dispatchers.IO) {
+            val shouldRun = synchronized(threadLock) {
+                if (cancelled) {
+                    false
+                } else {
+                    workerThread = Thread.currentThread()
+                    true
+                }
+            }
+            if (!shouldRun) return@launch
             try {
-                continuation.resume(block())
+                val result = block()
+                if (continuation.isActive) {
+                    continuation.resume(result)
+                }
             } catch (error: Exception) {
-                continuation.resumeWithException(error)
+                if (continuation.isActive) {
+                    continuation.resumeWithException(error)
+                }
+            } finally {
+                synchronized(threadLock) {
+                    workerThread = null
+                    // Clear any interrupt flag before returning this thread to Dispatchers.IO.
+                    Thread.interrupted()
+                }
             }
         }
     }

@@ -6,8 +6,8 @@ import com.tingxia.app.data.db.DailyListening
 import com.tingxia.app.data.db.ListenSessionDao
 import com.tingxia.app.data.db.ListenSessionEntity
 import androidx.room.InvalidationTracker
-import androidx.room.withTransaction
 import com.tingxia.app.data.db.TingXiaDatabase
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.delay
@@ -78,22 +78,48 @@ class StatsRepository @Inject constructor(
             bookDao.countCompleted(), bookDao.countAll(), totals.daily, listenSessionDao.topBooks(5))
     }
 
-    /** One transaction per invalidation keeps book and music totals on the same snapshot. */
+    /** Pure-read report stream debounced to avoid redundant recalculations during rapid writes. */
+    @OptIn(FlowPreview::class)
     fun observeReport(days: Flow<Long> = currentDays()): Flow<ListeningReport> = combine(
-        callbackFlow {
-            val observer = object : InvalidationTracker.Observer("books", "chapters", "listen_sessions", "music_listen_daily", "music_tracks") {
-                override fun onInvalidated(tables: Set<String>) { trySend(Unit) }
+        flow {
+            var first = true
+            callbackFlow {
+                val observer = object : InvalidationTracker.Observer(
+                    "books",
+                    "chapters",
+                    "listen_sessions",
+                    "music_listen_daily",
+                    "music_tracks",
+                ) {
+                    override fun onInvalidated(tables: Set<String>) { trySend(Unit) }
+                }
+                database.invalidationTracker.addObserver(observer)
+                trySend(Unit)
+                awaitClose { database.invalidationTracker.removeObserver(observer) }
             }
-            database.invalidationTracker.addObserver(observer)
-            trySend(Unit)
-            awaitClose { database.invalidationTracker.removeObserver(observer) }
-        }.conflate(), days.distinctUntilChanged(),
+                .conflate()
+                .debounce {
+                    if (first) {
+                        first = false
+                        0L
+                    } else {
+                        250L
+                    }
+                }
+                .collect { emit(it) }
+        },
+        days.distinctUntilChanged(),
     ) { _, today ->
-        database.withTransaction {
-            val music = database.musicDao()
-            ListeningReport(today, stats(today), listeningTotals(music.totalListeningMs(),
-                music.dailyListeningSince(shiftDay(today, -6)), today))
-        }
+        val music = database.musicDao()
+        ListeningReport(
+            today,
+            stats(today),
+            listeningTotals(
+                music.totalListeningMs(),
+                music.dailyListeningSince(shiftDay(today, -6)),
+                today,
+            ),
+        )
     }.flowOn(Dispatchers.IO)
 
     private fun currentDays(): Flow<Long> = flow {

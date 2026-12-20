@@ -9,7 +9,6 @@ import androidx.media3.datasource.HttpDataSource
 import com.tingxia.app.music.model.*
 import com.tingxia.app.music.playback.ResolvingMusicDataSource
 import com.tingxia.app.music.playback.musicPlaybackErrorMessage
-import com.tingxia.app.music.provider.BiliAudioStreams
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -20,7 +19,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.SQLiteMode
-import org.json.JSONObject
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -41,39 +39,6 @@ class MusicAudioRecoveryTest {
         server.url(path).toString(), "audio/mp4", mapOf("Referer" to "https://www.bilibili.com/", "User-Agent" to "music-test"),
         listOf(server.url("/backup").toString()),
     )
-
-    @Test fun biliInitialRequestUsesRangeAndSeekingOverridesIt() {
-        // Use the production stream parser's headers, then exercise Media3's actual HTTP requests.
-        val parsed = BiliAudioStreams.parse(JSONObject("""{"dash":{"audio":[{
-            "baseUrl":"https://edge.bilivideo.com/audio", "codecs":"mp4a.40.2"
-        }]}}"""))
-        MockWebServer().use { server ->
-            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-3/4").setBody("abcd"))
-            server.enqueue(success())
-            var resolutions = 0
-            val source = ResolvingMusicDataSource(delegate(), song) {
-                resolutions++
-                ResolvedMusicAudio(server.url("/audio").toString(), parsed.mimeType, parsed.headers)
-            }
-            try {
-                source.open(DataSpec.Builder().setUri("tingxia-music://queue/song").build())
-                assertEquals(4, source.read(ByteArray(4), 0, 4))
-                source.close()
-                assertEquals(2L, source.open(spec()))
-                val bytes = ByteArray(2)
-                assertEquals(2, source.read(bytes, 0, 2))
-                assertEquals("cd", String(bytes))
-                // Seeking reuses the already-resolved URL without hitting provider APIs again.
-                assertEquals(1, resolutions)
-                for (range in listOf("bytes=0-", "bytes=2-3")) {
-                    val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
-                    assertEquals(range, request.getHeader("Range"))
-                    assertTrue(request.getHeader("User-Agent").orEmpty().contains("Windows NT 10.0"))
-                    assertEquals("https://www.bilibili.com/", request.getHeader("Referer"))
-                }
-            } finally { source.close() }
-        }
-    }
 
     @Test fun primary403FallsBackWithTheSameRangeAndHeaders() {
         MockWebServer().use { server ->

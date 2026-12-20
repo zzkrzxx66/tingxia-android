@@ -6,7 +6,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -63,7 +65,10 @@ class FolderScanner @Inject constructor(
         onProgress: (ScanProgress) -> Unit = {},
     ): ScannedBook = withContext(Dispatchers.IO) {
         require(uris.isNotEmpty()) { "请选择至少一个音频文件" }
-        val files = uris.distinct().mapNotNull(::queryAudioFile)
+        val files = uris.distinct().mapNotNull { uri ->
+            coroutineContext.ensureActive()
+            queryAudioFile(uri)
+        }
             .filter { isAudio(it.name, it.mimeType) }
             .sortedWith { a, b -> naturalCompare(a.name, b.name) }
         require(files.isNotEmpty()) { "未找到支持的音频文件" }
@@ -73,9 +78,12 @@ class FolderScanner @Inject constructor(
             files.map { file ->
                 async {
                     semaphore.withPermit {
+                        coroutineContext.ensureActive()
                         val duration = metadataReader.readDurationMs(file.uri)
-                        val done = completed.incrementAndGet()
-                        onProgress(ScanProgress(done, file.name, files.size))
+                        synchronized(completed) {
+                            val done = completed.incrementAndGet()
+                            onProgress(ScanProgress(done, file.name, files.size))
+                        }
                         expandEmbeddedChapters(file, duration) { start, end, title ->
                             ScannedChapter(
                                 title = title,
@@ -335,24 +343,42 @@ class FolderScanner @Inject constructor(
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE,
         )
-        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-            while (cursor.moveToNext()) {
-                val docId = cursor.getString(idIdx) ?: continue
-                val name = cursor.getString(nameIdx) ?: continue
-                val mime = cursor.getString(mimeIdx)
-                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
-                val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                val relativePath = if (relativePrefix.isEmpty()) name else "$relativePrefix/$name"
-                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                visitor(name, docUri, docId, mime, size, isDir, relativePath)
-                if (isDir && visitedDirectories.add(docId)) {
-                    traverse(treeUri, docId, relativePath, visitedDirectories, depth + 1, visitor)
+        val cursor = try {
+            context.contentResolver.query(childrenUri, projection, null, null, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (depth == 0) throw e
+            Log.w(TAG, "skip unreadable subdirectory: $relativePrefix", e)
+            return
+        } ?: return
+        try {
+            cursor.use { c ->
+                val idIdx = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (c.moveToNext()) {
+                    val docId = c.getString(idIdx) ?: continue
+                    val name = c.getString(nameIdx) ?: continue
+                    val mime = c.getString(mimeIdx)
+                    val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val relativePath = if (relativePrefix.isEmpty()) name else "$relativePrefix/$name"
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    visitor(name, docUri, docId, mime, size, isDir, relativePath)
+                    if (isDir && visitedDirectories.add(docId)) {
+                        traverse(treeUri, docId, relativePath, visitedDirectories, depth + 1, visitor)
+                    }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (e: Exception) {
+            if (depth == 0) throw e
+            Log.w(TAG, "skip unreadable subdirectory during scan: $relativePrefix", e)
         }
     }
 
@@ -372,6 +398,7 @@ class FolderScanner @Inject constructor(
     }
 
     companion object {
+        private const val TAG = "FolderScanner"
         private const val MAX_SCAN_DEPTH = 64
         private const val METADATA_CONCURRENCY = 3
         private val AUDIO_EXT = setOf(

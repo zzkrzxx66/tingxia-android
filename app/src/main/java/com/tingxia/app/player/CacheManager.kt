@@ -4,7 +4,10 @@ import android.content.Context
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
@@ -12,6 +15,10 @@ import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.SimpleCache
 import com.tingxia.app.BuildConfig
 import com.tingxia.app.data.db.ChapterDao
+import com.tingxia.app.data.model.Book
+import com.tingxia.app.data.model.BookSourceType
+import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
+import com.tingxia.app.ximalaya.XimalayaSessionManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +45,8 @@ import javax.inject.Singleton
 class CacheManager @Inject constructor(
     @ApplicationContext private val context: Context,
     chapterDao: ChapterDao,
+    private val fqPlayInfoResolver: FqPlayInfoResolver,
+    private val ximalayaSession: XimalayaSessionManager,
 ) {
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
     private val synchronizer = CacheStatusSynchronizer(
@@ -107,7 +116,11 @@ class CacheManager @Inject constructor(
             if (preserveLegacy) {
                 try {
                     val oldDownloads = chapterDao.cacheEntries().filter { it.isCached }.map { entry ->
-                        cacheKeyForChapter(entry.audioBookId, entry.itemId, entry.toneId)
+                        if (entry.sourceType == XimalayaEndpoints.SOURCE_TYPE) {
+                            XimalayaEndpoints.cacheKey(entry.audioBookId, entry.itemId)
+                        } else {
+                            cacheKeyForChapter(entry.audioBookId, entry.itemId, entry.toneId)
+                        }
                     }
                     synchronized(pinnedKeys) {
                         val updated = pinnedKeys.toSet() + oldDownloads
@@ -168,28 +181,69 @@ class CacheManager @Inject constructor(
     fun upstreamHttpDataSourceFactory(
         connectTimeoutMs: Int = DefaultHttpDataSource.DEFAULT_CONNECT_TIMEOUT_MILLIS,
         readTimeoutMs: Int = DefaultHttpDataSource.DEFAULT_READ_TIMEOUT_MILLIS,
-    ): DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()
-        .setConnectTimeoutMs(connectTimeoutMs)
-        .setReadTimeoutMs(readTimeoutMs)
-        .apply {
-            val token = BuildConfig.FQ_API_TOKEN.trim()
-            if (token.isNotEmpty()) {
-                setDefaultRequestProperties(mapOf("X-Api-Key" to token))
-            }
+    ): DataSource.Factory {
+        val baseFactory = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(connectTimeoutMs)
+            .setReadTimeoutMs(readTimeoutMs)
+        val token = BuildConfig.FQ_API_TOKEN.trim()
+        val baseUrl = BuildConfig.FQ_BASE_URL.trim()
+        if (token.isEmpty() || baseUrl.isEmpty()) return baseFactory
+        return DataSource.Factory {
+            SameOriginApiKeyDataSource(
+                delegate = baseFactory.createDataSource(),
+                baseUrl = baseUrl,
+                apiToken = token,
+            )
         }
+    }
 
-    /** Cache data-source factory used by the player for remote items only. */
-    fun cacheDataSourceFactory(): CacheDataSource.Factory =
-        CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(upstreamHttpDataSourceFactory())
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    /** Upstream data-source factory supporting lazy `fqnovel://` (in-app CENC decryption), lazy `ximalaya://`, and plain HTTP streams. */
+    fun upstreamBookDataSourceFactory(
+        connectTimeoutMs: Int = DefaultHttpDataSource.DEFAULT_CONNECT_TIMEOUT_MILLIS,
+        readTimeoutMs: Int = DefaultHttpDataSource.DEFAULT_READ_TIMEOUT_MILLIS,
+    ): androidx.media3.datasource.DataSource.Factory {
+        val ximalayaFactory = XimalayaBookDataSource.Factory(
+            defaultUpstreamFactory = upstreamHttpDataSourceFactory(connectTimeoutMs, readTimeoutMs),
+            ximalayaSession = ximalayaSession,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+        )
+        return FqNovelBookDataSource.Factory(
+            fallbackUpstreamFactory = ximalayaFactory,
+            playInfoResolver = fqPlayInfoResolver,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+        )
+    }
+
+    /**
+     * Lightweight [DataSource.Factory] wrapper that defers [SimpleCache] creation and legacy cache
+     * directory migration until the first [DataSource.Factory.createDataSource] call on a
+     * background IO/loader thread instead of blocking [PlaybackService.onCreate] on the main thread.
+     */
+    fun cacheDataSourceFactory(): DataSource.Factory {
+        val upstream = upstreamBookDataSourceFactory()
+        val delegate by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(upstream)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        }
+        return DataSource.Factory { delegate.createDataSource() }
+    }
 
     fun cacheKeyForChapter(
         bookRemoteAudioBookId: String,
         remoteItemId: String,
         toneId: String? = com.tingxia.app.data.remote.FqEndpoints.DEFAULT_TONE,
     ): String = com.tingxia.app.data.remote.FqEndpoints.cacheKey(bookRemoteAudioBookId, remoteItemId, toneId)
+
+    fun cacheKeyForBookChapter(book: Book, remoteItemId: String): String =
+        if (book.sourceType == BookSourceType.XIMALAYA) {
+            XimalayaEndpoints.cacheKey(book.remoteAudioBookId.orEmpty(), remoteItemId)
+        } else {
+            cacheKeyForChapter(book.remoteAudioBookId.orEmpty(), remoteItemId, book.remoteToneId)
+        }
 
     /** True when every byte of [key] is already cached. */
     fun isFullyCached(key: String): Boolean {
@@ -277,4 +331,54 @@ class CacheManager @Inject constructor(
         const val MAX_CACHE_BYTES = 1L * 1024L * 1024L * 1024L // 1 GB
         private const val KEY_LEGACY_PENDING = "legacy_migration_pending"
     }
+}
+
+@UnstableApi
+private class SameOriginApiKeyDataSource(
+    private val delegate: DataSource,
+    private val baseUrl: String,
+    private val apiToken: String,
+) : DataSource {
+    override fun addTransferListener(transferListener: TransferListener) =
+        delegate.addTransferListener(transferListener)
+
+    override fun open(dataSpec: DataSpec): Long {
+        val targetSpec = if (isSameOrigin(dataSpec.uri.toString(), baseUrl)) {
+            dataSpec.buildUpon()
+                .setHttpRequestHeaders(dataSpec.httpRequestHeaders + ("X-Api-Key" to apiToken))
+                .build()
+        } else {
+            dataSpec
+        }
+        return delegate.open(targetSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate.read(buffer, offset, length)
+
+    override fun getUri(): android.net.Uri? = delegate.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
+
+    override fun close() = delegate.close()
+}
+
+internal fun isSameOrigin(requestUrl: String?, baseUrl: String): Boolean {
+    if (requestUrl.isNullOrBlank() || baseUrl.isBlank()) return false
+    val req = runCatching { java.net.URI(requestUrl.trim()) }.getOrNull() ?: return false
+    val base = runCatching { java.net.URI(baseUrl.trim()) }.getOrNull() ?: return false
+    val reqScheme = req.scheme?.lowercase() ?: return false
+    val baseScheme = base.scheme?.lowercase() ?: return false
+    if (reqScheme != baseScheme) return false
+    val reqHost = req.host?.lowercase() ?: return false
+    val baseHost = base.host?.lowercase() ?: return false
+    if (reqHost != baseHost) return false
+    return effectivePort(reqScheme, req.port) == effectivePort(baseScheme, base.port)
+}
+
+private fun effectivePort(scheme: String, port: Int): Int = when {
+    port > 0 -> port
+    scheme == "https" -> 443
+    scheme == "http" -> 80
+    else -> -1
 }

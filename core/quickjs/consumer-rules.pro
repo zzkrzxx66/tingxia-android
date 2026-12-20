@@ -1,0 +1,7 @@
+-keep,allowoptimization class com.dokar.quickjs.QuickJs { *; }
+-keep,allowoptimization class com.dokar.quickjs.QuickJsException { *; }
+-keep,allowoptimization class com.dokar.quickjs.binding.JsProperty { *; }
+-keep,allowoptimization class com.dokar.quickjs.binding.JsFunction { *; }
+-keep,allowoptimization class com.dokar.quickjs.binding.JsObject { *; }
+-keep,allowoptimization class kotlin.UByteArray
+-keep class com.dokar.quickjs.MemoryUsage { *; }

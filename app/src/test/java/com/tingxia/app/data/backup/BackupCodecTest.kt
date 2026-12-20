@@ -9,6 +9,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 class BackupCodecTest {
     @Test
@@ -101,6 +103,64 @@ class BackupCodecTest {
     }
 
     @Test
+    fun encodeAndDecode_acceptsXimalayaRemoteBook() {
+        val prefs = PreferencesSnapshot(
+            themeMode = ThemeMode.SYSTEM,
+            defaultSpeed = 1f,
+            shelfSort = ShelfSort.RECENT,
+            shelfFilter = ShelfFilter.ALL,
+            playbackErrorPolicy = PlaybackErrorPolicy.STOP,
+        )
+        val source = BackupDocument(
+            formatVersion = BackupCodec.CURRENT_FORMAT_VERSION,
+            exportedAt = 456L,
+            settings = prefs,
+            books = listOf(
+                BackupBook(
+                    title = "明朝那些事儿",
+                    author = "王更新",
+                    sourceType = "XIMALAYA",
+                    rootUri = "ximalaya://123456",
+                    totalDurationMs = 945_000L,
+                    lastPlayedAt = 222L,
+                    currentChapterKey = "1001",
+                    currentPositionMs = 12_000L,
+                    listenedDurationMs = 12_000L,
+                    createdAt = 111L,
+                    playbackSpeed = 1.25f,
+                    autoPlayNext = true,
+                    lastScannedAt = 111L,
+                    coverUri = null,
+                    chapters = listOf(
+                        BackupChapter(
+                            key = "1001",
+                            title = "第1集 朱元璋登场",
+                            uri = "ximalaya://track/1001?albumId=123456",
+                            relativePath = "",
+                            fileName = "",
+                            fileSize = 0L,
+                            documentId = null,
+                            mimeType = "audio/mp4",
+                            durationMs = 945_000L,
+                            index = 0,
+                            customTitle = null,
+                            completionState = 0,
+                            completedAt = null,
+                            remoteItemId = "1001",
+                        ),
+                    ),
+                    bookmarks = emptyList(),
+                ),
+            ),
+        )
+
+        val restored = BackupCodec.decode(BackupCodec.encode(source))
+        assertEquals("XIMALAYA", restored.books.single().sourceType)
+        assertEquals("ximalaya://123456", restored.books.single().rootUri)
+        assertEquals("ximalaya://track/1001?albumId=123456", restored.books.single().chapters.single().uri)
+    }
+
+    @Test
     fun decode_rejectsUnknownFormatVersion() {
         val thrown = runCatching {
             BackupCodec.decode("{\"formatVersion\":99,\"exportedAt\":0,\"settings\":{},\"books\":[]}")
@@ -175,5 +235,120 @@ class BackupCodecTest {
 
         val fileChapter = """{"formatVersion":3,"exportedAt":0,"settings":$baseSettings,"books":[{"title":"t","rootUri":"content://a","totalDurationMs":0,"lastPlayedAt":0,"currentPositionMs":0,"listenedDurationMs":0,"createdAt":0,"sourceType":"LOCAL","chapters":[{"key":"k","title":"c","uri":"file:///data/data/com.tingxia.app/secret","relativePath":"a.mp3","fileName":"a.mp3","fileSize":1,"durationMs":10,"index":0}],"bookmarks":[]}]}"""
         assertTrue(runCatching { BackupCodec.decode(fileChapter) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun roundTrip_preservesExactLongPrecisionAbove2Pow53() {
+        val settings = PreferencesSnapshot(ThemeMode.SYSTEM, 1f, ShelfSort.RECENT, ShelfFilter.ALL, PlaybackErrorPolicy.STOP)
+        val bigA = 9_007_199_254_740_993L // 2^53 + 1 (loses LSB if routed through Double)
+        val bigB = 9_007_199_254_740_995L // 2^53 + 3
+        val bigC = 9_007_199_254_740_997L // 2^53 + 5
+        val source = BackupDocument(
+            formatVersion = BackupCodec.CURRENT_FORMAT_VERSION,
+            exportedAt = bigA,
+            settings = settings,
+            books = listOf(
+                BackupBook(
+                    title = "精度测试",
+                    author = null,
+                    rootUri = "content://tree/precision",
+                    totalDurationMs = bigB,
+                    lastPlayedAt = bigC,
+                    currentChapterKey = "k1",
+                    currentPositionMs = 0L,
+                    listenedDurationMs = 0L,
+                    createdAt = bigA,
+                    playbackSpeed = null,
+                    autoPlayNext = true,
+                    lastScannedAt = bigB,
+                    coverUri = null,
+                    chapters = listOf(
+                        BackupChapter("k1", "c1", "content://c/1", "1.mp3", "1.mp3", bigC, null, null, 1000L, 0, null, 0, null),
+                    ),
+                    bookmarks = emptyList(),
+                ),
+            ),
+        )
+        val decoded = BackupCodec.decode(BackupCodec.encode(source))
+        assertEquals(bigA, decoded.exportedAt)
+        assertEquals(bigB, decoded.books.single().totalDurationMs)
+        assertEquals(bigC, decoded.books.single().lastPlayedAt)
+        assertEquals(bigC, decoded.books.single().chapters.single().fileSize)
+    }
+
+    @Test fun encode_rejectsNonFiniteFloats() {
+        val badSettings = PreferencesSnapshot(ThemeMode.SYSTEM, Float.NaN, ShelfSort.RECENT, ShelfFilter.ALL, PlaybackErrorPolicy.STOP)
+        assertTrue(runCatching { BackupCodec.encode(BackupDocument(6, 0L, badSettings, emptyList())) }.exceptionOrNull() is IllegalArgumentException)
+        val infSettings = PreferencesSnapshot(ThemeMode.SYSTEM, Float.POSITIVE_INFINITY, ShelfSort.RECENT, ShelfFilter.ALL, PlaybackErrorPolicy.STOP)
+        assertTrue(runCatching { BackupCodec.encode(BackupDocument(6, 0L, infSettings, emptyList())) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun decode_rejectsTrimmedFileUrisAndMetaSyncBackupPathInjection() {
+        val baseSettings = """{"themeMode":"SYSTEM","defaultSpeed":1.0,"shelfSort":"RECENT","shelfFilter":"ALL","playbackErrorPolicy":"STOP"}"""
+        val spacedFileRoot = """{"formatVersion":6,"exportedAt":0,"settings":$baseSettings,"books":[{"title":"t","rootUri":"  file:///etc/passwd","totalDurationMs":0,"lastPlayedAt":0,"currentPositionMs":0,"listenedDurationMs":0,"createdAt":0,"sourceType":"LOCAL","chapters":[],"bookmarks":[]}]}"""
+        assertTrue(runCatching { BackupCodec.decode(spacedFileRoot) }.exceptionOrNull() is IllegalArgumentException)
+
+        val spacedSlashChapter = """{"formatVersion":6,"exportedAt":0,"settings":$baseSettings,"books":[{"title":"t","rootUri":"content://a","totalDurationMs":0,"lastPlayedAt":0,"currentPositionMs":0,"listenedDurationMs":0,"createdAt":0,"sourceType":"LOCAL","chapters":[{"key":"k","title":"c","uri":"  /data/data/com.tingxia.app/secret","relativePath":"a.mp3","fileName":"a.mp3","fileSize":1,"durationMs":10,"index":0}],"bookmarks":[]}]}"""
+        assertTrue(runCatching { BackupCodec.decode(spacedSlashChapter) }.exceptionOrNull() is IllegalArgumentException)
+
+        val injectedMetaSyncAbs = """{"formatVersion":6,"exportedAt":0,"settings":$baseSettings,"books":[{"title":"t","rootUri":"content://a","totalDurationMs":0,"lastPlayedAt":0,"currentPositionMs":0,"listenedDurationMs":0,"createdAt":0,"sourceType":"LOCAL","metaSyncBackup":"tx-meta-backup/1\ncover\t!/data/data/com.tingxia.app/secret.jpg","chapters":[],"bookmarks":[]}]}"""
+        assertTrue(runCatching { BackupCodec.decode(injectedMetaSyncAbs) }.exceptionOrNull() is IllegalArgumentException)
+
+        val injectedMetaSyncFile = """{"formatVersion":6,"exportedAt":0,"settings":$baseSettings,"books":[{"title":"t","rootUri":"content://a","totalDurationMs":0,"lastPlayedAt":0,"currentPositionMs":0,"listenedDurationMs":0,"createdAt":0,"sourceType":"LOCAL","metaSyncBackup":"tx-meta-backup/1\ncover\t!  file:///etc/passwd","chapters":[],"bookmarks":[]}]}"""
+        assertTrue(runCatching { BackupCodec.decode(injectedMetaSyncFile) }.exceptionOrNull() is IllegalArgumentException)
+
+        val validMetaSync = """{"formatVersion":6,"exportedAt":0,"settings":$baseSettings,"books":[{"title":"t","rootUri":"content://a","totalDurationMs":0,"lastPlayedAt":0,"currentPositionMs":0,"listenedDurationMs":0,"createdAt":0,"sourceType":"LOCAL","metaSyncBackup":"tx-meta-backup/1\ncover\t!https://example.com/cover.jpg","chapters":[],"bookmarks":[]}]}"""
+        assertEquals("tx-meta-backup/1\ncover\t!https://example.com/cover.jpg", BackupCodec.decode(validMetaSync).books.single().metaSyncBackup)
+    }
+
+    @Test fun streamingRoundTrip_handlesLargeLibraryAboveLegacy500kNodeLimit() {
+        val settings = PreferencesSnapshot(ThemeMode.SYSTEM, 1f, ShelfSort.RECENT, ShelfFilter.ALL, PlaybackErrorPolicy.STOP)
+        // 35,000 chapters × ~17 fields = ~600,000 JSON nodes (exceeded legacy MAX_JSON_NODES = 500,000).
+        val chapterCount = 35_000
+        val chapters = (0 until chapterCount).map { i ->
+            BackupChapter(
+                key = "k$i",
+                title = "第${i + 1}章",
+                uri = "content://ch/$i",
+                relativePath = "$i.mp3",
+                fileName = "$i.mp3",
+                fileSize = 1024L,
+                documentId = null,
+                mimeType = "audio/mpeg",
+                durationMs = 60_000L,
+                index = i,
+                customTitle = null,
+                completionState = 0,
+                completedAt = null,
+            )
+        }
+        val doc = BackupDocument(
+            formatVersion = BackupCodec.CURRENT_FORMAT_VERSION,
+            exportedAt = 123456789L,
+            settings = settings,
+            books = listOf(
+                BackupBook(
+                    title = "超长有声书",
+                    author = "作者",
+                    rootUri = "content://tree/huge",
+                    totalDurationMs = chapterCount * 60_000L,
+                    lastPlayedAt = 100L,
+                    currentChapterKey = "k0",
+                    currentPositionMs = 0L,
+                    listenedDurationMs = 0L,
+                    createdAt = 1L,
+                    playbackSpeed = null,
+                    autoPlayNext = true,
+                    lastScannedAt = 1L,
+                    coverUri = null,
+                    chapters = chapters,
+                    bookmarks = emptyList(),
+                ),
+            ),
+        )
+        val out = ByteArrayOutputStream()
+        BackupCodec.encode(doc, out, maxBytes = 64L * 1024 * 1024)
+        val restored = BackupCodec.decode(ByteArrayInputStream(out.toByteArray()), maxBytes = 64L * 1024 * 1024)
+        assertEquals(chapterCount, restored.books.single().chapters.size)
+        assertEquals("第35000章", restored.books.single().chapters.last().title)
     }
 }

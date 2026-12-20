@@ -9,7 +9,7 @@ import com.tingxia.app.music.data.*
         MusicTrackEntity::class, MusicPlaylistEntity::class, MusicPlaylistEntry::class,
         MusicSyncResource::class, MusicSyncOperation::class, MusicSubscription::class,
         MusicQueueEntity::class, MusicListenDaily::class, com.tingxia.app.download.OfflineDownload::class],
-    version = 15,
+    version = 19,
     exportSchema = true,
 )
 abstract class TingXiaDatabase : RoomDatabase() {

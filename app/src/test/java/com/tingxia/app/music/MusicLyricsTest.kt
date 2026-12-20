@@ -17,13 +17,36 @@ class MusicLyricsTest {
         assertEquals(1, lyrics.activeIndex(5000, 0))
     }
     @Test fun embeddedAndUserOffsetUseTheSameClockForHighlightAndSeek() {
-        val lyrics = LrcParser.parse("\uFEFF[offset:250]\n[00:10.00]first\n[00:20.00]second")
+        val lyrics = LrcParser.parse("\uFEFF[offset: 250]\n[00:10.00]first\n[00:20.00]second")
+        assertEquals(250L, lyrics.embeddedOffsetMs)
         for (offset in listOf(-2000L, 0L, 1500L)) {
             val target = lyrics.seekPosition(1, offset)
-            assertEquals(20_250 + offset, target)
+            assertEquals(19_750 + offset, target)
             assertEquals(1, lyrics.activeIndex(target, offset))
             assertEquals(0, lyrics.activeIndex(target - 1, offset))
         }
+    }
+    @Test fun bilingualLyricsPairWithinToleranceAndKeepBlankClearLinesSeparate() {
+        val mixed = LrcParser.parse("[00:10.000]Hello\n[00:10.180]你好\n[00:10.220]\n[00:12.000]World\n[00:12.400]世界")
+        assertEquals(listOf(10_000L, 10_220L, 12_000L, 12_400L), mixed.lines.map { it.timeMs })
+        assertEquals("Hello\n你好", mixed.lines[0].text)
+        assertEquals("", mixed.lines[1].text)
+        assertEquals("World", mixed.lines[2].text)
+        assertEquals("世界", mixed.lines[3].text)
+    }
+    @Test fun longFractionsAndInlineWordTagsAreParsedCleanly() {
+        val lyrics = LrcParser.parse("[01:23.4567]<01:23.45>Hel<01:23.6789>lo <01:24.00>world")
+        assertEquals(listOf(83_456L), lyrics.lines.map { it.timeMs })
+        assertEquals("Hello world", lyrics.lines.single().text)
+    }
+    @Test fun decodeBytesHandlesUtf8Utf16BomAndGbkFallback() {
+        val sample = "[00:01.00]你好世界"
+        assertEquals(sample, LrcParser.decodeBytes(sample.toByteArray(Charsets.UTF_8)))
+        assertEquals(sample, LrcParser.decodeBytes(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + sample.toByteArray(Charsets.UTF_8)))
+        assertEquals(sample, LrcParser.decodeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + sample.toByteArray(Charsets.UTF_16LE)))
+        assertEquals(sample, LrcParser.decodeBytes(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + sample.toByteArray(Charsets.UTF_16BE)))
+        val gbkBytes = sample.toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        assertEquals(sample, LrcParser.decodeBytes(gbkBytes))
     }
     @Test fun plainLyricsNeverAcquireASyntheticTimeAxis() {
         val lyrics = LrcParser.parse("[ti:Sample]\none\ntwo")
@@ -33,7 +56,7 @@ class MusicLyricsTest {
     @Test fun malformedTimesAreNotPlayableAndLongDocumentsAreRejected() {
         assertFalse(LrcParser.parse("[00:99.99]invalid").synced)
         assertFalse(LrcParser.parse("[9999:01]invalid").synced)
-        assertThrows(IllegalArgumentException::class.java) { LrcParser.parse("中".repeat(100_000)) }
+        assertThrows(IllegalArgumentException::class.java) { LrcParser.parse("中".repeat(400_000)) }
         assertThrows(IllegalArgumentException::class.java) { LrcParser.parse("\n".repeat(6001)) }
     }
     private val candidate = LyricCandidate(1, "Yellow", "Coldplay", "Parachutes", 269_000, false, "[00:01]test", null)

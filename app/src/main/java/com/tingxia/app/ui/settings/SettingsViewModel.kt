@@ -3,9 +3,12 @@ package com.tingxia.app.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
+import com.tingxia.app.data.repo.MediaPreferencesRepository
 import com.tingxia.app.data.repo.UserPreferencesRepository
 import com.tingxia.app.data.repo.ThemeMode
 import com.tingxia.app.data.repo.PlaybackErrorPolicy
+import com.tingxia.app.player.BookAudioEnhanceMode
+import com.tingxia.app.player.SeekOffsets
 import androidx.media3.common.util.UnstableApi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,8 +21,8 @@ import javax.inject.Inject
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val preferences: UserPreferencesRepository,
+    private val mediaPreferences: MediaPreferencesRepository,
     private val backupOperations: com.tingxia.app.data.backup.BackupOperations,
-    private val accounts: com.tingxia.app.music.account.BiliAccountStore,
 ) : ViewModel() {
 
     val themeMode: StateFlow<ThemeMode> = preferences.themeMode
@@ -31,6 +34,15 @@ class SettingsViewModel @Inject constructor(
     val dynamicColor: StateFlow<Boolean> = preferences.dynamicColor
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    val oledBlack: StateFlow<Boolean> = preferences.oledBlack
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val accentPreset: StateFlow<String?> = preferences.accentPreset
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val appTextScale: StateFlow<Float> = preferences.appTextScale
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 1.0f)
+
     val updateCheckEnabled: StateFlow<Boolean> = preferences.updateCheckEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
@@ -40,6 +52,44 @@ class SettingsViewModel @Inject constructor(
             SharingStarted.WhileSubscribed(5_000),
             PlaybackErrorPolicy.STOP,
         )
+
+    val skipSilenceEnabled: StateFlow<Boolean> = preferences.skipSilenceEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val smartRewindEnabled: StateFlow<Boolean> = preferences.smartRewindEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val seekBackwardSeconds: StateFlow<Int> = preferences.seekBackwardSeconds
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            SeekOffsets.DEFAULT_BACKWARD_SECONDS,
+        )
+
+    val seekForwardSeconds: StateFlow<Int> = preferences.seekForwardSeconds
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            SeekOffsets.DEFAULT_FORWARD_SECONDS,
+        )
+
+    val headsetSkipSeekMode: StateFlow<Boolean> = preferences.headsetSkipSeekMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val bookNavigationAutoPause: StateFlow<Boolean> = preferences.bookNavigationAutoPause
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val bookAudioEnhanceMode: StateFlow<BookAudioEnhanceMode> = preferences.bookAudioEnhanceMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookAudioEnhanceMode.OFF)
+
+    val sleepFadeOutEnabled: StateFlow<Boolean> = preferences.sleepFadeOutEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val sleepShakeToExtend: StateFlow<Boolean> = preferences.sleepShakeToExtend
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val wifiMusicQuality: StateFlow<String> = mediaPreferences.pluginQuality
+    val cellularMusicQuality: StateFlow<String> = mediaPreferences.cellularPluginQuality
 
     private val _message = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message
@@ -59,12 +109,74 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferences.setDynamicColor(enabled) }
     }
 
+    fun setOledBlack(enabled: Boolean) {
+        viewModelScope.launch { preferences.setOledBlack(enabled) }
+    }
+
+    fun setAccentPreset(key: String?) {
+        viewModelScope.launch { preferences.setAccentPreset(key) }
+    }
+
+    fun setAppTextScale(scale: Float) {
+        viewModelScope.launch { preferences.setAppTextScale(scale) }
+    }
+
     fun setPlaybackErrorPolicy(policy: PlaybackErrorPolicy) {
         viewModelScope.launch { preferences.setPlaybackErrorPolicy(policy) }
     }
 
     fun setUpdateCheckEnabled(enabled: Boolean) {
         viewModelScope.launch { preferences.setUpdateCheckEnabled(enabled) }
+    }
+
+    fun setSkipSilenceEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setSkipSilenceEnabled(enabled) }
+    }
+
+    fun setSmartRewindEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setSmartRewindEnabled(enabled) }
+    }
+
+    fun setSeekBackwardSeconds(seconds: Int) {
+        viewModelScope.launch { preferences.setSeekBackwardSeconds(seconds) }
+    }
+
+    fun setSeekForwardSeconds(seconds: Int) {
+        viewModelScope.launch { preferences.setSeekForwardSeconds(seconds) }
+    }
+
+    fun setHeadsetSkipSeekMode(enabled: Boolean) {
+        viewModelScope.launch { preferences.setHeadsetSkipSeekMode(enabled) }
+    }
+
+    fun setBookNavigationAutoPause(enabled: Boolean) {
+        viewModelScope.launch { preferences.setBookNavigationAutoPause(enabled) }
+    }
+
+    fun setBookAudioEnhanceMode(mode: BookAudioEnhanceMode) {
+        viewModelScope.launch { preferences.setBookAudioEnhanceMode(mode) }
+    }
+
+    fun setSleepFadeOutEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setSleepFadeOutEnabled(enabled) }
+    }
+
+    fun setSleepShakeToExtend(enabled: Boolean) {
+        viewModelScope.launch { preferences.setSleepShakeToExtend(enabled) }
+    }
+
+    fun setWifiMusicQuality(qualityKey: String) {
+        viewModelScope.launch {
+            runCatching { mediaPreferences.setPluginQuality(qualityKey) }
+                .onFailure { _error.value = it.message ?: "无法保存音质设置" }
+        }
+    }
+
+    fun setCellularMusicQuality(qualityKey: String) {
+        viewModelScope.launch {
+            runCatching { mediaPreferences.setCellularPluginQuality(qualityKey) }
+                .onFailure { _error.value = it.message ?: "无法保存移动网络音质" }
+        }
     }
 
     val backupPreview = backupOperations.preview
@@ -79,17 +191,6 @@ class SettingsViewModel @Inject constructor(
     fun confirmRestore() = backupOperations.restore()
     fun retryRestoreSettings() = backupOperations.retrySettingsOnly()
     fun dismissBackupResult() { backupResult.value = null }
-
-    val account = accounts.account
-    fun logout() {
-        viewModelScope.launch {
-            try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { accounts.logout() }
-                _message.value = "已退出 B 站账号，本地音乐和歌单已保留"
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { _error.value = "退出失败，请重试" }
-        }
-    }
 
     fun clearMessage() { _message.value = null }
     fun clearError() { _error.value = null }

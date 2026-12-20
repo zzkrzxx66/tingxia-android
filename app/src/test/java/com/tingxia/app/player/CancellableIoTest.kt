@@ -29,8 +29,23 @@ class CancellableIoTest {
                 cancellableIo(cancel = { cancellation.countDown() }) {
                     started.complete(Unit)
                     try {
-                        check(cancellation.await(3, TimeUnit.SECONDS))
-                        check(cleanup.await(3, TimeUnit.SECONDS))
+                        // Simulate an uninterruptible cleanup phase after cancellation signal.
+                        var gotCancel = false
+                        while (!gotCancel) {
+                            try {
+                                gotCancel = cancellation.await(3, TimeUnit.SECONDS)
+                            } catch (_: InterruptedException) {
+                                // Keep checking until cancellation latch is observed.
+                            }
+                        }
+                        var cleanedUp = false
+                        while (!cleanedUp) {
+                            try {
+                                cleanedUp = cleanup.await(3, TimeUnit.SECONDS)
+                            } catch (_: InterruptedException) {
+                                // Simulate uninterruptible resource flush before exit.
+                            }
+                        }
                     } finally {
                         exited.set(true)
                     }
@@ -64,5 +79,35 @@ class CancellableIoTest {
         // Coroutine stack-trace recovery may copy the exception instance.
         assertTrue(failure is IOException)
         assertEquals(error.message, failure?.message)
+    }
+
+    @Test
+    fun cancellationInterruptsBlockedWorkerThread() = runBlocking {
+        withTimeout(5_000) {
+            val started = CompletableDeferred<Unit>()
+            val interrupted = AtomicBoolean(false)
+            val monitor = Object()
+            val worker = launch(start = CoroutineStart.UNDISPATCHED) {
+                cancellableIo(cancel = {}) {
+                    started.complete(Unit)
+                    try {
+                        synchronized(monitor) {
+                            monitor.wait(10_000)
+                        }
+                    } catch (_: InterruptedException) {
+                        interrupted.set(true)
+                    }
+                }
+            }
+            started.await()
+            val startedCancelAt = System.nanoTime()
+            worker.cancelAndJoin()
+            val elapsedMs = (System.nanoTime() - startedCancelAt) / 1_000_000L
+            assertTrue("Blocked worker thread must be interrupted on cancel", interrupted.get())
+            assertTrue("Cancel should wake wait() promptly, took ${elapsedMs}ms", elapsedMs < 2_000L)
+            // Confirm Dispatchers.IO threads are not left with a sticky interrupt flag.
+            val clean = withContext(Dispatchers.IO) { !Thread.currentThread().isInterrupted }
+            assertTrue(clean)
+        }
     }
 }

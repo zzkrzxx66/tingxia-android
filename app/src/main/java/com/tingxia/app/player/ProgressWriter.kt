@@ -212,6 +212,7 @@ class ProgressWriter(
                 }
             }
         }
+        last?.let(onWriteFailure)
         return false
     }
 }

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="window_background_dark">#0A0A0C</color>
+    <color name="window_background">#FFFFFF</color>
+    <color name="window_background_dark">#0C0C0E</color>
     <!--
       Home-screen widget: a scrim panel with white content, the way the popular Chinese audiobook
       apps do it. Wallpaper-themed light cards looked washed out on a light wallpaper and the controls

@@ -110,11 +110,8 @@ class MusicMetadataController(private val scope: CoroutineScope, private val rep
                     buffer.write(chunk, 0, count)
                 }
                 val bytes = buffer.toByteArray()
-                require(bytes.size <= LrcParser.MAX_BYTES) { "歌词文件不能超过 256 KB" }
-                // Support UTF-8 and BOM-marked UTF-16 LRC exports.
-                val charset = if (bytes.size >= 2 && ((bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) ||
-                    (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()))) Charsets.UTF_16 else Charsets.UTF_8
-                bytes.toString(charset)
+                require(bytes.size <= LrcParser.MAX_BYTES) { "歌词文件不能超过 1 MB" }
+                LrcParser.decodeBytes(bytes)
             } ?: error("无法读取文件")
         }
         repository.importLyrics(id, text); notify("歌词已导入")

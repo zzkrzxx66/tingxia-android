@@ -2,30 +2,28 @@ package com.tingxia.app.data.importer
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import android.system.Os
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.TimeUnit
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.charset.Charset
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Reads embedded chapter markers from single-file audiobooks (m4b) using a
- * statically-linked ffprobe binary.
+ * Pure-Kotlin zero-copy ISO-BMFF / MP4 / M4B embedded chapter reader.
  *
- * SAF content URIs are not seekable through pipe protocol, so the source file
- * is copied into a bounded temp area first. Binaries are downloaded once per
- * version into filesDir; failures degrade gracefully to "no embedded chapters".
+ * Seeks directly over [FileChannel] (supporting 64-bit `largesize` boxes and `co64` chunk offsets)
+ * without copying the file or invoking external binaries. Supports:
+ * 1. QuickTime Chapter Track (`moov/trak` referenced by `tref/chap`)
+ * 2. Nero Chapters (`moov/udta/chpl`)
  */
 @Singleton
 class EmbeddedChapterReader @Inject constructor(
@@ -37,14 +35,6 @@ class EmbeddedChapterReader @Inject constructor(
         val endMs: Long,
     )
 
-    private val mutex = Mutex()
-
-    @Volatile
-    private var binaryPath: String? = null
-
-    @Volatile
-    private var unavailable = false
-
     /**
      * @return parsed chapters (at least two), or null when chapters are absent or
      *         cannot be read. Callers must treat null as "treat the whole file as
@@ -52,217 +42,731 @@ class EmbeddedChapterReader @Inject constructor(
      */
     suspend fun readChapters(uri: Uri, mimeType: String?, fileName: String): List<EmbeddedChapter>? =
         withContext(Dispatchers.IO) {
-            if (unavailable) return@withContext null
-            val probe = ensureBinary() ?: return@withContext null
-            val tempCopy = copyToTemp(uri) ?: return@withContext null
+            if (!isCandidate(fileName, mimeType)) return@withContext null
             try {
-                parseChapters(probe, tempCopy)
-            } finally {
-                tempCopy.delete()
-                cleanupStaleTemp()
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    FileInputStream(pfd.fileDescriptor).use { fis ->
+                        parseChapters(fis.channel)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "embedded chapter parse failed for $fileName", e)
+                null
             }
         }
 
     fun isCandidate(name: String, mime: String?): Boolean {
         if (mime == "audio/mp4" || mime == "audio/x-m4b" || mime == "audio/mp4a-latm") return true
-        val ext = name.substringAfterLast('.', "").lowercase()
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return ext == "m4b" || ext == "m4a" || ext == "mp4"
-    }
-
-    private suspend fun ensureBinary(): String? {
-        binaryPath?.let { if (File(it).canExecute()) return it }
-        return mutex.withLock {
-            binaryPath?.let { if (File(it).canExecute()) return@withLock it }
-            val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: return@withLock markUnavailable()
-            val key = when {
-                abi.startsWith("arm64") || abi == "aarch64" -> "arm64"
-                abi.startsWith("x86_64") -> "x86_64"
-                else -> return@withLock markUnavailable()
-            }
-            val url = when (key) {
-                "arm64" -> ARM64_URL
-                else -> X86_64_URL
-            }
-            val expectedSha = if (key == "arm64") ARM64_SHA256 else X86_64_SHA256
-            val target = context.filesDir.resolve("ffprobe/$FFPROBE_VERSION/$key/ffprobe")
-            if (!target.canExecute()) {
-                val downloaded = download(url, expectedSha) ?: return@withLock markUnavailable()
-                target.parentFile?.mkdirs()
-                if (target.exists()) target.delete()
-                try {
-                    Os.chmod(downloaded.absolutePath, 0b111101101) // rwxr-xr-x
-                    if (!downloaded.renameTo(target)) {
-                        downloaded.copyTo(target, overwrite = true)
-                        downloaded.delete()
-                        Os.chmod(target.absolutePath, 0b111101101)
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "install ffprobe failed", e)
-                    downloaded.delete()
-                    return@withLock markUnavailable()
-                }
-            }
-            binaryPath = target.absolutePath
-            target.absolutePath
-        }
-    }
-
-    private fun markUnavailable(): String? {
-        unavailable = true
-        return null
-    }
-
-    private fun copyToTemp(uri: Uri): File? {
-        val dir = context.cacheDir.resolve("ffprobe-tmp").apply { mkdirs() }
-        val target = File.createTempFile("probe_", ".m4b", dir)
-        return try {
-            var total = 0L
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(target).use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        total += n
-                        if (total > MAX_COPY_BYTES) {
-                            throw IllegalStateException("file too large for embedded-chapter probe")
-                        }
-                        output.write(buffer, 0, n)
-                    }
-                }
-            } ?: return null
-            if (total <= 0L) null else target
-        } catch (e: Exception) {
-            Log.w(TAG, "copy for ffprobe failed", e)
-            target.delete()
-            null
-        }
-    }
-
-    private fun parseChapters(probe: String, file: File): List<EmbeddedChapter>? {
-        return try {
-            val process = ProcessBuilder(
-                probe,
-                "-v", "error",
-                "-print_format", "json",
-                "-show_chapters",
-                file.absolutePath,
-            ).redirectErrorStream(true).start()
-            val output = process.inputStream.bufferedReader().readText()
-            if (!process.waitFor(30, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                return null
-            }
-            if (process.exitValue() != 0 || output.isBlank()) return null
-            val chaptersJson = JSONObject(output).optJSONArray("chapters") ?: return null
-            val parsed = buildList {
-                for (i in 0 until chaptersJson.length()) {
-                    val c = chaptersJson.optJSONObject(i) ?: continue
-                    val startMs = secondsToMs(c.optString("start_time"))
-                        ?: (c.optLong("start", Long.MIN_VALUE)
-                            .takeIf { it != Long.MIN_VALUE }
-                            ?.let { ticks -> timebaseToMs(ticks, c.optString("time_base")) })
-                        ?: continue
-                    val endMs = secondsToMs(c.optString("end_time"))
-                        ?: (c.optLong("end", Long.MIN_VALUE)
-                            .takeIf { it != Long.MIN_VALUE }
-                            ?.let { ticks -> timebaseToMs(ticks, c.optString("time_base")) })
-                        ?: continue
-                    if (endMs - startMs < MIN_CHAPTER_MS) continue
-                    add(
-                        EmbeddedChapter(
-                            title = c.optJSONObject("tags")?.optString("title")
-                                ?.takeIf { it.isNotBlank() },
-                            startMs = startMs,
-                            endMs = endMs,
-                        ),
-                    )
-                }
-            }
-            // A single embedded chapter carries no navigation value; treat as none.
-            parsed.takeIf { it.size >= 2 }
-        } catch (e: Exception) {
-            Log.w(TAG, "ffprobe parse failed", e)
-            null
-        }
-    }
-
-    private fun secondsToMs(seconds: String): Long? =
-        seconds.toDoubleOrNull()?.let { (it * 1000.0).toLong() }
-
-    private fun timebaseToMs(ticks: Long, timebase: String): Long? {
-        val parts = timebase.split('/')
-        if (parts.size != 2) return null
-        val num = parts[0].toLongOrNull() ?: return null
-        val den = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
-        return ticks * 1000L * num / den
-    }
-
-    private fun download(url: String, expectedSha256: String): File? {
-        val target = File.createTempFile("ffprobe_dl_", ".bin", context.cacheDir)
-        return try {
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 60_000
-                instanceFollowRedirects = true
-            }
-            if (connection.responseCode !in 200..299) {
-                connection.disconnect()
-                target.delete()
-                return null
-            }
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
-            connection.inputStream.use { input ->
-                FileOutputStream(target).use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        digest.update(buffer, 0, n)
-                        output.write(buffer, 0, n)
-                    }
-                }
-            }
-            connection.disconnect()
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actual.equals(expectedSha256, ignoreCase = true)) {
-                Log.w(TAG, "ffprobe checksum mismatch: $actual")
-                target.delete()
-                null
-            } else {
-                target
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "ffprobe download failed", e)
-            target.delete()
-            null
-        }
-    }
-
-    private fun cleanupStaleTemp() {
-        try {
-            val dir = context.cacheDir.resolve("ffprobe-tmp")
-            val now = System.currentTimeMillis()
-            dir.listFiles()?.forEach { file ->
-                if (now - file.lastModified() > 24 * 3600_000L) file.delete()
-            }
-        } catch (_: Exception) {
-        }
     }
 
     companion object {
         private const val TAG = "EmbeddedChapterReader"
-        private const val FFPROBE_VERSION = "7.0.2"
-        private const val MAX_COPY_BYTES = 1_500L * 1024L * 1024L // 1.5 GB
         private const val MIN_CHAPTER_MS = 1_000L
+        private const val MAX_BOX_DEPTH = 16
+        private const val MAX_BOXES_PER_CONTAINER = 4_096
+        private const val MAX_CHAPTERS = 2_000
+        private const val MAX_TITLE_CHARS = 512
+        private const val MAX_ATOM_READ_BYTES = 2 * 1024 * 1024
+        private const val MAX_TEXT_SAMPLE_BYTES = 4_096
 
-        // johnvansickle static builds re-hosted on the project repo, pinned by sha256.
-        private const val ARM64_URL =
-            "https://github.com/zzkrzxx66/tingxia-android/releases/download/ffprobe-v7.0.2/ffprobe-arm64"
-        private const val X86_64_URL =
-            "https://github.com/zzkrzxx66/tingxia-android/releases/download/ffprobe-v7.0.2/ffprobe-x86_64"
+        private val BOX_MOOV = fourCc("moov")
+        private val BOX_MVHD = fourCc("mvhd")
+        private val BOX_UDTA = fourCc("udta")
+        private val BOX_CHPL = fourCc("chpl")
+        private val BOX_TRAK = fourCc("trak")
+        private val BOX_TKHD = fourCc("tkhd")
+        private val BOX_TREF = fourCc("tref")
+        private val BOX_CHAP = fourCc("chap")
+        private val BOX_EDTS = fourCc("edts")
+        private val BOX_ELST = fourCc("elst")
+        private val BOX_MDIA = fourCc("mdia")
+        private val BOX_MDHD = fourCc("mdhd")
+        private val BOX_HDLR = fourCc("hdlr")
+        private val BOX_MINF = fourCc("minf")
+        private val BOX_STBL = fourCc("stbl")
+        private val BOX_STTS = fourCc("stts")
+        private val BOX_STSC = fourCc("stsc")
+        private val BOX_STSZ = fourCc("stsz")
+        private val BOX_STCO = fourCc("stco")
+        private val BOX_CO64 = fourCc("co64")
 
-        private const val ARM64_SHA256 = "d17ae9b4c297d48e2521ba14e417bb0537c6ff77c584cdbcd6bb0d8d0307a2e8"
-        private const val X86_64_SHA256 = "4f231a1960d83e403d08f7971e271707bec278a9ae18e21b8b5b03186668450d"
+        private val HANDLER_TEXT = fourCc("text")
+        private val HANDLER_SBTL = fourCc("sbtl")
+        private val HANDLER_SUBT = fourCc("subt")
+
+        /** Pure JVM-testable entry point accepting a local [File]. */
+        fun parseChapters(file: File): List<EmbeddedChapter>? {
+            if (!file.isFile) return null
+            return try {
+                RandomAccessFile(file, "r").use { raf ->
+                    parseChapters(raf.channel)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        /** Pure JVM-testable zero-copy entry point accepting a seekable [FileChannel]. */
+        fun parseChapters(channel: FileChannel): List<EmbeddedChapter>? {
+            return try {
+                val fileSize = channel.size()
+                if (fileSize < 8L) return null
+                var moovBox: BoxHeader? = null
+                forEachChildBox(channel, 0L, fileSize, depth = 0) { box ->
+                    if (box.type == BOX_MOOV && moovBox == null) {
+                        moovBox = box
+                    }
+                }
+                val moov = moovBox ?: return null
+                parseMoov(channel, fileSize, moov)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private data class BoxHeader(
+            val type: Int,
+            val boxStart: Long,
+            val payloadStart: Long,
+            val boxEnd: Long,
+        ) {
+            val payloadSize: Long get() = boxEnd - payloadStart
+        }
+
+        private data class RawNeroChapter(
+            val startMs: Long,
+            val title: String?,
+        )
+
+        private data class TrackStub(
+            val trackId: Long,
+            val handlerType: Int,
+            val mdhdTimescale: Long,
+            val edtsBox: BoxHeader?,
+            val stblBox: BoxHeader?,
+        )
+
+        private data class StscEntry(
+            val firstChunk: Long,
+            val samplesPerChunk: Long,
+        )
+
+        private fun parseMoov(channel: FileChannel, fileSize: Long, moov: BoxHeader): List<EmbeddedChapter>? {
+            var movieTimescale = 0L
+            var movieDurationMs = 0L
+            var neroRaw: List<RawNeroChapter>? = null
+            val chapTrackIds = linkedSetOf<Long>()
+            val tracks = mutableListOf<TrackStub>()
+
+            forEachChildBox(channel, moov.payloadStart, moov.boxEnd, depth = 1) { box ->
+                when (box.type) {
+                    BOX_MVHD -> {
+                        val mvhd = parseMvhd(channel, box)
+                        if (mvhd != null) {
+                            movieTimescale = mvhd.first
+                            movieDurationMs = mvhd.second
+                        }
+                    }
+                    BOX_UDTA -> {
+                        if (neroRaw == null) {
+                            forEachChildBox(channel, box.payloadStart, box.boxEnd, depth = 2) { child ->
+                                if (child.type == BOX_CHPL && neroRaw == null) {
+                                    neroRaw = parseChpl(channel, child)
+                                }
+                            }
+                        }
+                    }
+                    BOX_TRAK -> {
+                        val stub = parseTrackStub(channel, box, chapTrackIds)
+                        if (stub != null) tracks += stub
+                    }
+                }
+            }
+
+            val qtChapters = parseQuickTimeChapterTrack(
+                channel = channel,
+                fileSize = fileSize,
+                tracks = tracks,
+                chapTrackIds = chapTrackIds,
+                movieTimescale = movieTimescale,
+                movieDurationMs = movieDurationMs,
+            )
+
+            val neroChapters = neroRaw?.let { buildNeroChapters(it, movieDurationMs) }
+
+            return when {
+                qtChapters != null && neroChapters != null ->
+                    if (neroChapters.size > qtChapters.size) neroChapters else qtChapters
+                qtChapters != null -> qtChapters
+                neroChapters != null -> neroChapters
+                else -> null
+            }
+        }
+
+        private fun parseMvhd(channel: FileChannel, box: BoxHeader): Pair<Long, Long>? {
+            val size = box.payloadSize
+            if (size < 20L || size > MAX_ATOM_READ_BYTES) return null
+            val headerLen = minOf(size, 32L).toInt()
+            val buf = ByteArray(headerLen)
+            if (!readFully(channel, box.payloadStart, buf)) return null
+            val version = buf[0].toInt() and 0xFF
+            return when (version) {
+                0 -> {
+                    if (buf.size < 20) return null
+                    val timescale = readUInt32(buf, 12)
+                    val duration = readUInt32(buf, 16)
+                    if (timescale <= 0L) null else timescale to scaleToMs(duration, timescale)
+                }
+                1 -> {
+                    if (buf.size < 32) return null
+                    val timescale = readUInt32(buf, 20)
+                    val duration = readInt64(buf, 24)
+                    if (timescale <= 0L || duration < 0L) null else timescale to scaleToMs(duration, timescale)
+                }
+                else -> null
+            }
+        }
+
+        private fun parseChpl(channel: FileChannel, box: BoxHeader): List<RawNeroChapter>? {
+            val size = box.payloadSize
+            if (size < 8L || size > MAX_ATOM_READ_BYTES) return null
+            val data = ByteArray(size.toInt())
+            if (!readFully(channel, box.payloadStart, data)) return null
+            val version = data[0].toInt() and 0xFF
+            return when (version) {
+                1 -> {
+                    if (data.size < 9) return null
+                    val count4 = readUInt32(data, 5)
+                    parseChplEntries(data, startOffset = 9, count = count4)
+                        ?: parseChplEntries(data, startOffset = 9, count = (data[8].toInt() and 0xFF).toLong())
+                }
+                0 -> {
+                    val count4 = readUInt32(data, 4)
+                    parseChplEntries(data, startOffset = 8, count = count4)
+                        ?: parseChplEntries(data, startOffset = 5, count = (data[4].toInt() and 0xFF).toLong())
+                }
+                else -> null
+            }
+        }
+
+        private fun parseChplEntries(data: ByteArray, startOffset: Int, count: Long): List<RawNeroChapter>? {
+            if (count <= 0L || count > MAX_CHAPTERS) return null
+            val n = count.toInt()
+            var offset = startOffset
+            if (offset > data.size || (data.size - offset) < n * 9) return null
+            val result = ArrayList<RawNeroChapter>(n)
+            for (i in 0 until n) {
+                if (offset + 9 > data.size) return null
+                val ts100ns = readInt64(data, offset)
+                offset += 8
+                if (ts100ns < 0L) return null
+                val titleLen = data[offset].toInt() and 0xFF
+                offset += 1
+                if (offset + titleLen > data.size) return null
+                val title = decodeTitleBytes(data, offset, titleLen, Charsets.UTF_8)
+                offset += titleLen
+                result += RawNeroChapter(startMs = ts100ns / 10_000L, title = title)
+            }
+            return result
+        }
+
+        private fun buildNeroChapters(raw: List<RawNeroChapter>, movieDurationMs: Long): List<EmbeddedChapter>? {
+            if (raw.size < 2) return null
+            val sorted = raw.sortedBy { it.startMs }
+            val chapters = ArrayList<EmbeddedChapter>(sorted.size)
+            for (i in sorted.indices) {
+                val startMs = sorted[i].startMs
+                val endMs = if (i + 1 < sorted.size) {
+                    sorted[i + 1].startMs
+                } else {
+                    movieDurationMs
+                }
+                if (endMs - startMs < MIN_CHAPTER_MS) continue
+                chapters += EmbeddedChapter(
+                    title = sorted[i].title,
+                    startMs = startMs,
+                    endMs = endMs,
+                )
+            }
+            return chapters.takeIf { it.size >= 2 }
+        }
+
+        private fun parseTrackStub(
+            channel: FileChannel,
+            trakBox: BoxHeader,
+            chapTrackIds: MutableSet<Long>,
+        ): TrackStub? {
+            var trackId = -1L
+            var handlerType = 0
+            var mdhdTimescale = 0L
+            var edtsBox: BoxHeader? = null
+            var stblBox: BoxHeader? = null
+
+            forEachChildBox(channel, trakBox.payloadStart, trakBox.boxEnd, depth = 2) { box ->
+                when (box.type) {
+                    BOX_TKHD -> trackId = parseTkhdTrackId(channel, box)
+                    BOX_TREF -> {
+                        forEachChildBox(channel, box.payloadStart, box.boxEnd, depth = 3) { refBox ->
+                            if (refBox.type == BOX_CHAP) {
+                                readChapReferences(channel, refBox, chapTrackIds)
+                            }
+                        }
+                    }
+                    BOX_EDTS -> edtsBox = box
+                    BOX_MDIA -> {
+                        var minfBox: BoxHeader? = null
+                        forEachChildBox(channel, box.payloadStart, box.boxEnd, depth = 3) { mdiaChild ->
+                            when (mdiaChild.type) {
+                                BOX_MDHD -> mdhdTimescale = parseMdhdTimescale(channel, mdiaChild)
+                                BOX_HDLR -> handlerType = parseHdlrType(channel, mdiaChild)
+                                BOX_MINF -> minfBox = mdiaChild
+                            }
+                        }
+                        minfBox?.let { minf ->
+                            forEachChildBox(channel, minf.payloadStart, minf.boxEnd, depth = 4) { minfChild ->
+                                if (minfChild.type == BOX_STBL && stblBox == null) {
+                                    stblBox = minfChild
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (trackId <= 0L) return null
+            return TrackStub(
+                trackId = trackId,
+                handlerType = handlerType,
+                mdhdTimescale = mdhdTimescale,
+                edtsBox = edtsBox,
+                stblBox = stblBox,
+            )
+        }
+
+        private fun parseTkhdTrackId(channel: FileChannel, box: BoxHeader): Long {
+            val size = box.payloadSize
+            if (size < 16L) return -1L
+            val buf = ByteArray(minOf(size, 24L).toInt())
+            if (!readFully(channel, box.payloadStart, buf)) return -1L
+            val version = buf[0].toInt() and 0xFF
+            return when (version) {
+                0 -> if (buf.size >= 16) readUInt32(buf, 12) else -1L
+                1 -> if (buf.size >= 24) readUInt32(buf, 20) else -1L
+                else -> -1L
+            }
+        }
+
+        private fun readChapReferences(channel: FileChannel, box: BoxHeader, out: MutableSet<Long>) {
+            val size = box.payloadSize
+            if (size < 4L || size > 4_096L) return
+            val count = (size / 4L).toInt()
+            val buf = ByteArray(count * 4)
+            if (!readFully(channel, box.payloadStart, buf)) return
+            for (i in 0 until count) {
+                val id = readUInt32(buf, i * 4)
+                if (id > 0L) out += id
+            }
+        }
+
+        private fun parseMdhdTimescale(channel: FileChannel, box: BoxHeader): Long {
+            val size = box.payloadSize
+            if (size < 16L) return 0L
+            val buf = ByteArray(minOf(size, 24L).toInt())
+            if (!readFully(channel, box.payloadStart, buf)) return 0L
+            val version = buf[0].toInt() and 0xFF
+            return when (version) {
+                0 -> if (buf.size >= 16) readUInt32(buf, 12) else 0L
+                1 -> if (buf.size >= 24) readUInt32(buf, 20) else 0L
+                else -> 0L
+            }
+        }
+
+        private fun parseHdlrType(channel: FileChannel, box: BoxHeader): Int {
+            if (box.payloadSize < 12L) return 0
+            val buf = ByteArray(12)
+            if (!readFully(channel, box.payloadStart, buf)) return 0
+            return readInt32(buf, 8)
+        }
+
+        private fun parseElstInitialDelayMs(
+            channel: FileChannel,
+            edtsBox: BoxHeader?,
+            movieTimescale: Long,
+        ): Long {
+            if (edtsBox == null || movieTimescale <= 0L) return 0L
+            var delayMs = 0L
+            forEachChildBox(channel, edtsBox.payloadStart, edtsBox.boxEnd, depth = 3) { child ->
+                if (child.type != BOX_ELST) return@forEachChildBox
+                val size = child.payloadSize
+                if (size < 20L) return@forEachChildBox
+                val buf = ByteArray(minOf(size, 28L).toInt())
+                if (!readFully(channel, child.payloadStart, buf)) return@forEachChildBox
+                val version = buf[0].toInt() and 0xFF
+                val entryCount = readUInt32(buf, 4)
+                if (entryCount <= 0L) return@forEachChildBox
+                if (version == 0 && buf.size >= 20) {
+                    val segDuration = readUInt32(buf, 8)
+                    val mediaTime = readInt32(buf, 12)
+                    if (mediaTime == -1 && segDuration > 0L) {
+                        delayMs = scaleToMs(segDuration, movieTimescale)
+                    }
+                } else if (version == 1 && buf.size >= 28) {
+                    val segDuration = readInt64(buf, 8)
+                    val mediaTime = readInt64(buf, 16)
+                    if (mediaTime == -1L && segDuration > 0L) {
+                        delayMs = scaleToMs(segDuration, movieTimescale)
+                    }
+                }
+            }
+            return delayMs
+        }
+
+        private fun parseQuickTimeChapterTrack(
+            channel: FileChannel,
+            fileSize: Long,
+            tracks: List<TrackStub>,
+            chapTrackIds: Set<Long>,
+            movieTimescale: Long,
+            movieDurationMs: Long,
+        ): List<EmbeddedChapter>? {
+            if (chapTrackIds.isEmpty()) return null
+            val referenced = tracks.filter { it.trackId in chapTrackIds && it.mdhdTimescale > 0L && it.stblBox != null }
+            if (referenced.isEmpty()) return null
+            val ordered = referenced.sortedByDescending {
+                it.handlerType == HANDLER_TEXT || it.handlerType == HANDLER_SBTL || it.handlerType == HANDLER_SUBT
+            }
+            for (track in ordered) {
+                val stbl = track.stblBox ?: continue
+                val chapters = readQuickTimeTrackChapters(
+                    channel = channel,
+                    fileSize = fileSize,
+                    track = track,
+                    stbl = stbl,
+                    movieTimescale = movieTimescale,
+                    movieDurationMs = movieDurationMs,
+                )
+                if (chapters != null) return chapters
+            }
+            return null
+        }
+
+        private fun readQuickTimeTrackChapters(
+            channel: FileChannel,
+            fileSize: Long,
+            track: TrackStub,
+            stbl: BoxHeader,
+            movieTimescale: Long,
+            movieDurationMs: Long,
+        ): List<EmbeddedChapter>? {
+            var sttsBox: BoxHeader? = null
+            var stscBox: BoxHeader? = null
+            var stszBox: BoxHeader? = null
+            var stcoBox: BoxHeader? = null
+            var co64Box: BoxHeader? = null
+
+            forEachChildBox(channel, stbl.payloadStart, stbl.boxEnd, depth = 5) { child ->
+                when (child.type) {
+                    BOX_STTS -> if (sttsBox == null) sttsBox = child
+                    BOX_STSC -> if (stscBox == null) stscBox = child
+                    BOX_STSZ -> if (stszBox == null) stszBox = child
+                    BOX_STCO -> if (stcoBox == null) stcoBox = child
+                    BOX_CO64 -> if (co64Box == null) co64Box = child
+                }
+            }
+
+            val sttsDurations = sttsBox?.let { parseStts(channel, it) } ?: return null
+            val stszSizes = stszBox?.let { parseStsz(channel, it) } ?: return null
+            val stscEntries = stscBox?.let { parseStsc(channel, it) } ?: return null
+            val chunkOffsets = when {
+                co64Box != null -> parseCo64(channel, co64Box!!)
+                stcoBox != null -> parseStco(channel, stcoBox!!)
+                else -> null
+            } ?: return null
+
+            val totalSamples = minOf(sttsDurations.size, stszSizes.size, MAX_CHAPTERS)
+            if (totalSamples < 2 || chunkOffsets.isEmpty() || stscEntries.isEmpty()) return null
+
+            val sampleOffsets = LongArray(totalSamples) { -1L }
+            var sampleIdx = 0
+            var stscIdx = 0
+            for (chunkIndex1Based in 1..chunkOffsets.size) {
+                if (sampleIdx >= totalSamples) break
+                while (stscIdx + 1 < stscEntries.size && stscEntries[stscIdx + 1].firstChunk <= chunkIndex1Based) {
+                    stscIdx++
+                }
+                if (stscEntries[stscIdx].firstChunk > chunkIndex1Based) continue
+                val samplesInChunk = stscEntries[stscIdx].samplesPerChunk
+                if (samplesInChunk <= 0L) continue
+                var offset = chunkOffsets[chunkIndex1Based - 1]
+                if (offset < 0L) return null
+                var k = 0L
+                while (k < samplesInChunk && sampleIdx < totalSamples) {
+                    val sampleSize = stszSizes[sampleIdx]
+                    if (sampleSize < 0L || offset > fileSize || sampleSize > fileSize - offset) {
+                        sampleOffsets[sampleIdx] = -1L
+                        offset = fileSize
+                    } else {
+                        sampleOffsets[sampleIdx] = offset
+                        offset += sampleSize
+                    }
+                    sampleIdx++
+                    k++
+                }
+            }
+
+            val initialDelayMs = parseElstInitialDelayMs(channel, track.edtsBox, movieTimescale)
+            val chapters = ArrayList<EmbeddedChapter>(totalSamples)
+            var currentTicks = 0L
+            for (i in 0 until totalSamples) {
+                val durTicks = sttsDurations[i]
+                val startMs = initialDelayMs + scaleToMs(currentTicks, track.mdhdTimescale)
+                currentTicks += durTicks
+                var endMs = initialDelayMs + scaleToMs(currentTicks, track.mdhdTimescale)
+                if (i == totalSamples - 1 && durTicks == 0L && movieDurationMs > startMs) {
+                    endMs = movieDurationMs
+                }
+                if (endMs - startMs < MIN_CHAPTER_MS) continue
+                val offset = sampleOffsets[i]
+                val size = stszSizes[i]
+                val title = if (offset >= 0L && size >= 2L) {
+                    readQuickTimeTextSample(channel, fileSize, offset, size)
+                } else {
+                    null
+                }
+                chapters += EmbeddedChapter(
+                    title = title,
+                    startMs = startMs,
+                    endMs = endMs,
+                )
+            }
+            return chapters.takeIf { it.size >= 2 }
+        }
+
+        private fun parseStts(channel: FileChannel, box: BoxHeader): List<Long>? {
+            val size = box.payloadSize
+            if (size < 8L || size > MAX_ATOM_READ_BYTES) return null
+            val data = ByteArray(size.toInt())
+            if (!readFully(channel, box.payloadStart, data)) return null
+            val entryCount = readUInt32(data, 4)
+            if (entryCount <= 0L || entryCount > (data.size - 8) / 8) return null
+            val durations = ArrayList<Long>()
+            var pos = 8
+            for (i in 0 until entryCount.toInt()) {
+                val count = readUInt32(data, pos)
+                val delta = readUInt32(data, pos + 4)
+                pos += 8
+                val toAdd = minOf(count, (MAX_CHAPTERS - durations.size).toLong())
+                for (j in 0 until toAdd.toInt()) {
+                    durations += delta
+                }
+                if (durations.size >= MAX_CHAPTERS) break
+            }
+            return durations
+        }
+
+        private fun parseStsc(channel: FileChannel, box: BoxHeader): List<StscEntry>? {
+            val size = box.payloadSize
+            if (size < 8L || size > MAX_ATOM_READ_BYTES) return null
+            val data = ByteArray(size.toInt())
+            if (!readFully(channel, box.payloadStart, data)) return null
+            val entryCount = readUInt32(data, 4)
+            if (entryCount <= 0L || entryCount > (data.size - 8) / 12) return null
+            val capped = minOf(entryCount, MAX_CHAPTERS.toLong()).toInt()
+            val entries = ArrayList<StscEntry>(capped)
+            var pos = 8
+            for (i in 0 until capped) {
+                val firstChunk = readUInt32(data, pos)
+                val samplesPerChunk = readUInt32(data, pos + 4)
+                pos += 12
+                if (firstChunk <= 0L) continue
+                entries += StscEntry(firstChunk, samplesPerChunk)
+            }
+            return entries.takeIf { it.isNotEmpty() }?.sortedBy { it.firstChunk }
+        }
+
+        private fun parseStsz(channel: FileChannel, box: BoxHeader): LongArray? {
+            val size = box.payloadSize
+            if (size < 12L || size > MAX_ATOM_READ_BYTES) return null
+            val data = ByteArray(size.toInt())
+            if (!readFully(channel, box.payloadStart, data)) return null
+            val defaultSize = readUInt32(data, 4)
+            val sampleCount = readUInt32(data, 8)
+            if (sampleCount <= 0L) return null
+            val capped = minOf(sampleCount, MAX_CHAPTERS.toLong()).toInt()
+            if (defaultSize > 0L) {
+                return LongArray(capped) { defaultSize }
+            }
+            if ((data.size - 12) / 4 < capped) return null
+            return LongArray(capped) { i -> readUInt32(data, 12 + i * 4) }
+        }
+
+        private fun parseStco(channel: FileChannel, box: BoxHeader): LongArray? {
+            val size = box.payloadSize
+            if (size < 8L || size > MAX_ATOM_READ_BYTES) return null
+            val data = ByteArray(size.toInt())
+            if (!readFully(channel, box.payloadStart, data)) return null
+            val entryCount = readUInt32(data, 4)
+            if (entryCount <= 0L || entryCount > (data.size - 8) / 4) return null
+            val capped = minOf(entryCount, MAX_CHAPTERS.toLong()).toInt()
+            return LongArray(capped) { i -> readUInt32(data, 8 + i * 4) }
+        }
+
+        private fun parseCo64(channel: FileChannel, box: BoxHeader): LongArray? {
+            val size = box.payloadSize
+            if (size < 8L || size > MAX_ATOM_READ_BYTES) return null
+            val data = ByteArray(size.toInt())
+            if (!readFully(channel, box.payloadStart, data)) return null
+            val entryCount = readUInt32(data, 4)
+            if (entryCount <= 0L || entryCount > (data.size - 8) / 8) return null
+            val capped = minOf(entryCount, MAX_CHAPTERS.toLong()).toInt()
+            return LongArray(capped) { i -> readInt64(data, 8 + i * 8) }
+        }
+
+        private fun readQuickTimeTextSample(
+            channel: FileChannel,
+            fileSize: Long,
+            offset: Long,
+            sampleSize: Long,
+        ): String? {
+            if (offset < 0L || sampleSize < 2L || offset > fileSize) return null
+            val readLen = minOf(sampleSize, fileSize - offset, MAX_TEXT_SAMPLE_BYTES.toLong()).toInt()
+            if (readLen < 2) return null
+            val buf = ByteArray(readLen)
+            if (!readFully(channel, offset, buf)) return null
+            val textLen = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)
+            val avail = minOf(textLen, readLen - 2)
+            if (avail <= 0) return null
+            return decodeQuickTimeText(buf, 2, avail)
+        }
+
+        private fun decodeQuickTimeText(buf: ByteArray, offset: Int, length: Int): String? {
+            return when {
+                length >= 2 && buf[offset] == 0xFE.toByte() && buf[offset + 1] == 0xFF.toByte() ->
+                    decodeTitleBytes(buf, offset + 2, length - 2, Charsets.UTF_16BE)
+                length >= 2 && buf[offset] == 0xFF.toByte() && buf[offset + 1] == 0xFE.toByte() ->
+                    decodeTitleBytes(buf, offset + 2, length - 2, Charsets.UTF_16LE)
+                length >= 3 &&
+                    buf[offset] == 0xEF.toByte() &&
+                    buf[offset + 1] == 0xBB.toByte() &&
+                    buf[offset + 2] == 0xBF.toByte() ->
+                    decodeTitleBytes(buf, offset + 3, length - 3, Charsets.UTF_8)
+                else ->
+                    decodeTitleBytes(buf, offset, length, Charsets.UTF_8)
+            }
+        }
+
+        private fun decodeTitleBytes(buf: ByteArray, offset: Int, length: Int, charset: Charset): String? {
+            if (length <= 0) return null
+            val raw = String(buf, offset, length, charset)
+            val cleaned = raw.trimEnd('\u0000').trim()
+            if (cleaned.isEmpty()) return null
+            return if (cleaned.length > MAX_TITLE_CHARS) cleaned.substring(0, MAX_TITLE_CHARS) else cleaned
+        }
+
+        private inline fun forEachChildBox(
+            channel: FileChannel,
+            start: Long,
+            end: Long,
+            depth: Int,
+            block: (BoxHeader) -> Unit,
+        ) {
+            if (depth > MAX_BOX_DEPTH || start < 0L || start >= end) return
+            var pos = start
+            var count = 0
+            while (pos < end && count < MAX_BOXES_PER_CONTAINER) {
+                val box = readBoxHeader(channel, pos, end) ?: break
+                count++
+                block(box)
+                if (box.boxEnd <= pos) break
+                pos = box.boxEnd
+            }
+        }
+
+        private fun readBoxHeader(channel: FileChannel, pos: Long, parentEnd: Long): BoxHeader? {
+            if (pos < 0L || parentEnd - pos < 8L) return null
+            val hdr = ByteArray(8)
+            if (!readFully(channel, pos, hdr)) return null
+            val size32 = readUInt32(hdr, 0)
+            val type = readInt32(hdr, 4)
+            val headerLen: Long
+            val boxSize: Long
+            when (size32) {
+                0L -> {
+                    headerLen = 8L
+                    boxSize = parentEnd - pos
+                }
+                1L -> {
+                    if (parentEnd - pos < 16L) return null
+                    val ext = ByteArray(8)
+                    if (!readFully(channel, pos + 8L, ext)) return null
+                    val size64 = readInt64(ext, 0)
+                    if (size64 < 16L) return null
+                    headerLen = 16L
+                    boxSize = size64
+                }
+                in 2L..7L -> return null
+                else -> {
+                    headerLen = 8L
+                    boxSize = size32
+                }
+            }
+            if (boxSize < headerLen || boxSize > parentEnd - pos) return null
+            return BoxHeader(
+                type = type,
+                boxStart = pos,
+                payloadStart = pos + headerLen,
+                boxEnd = pos + boxSize,
+            )
+        }
+
+        private fun readFully(channel: FileChannel, position: Long, target: ByteArray): Boolean {
+            if (position < 0L) return false
+            val bb = ByteBuffer.wrap(target)
+            var pos = position
+            while (bb.hasRemaining()) {
+                val read = channel.read(bb, pos)
+                if (read <= 0) return false
+                pos += read
+            }
+            return true
+        }
+
+        private fun scaleToMs(ticks: Long, timescale: Long): Long {
+            if (ticks <= 0L || timescale <= 0L) return 0L
+            val seconds = ticks / timescale
+            val remainder = ticks % timescale
+            return seconds * 1_000L + (remainder * 1_000L) / timescale
+        }
+
+        private fun readInt32(b: ByteArray, offset: Int): Int =
+            ((b[offset].toInt() and 0xFF) shl 24) or
+                ((b[offset + 1].toInt() and 0xFF) shl 16) or
+                ((b[offset + 2].toInt() and 0xFF) shl 8) or
+                (b[offset + 3].toInt() and 0xFF)
+
+        private fun readUInt32(b: ByteArray, offset: Int): Long =
+            readInt32(b, offset).toLong() and 0xFFFF_FFFFL
+
+        private fun readInt64(b: ByteArray, offset: Int): Long =
+            ((b[offset].toLong() and 0xFFL) shl 56) or
+                ((b[offset + 1].toLong() and 0xFFL) shl 48) or
+                ((b[offset + 2].toLong() and 0xFFL) shl 40) or
+                ((b[offset + 3].toLong() and 0xFFL) shl 32) or
+                ((b[offset + 4].toLong() and 0xFFL) shl 24) or
+                ((b[offset + 5].toLong() and 0xFFL) shl 16) or
+                ((b[offset + 6].toLong() and 0xFFL) shl 8) or
+                (b[offset + 7].toLong() and 0xFFL)
+
+        private fun fourCc(code: String): Int {
+            require(code.length == 4)
+            return ((code[0].code and 0xFF) shl 24) or
+                ((code[1].code and 0xFF) shl 16) or
+                ((code[2].code and 0xFF) shl 8) or
+                (code[3].code and 0xFF)
+        }
     }
 }

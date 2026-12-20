@@ -1,7 +1,10 @@
 package com.tingxia.app.music.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,20 +16,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,14 +40,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.tingxia.app.music.model.MusicLinks
 import com.tingxia.app.ui.components.EmptyState
 import com.tingxia.app.ui.components.TxSearchField
+import com.tingxia.app.ui.designsystem.rememberBottomBarClearance
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import com.tingxia.app.ui.components.AppIcons
 
 private val hotSearchTerms = listOf(
     "周杰伦",
@@ -62,33 +70,99 @@ private val hotSearchTerms = listOf(
 @Composable
 internal fun MusicSearchPanel(
     viewModel: MusicViewModel,
-    onOpenImportLink: () -> Unit = viewModel::openImport,
+    onOpenPlugins: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.search.state.collectAsStateWithLifecycle()
+    val sources by viewModel.searchSources.collectAsStateWithLifecycle()
+    val selectedSource by viewModel.selectedSource.collectAsStateWithLifecycle()
+    val builtin by viewModel.builtinSources.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf(state.query) }
     val keyboard = LocalSoftwareKeyboardController.current
-    val detectedLink = remember(query) {
-        query.takeIf { it.isNotBlank() }?.let { MusicLinks.parse(it) }
-    }
-
     val submit: (String) -> Unit = { target ->
         val raw = target.trim()
         keyboard?.hide()
-        if (MusicLinks.parse(raw) != null) {
-            viewModel.editLink(raw)
-            viewModel.parse()
-        } else {
-            val cleaned = raw.take(100)
-            query = cleaned
-            viewModel.search.submit(cleaned)
-        }
+        query = raw.take(100)
+        viewModel.search.submit(query)
     }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = 8.dp,
+            bottom = rememberBottomBarClearance(24.dp),
+        ),
     ) {
+        item(key = "builtin_sources") {
+            if (builtin.installing) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("正在安装内置音乐源 · ${builtin.done}/${builtin.total}", style = MaterialTheme.typography.bodySmall)
+            }
+            builtin.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error)
+                Button(
+                    onClick = viewModel::retryBuiltinSources,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                ) { Text("重试安装音乐源") }
+            }
+            if (sources.isEmpty() && !builtin.installing) Text("暂无启用的音乐源，请在管理插件中启用来源。")
+        }
+        item(key = "music_sources") {
+            Row(
+                modifier = Modifier.padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LazyRow(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(sources, key = { it.id }) { source ->
+                        val selected = source.id == selectedSource
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Tab,
+                                    onClick = { viewModel.selectSource(source.id) },
+                                )
+                                .padding(vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = source.label,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                },
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.background.copy(alpha = 0f),
+                                    ),
+                            )
+                        }
+                    }
+                }
+                androidx.compose.material3.TextButton(onClick = onOpenPlugins) { Text("管理插件") }
+            }
+        }
         item(key = "online_search_bar") {
             TxSearchField(
                 value = query,
@@ -105,47 +179,6 @@ internal fun MusicSearchPanel(
                     .fillMaxWidth()
                     .padding(bottom = 14.dp),
             )
-        }
-
-        if (detectedLink != null) {
-            item(key = "detected_link_action") {
-                Surface(
-                    onClick = { submit(query) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Default.Link,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "从 ${detectedLink.platform.label} 链接添加",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
         }
 
         if (!state.searched) {
@@ -205,38 +238,6 @@ internal fun MusicSearchPanel(
                         }
                     }
 
-                    HorizontalDivider(
-                        modifier = Modifier.padding(top = 6.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenImportLink)
-                            .padding(vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Default.Link,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "通过 B 站链接添加",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
                 }
             }
         } else if (state.items.isNotEmpty()) {
@@ -262,7 +263,7 @@ internal fun MusicSearchPanel(
             }
         }
 
-        itemsIndexed(state.items, key = { _, item -> item.videoId }) { index, item ->
+        itemsIndexed(state.items, key = { _, item -> item.stableId }) { index, item ->
             if (index > 0) {
                 HorizontalDivider(
                     modifier = Modifier.padding(start = 68.dp),
@@ -274,11 +275,13 @@ internal fun MusicSearchPanel(
                 item = item,
                 active = false,
                 durationBadgeOnArt = true,
+                showQualityLabel = true,
+                qualityLoading = item.stableId in state.qualityLoading,
                 onPlay = { viewModel.previewResult(item) },
             ) {
                 IconButton(onClick = { viewModel.previewResult(item) }) {
                     Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = "查看曲目",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
@@ -334,8 +337,17 @@ internal fun MusicSearchPanel(
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = viewModel.search::retry) {
-                            Text("重试")
+                        Button(
+                            onClick = viewModel.search::retry,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.12f),
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text("重试", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -345,28 +357,23 @@ internal fun MusicSearchPanel(
         if (state.searched && !state.loading && state.error == null && state.items.isEmpty()) {
             item(key = "search_empty") {
                 EmptyState(
-                    icon = Icons.Default.Search,
+                    icon = AppIcons.Search,
                     title = "没有找到相关结果",
-                    body = "换个关键词，或直接粘贴视频链接添加。",
-                    action = {
-                        OutlinedButton(
-                            onClick = onOpenImportLink,
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("粘贴视频链接")
-                        }
-                    },
+                    body = "换个关键词或音乐来源试试。",
                 )
             }
         }
 
         if (state.nextPage != null && !state.loading && state.error == null) {
             item(key = "search_more") {
-                FilledTonalButton(
+                Button(
                     onClick = viewModel.search::more,
                     shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 12.dp),
