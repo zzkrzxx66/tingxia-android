@@ -1,5 +1,10 @@
 package com.tingxia.app.ui.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,12 +17,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,8 +57,6 @@ import com.tingxia.app.ui.components.formatDuration
 import com.tingxia.app.ui.components.rememberReadAlongRanges
 import com.tingxia.app.ui.designsystem.TxProgressBar
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
-import androidx.compose.material.icons.rounded.Forward30
-import androidx.compose.material.icons.rounded.Replay30
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.TextDecrease
@@ -80,15 +87,16 @@ fun PlayerTextPage(
     fontSize: Float = 17f,
     onFontSizeChange: (Float) -> Unit = {},
     onRetry: () -> Unit = {},
-    accent: Color = Color(0xFFE7D3A3),
+    speed: Float = 1f,
+    seekBackwardSeconds: Int = SeekOffsets.DEFAULT_BACKWARD_SECONDS,
+    seekForwardSeconds: Int = SeekOffsets.DEFAULT_FORWARD_SECONDS,
 ) {
     val isDark = LocalAppDarkTheme.current
     val primaryInk = if (isDark) Color(0xFFF4F5F7) else Color(0xFF111214)
     val secondaryInk = if (isDark) Color(0xFF9EA4B0) else Color(0xFF6B717D)
     val tertiaryInk = if (isDark) Color(0xFF6E7480) else Color(0xFF9CA2AE)
     val trackBg = if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF111214).copy(alpha = 0.10f)
-    // High-contrast highlight ink: crisp studio ink in Light Mode, bright luminous ink in Dark Mode.
-    val highlightInk = if (isDark) primaryInk else primaryInk
+    val highlightInk = primaryInk
 
     var follow by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
@@ -141,7 +149,7 @@ fun PlayerTextPage(
             if (synced) {
                 IconButton(onClick = { follow = !follow }) {
                     Icon(
-                        if (follow) AppIcons.LocateCurrent else AppIcons.LocateCurrent,
+                        AppIcons.LocateCurrent,
                         contentDescription = stringResource(
                             if (follow) R.string.chapter_text_following else R.string.chapter_text_follow,
                         ),
@@ -225,6 +233,49 @@ fun PlayerTextPage(
                     },
                 )
             }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !follow && synced && activeSentence >= 0 && !loading && error == null &&
+                    timeline?.paragraphs?.isNotEmpty() == true,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 18.dp, bottom = 14.dp),
+            ) {
+                val pillBg = if (isDark) Color(0xE622252E) else Color(0xEB111214)
+                val pillFg = Color(0xFFF6F7FA)
+                Surface(
+                    onClick = { follow = true },
+                    shape = CircleShape,
+                    color = pillBg,
+                    contentColor = pillFg,
+                    border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
+                    shadowElevation = 4.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.LocateCurrent,
+                            contentDescription = null,
+                            tint = pillFg,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "回到当前句",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = pillFg,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
 
         // Thumb-free slim progress bar + tabular timestamps
@@ -257,8 +308,10 @@ fun PlayerTextPage(
                     color = tertiaryInk,
                     maxLines = 1,
                 )
+                val effectiveSpeed = speed.coerceAtLeast(0.25f)
+                val remainingMs = ((durationMs - playbackPositionMs).coerceAtLeast(0L) / effectiveSpeed).toLong()
                 Text(
-                    if (durationMs > 0L) "-${formatDuration((durationMs - playbackPositionMs).coerceAtLeast(0L))}" else "--:--",
+                    if (durationMs > 0L) "-${formatDuration(remainingMs)}" else "--:--",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.5.sp,
                         fontFeatureSettings = "tnum",
@@ -285,12 +338,15 @@ fun PlayerTextPage(
                     modifier = Modifier.size(22.dp),
                 )
             }
-            IconButton(onClick = { onSeekBy(-SeekOffsets.LONG_MS) }, modifier = Modifier.size(44.dp)) {
-                Icon(
-                    Icons.Rounded.Replay30,
-                    contentDescription = stringResource(R.string.rewind_30_seconds),
+            IconButton(
+                onClick = { onSeekBy(-seekBackwardSeconds * 1_000L) },
+                modifier = Modifier.size(48.dp),
+            ) {
+                SeekStepGlyph(
+                    seconds = seekBackwardSeconds,
+                    forward = false,
                     tint = primaryInk,
-                    modifier = Modifier.size(25.dp),
+                    contentDescription = "后退 $seekBackwardSeconds 秒",
                 )
             }
             IconButton(onClick = onToggle, modifier = Modifier.size(54.dp)) {
@@ -300,12 +356,15 @@ fun PlayerTextPage(
                     size = 34.dp,
                 )
             }
-            IconButton(onClick = { onSeekBy(SeekOffsets.LONG_MS) }, modifier = Modifier.size(44.dp)) {
-                Icon(
-                    Icons.Rounded.Forward30,
-                    contentDescription = stringResource(R.string.forward_30_seconds),
+            IconButton(
+                onClick = { onSeekBy(seekForwardSeconds * 1_000L) },
+                modifier = Modifier.size(48.dp),
+            ) {
+                SeekStepGlyph(
+                    seconds = seekForwardSeconds,
+                    forward = true,
                     tint = primaryInk,
-                    modifier = Modifier.size(25.dp),
+                    contentDescription = "前进 $seekForwardSeconds 秒",
                 )
             }
             IconButton(onClick = onNext, modifier = Modifier.size(42.dp)) {

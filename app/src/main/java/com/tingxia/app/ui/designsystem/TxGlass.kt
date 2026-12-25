@@ -849,6 +849,7 @@ fun TxModalSheet(
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     containerColor: Color = txSheetSurfaceColor(),
     showDragHandle: Boolean = true,
+    shouldDismissOnBackPress: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -863,6 +864,7 @@ fun TxModalSheet(
             contentColor = contentColorFor(containerColor),
             tonalElevation = 0.dp,
             scrimColor = Color.Black.copy(alpha = if (isDark) 0.52f else 0.38f),
+            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = shouldDismissOnBackPress),
             dragHandle = if (showDragHandle) {
                 {
                     Box(

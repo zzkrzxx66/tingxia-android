@@ -133,7 +133,7 @@ fun BooksShelfTabScreen(
                     )
                 }
             }
-            if (books.isNotEmpty() || shelfSearchOpen || shelfQuery.isNotBlank()) {
+            if (books.isNotEmpty() || shelfFilter != ShelfFilter.ALL || shelfSearchOpen || shelfQuery.isNotBlank()) {
                 IconButton(onClick = {
                     shelfSearchOpen = !shelfSearchOpen
                     if (!shelfSearchOpen) shelfViewModel.setQuery("")
@@ -352,6 +352,7 @@ fun BookStoreTabScreen(
                     onOpenBook = onOpenBook,
                     embedded = true,
                     viewModel = shelfViewModel,
+                    active = pagerState.currentPage == 1,
                     externalSearchOpen = fqSearchOpen,
                     onExternalSearchOpenChange = { fqSearchOpen = it },
                 )

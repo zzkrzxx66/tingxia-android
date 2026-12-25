@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -18,11 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -31,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.tingxia.app.R
 import com.tingxia.app.data.remote.FqChapterTimeline
 import com.tingxia.app.ui.designsystem.TxModalSheet
+import com.tingxia.app.ui.designsystem.TxSheetCloseButton
 import androidx.compose.material.icons.rounded.TextDecrease
 import androidx.compose.material.icons.rounded.TextIncrease
 
@@ -60,6 +57,7 @@ fun ChapterReadAlongSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -95,6 +93,10 @@ fun ChapterReadAlongSheet(
                         contentDescription = stringResource(R.string.chapter_text_font_larger),
                     )
                 }
+                TxSheetCloseButton(
+                    onClick = onDismiss,
+                    contentDescription = stringResource(R.string.cancel),
+                )
             }
             if (timeline?.synced == true && onSeek != null) {
                 Text(
@@ -135,7 +137,7 @@ fun ChapterReadAlongSheet(
                     fontSize = fontSize,
                     modifier = Modifier.heightIn(max = 560.dp),
                     listState = listState,
-                    onTapSentence = if (onSeek == null || timeline.sentences.isEmpty()) {
+                    onTapSentence = if (onSeek == null || !timeline.synced || timeline.sentences.isEmpty()) {
                         null
                     } else {
                         { index -> timeline.sentences.getOrNull(index)?.let { onSeek(it.startMs) } }

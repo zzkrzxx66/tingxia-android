@@ -251,4 +251,90 @@ class ChapterMatcherTest {
         assertTrue(result.added.isEmpty())
         assertTrue(result.removed.isEmpty())
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rescanPlanner_rejectsAcceptedWeakWithWrongScannedFile() {
+        val old = listOf(
+            ch(1, "a.mp3", path = "old/a.mp3", size = 0, duration = 0),
+            ch(2, "b.mp3", path = "old/b.mp3", size = 0, duration = 0),
+        )
+        val scA = sc("a.mp3", "u2", path = "new/a.mp3", size = 0, duration = 0, index = 0)
+        val scB = sc("b.mp3", "u3", path = "new/b.mp3", size = 0, duration = 0, index = 1)
+        // Trying to confirm old chapter 1 with scB instead of its matched candidate scA must fail.
+        RescanPlanner.plan(1L, old, listOf(scA, scB), acceptedWeak = mapOf(1L to scB))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rescanPlanner_rejectsAcceptedWeakForNonWeakChapter() {
+        val old = listOf(ch(1, "a.mp3", uri = "u1"))
+        val neu = listOf(sc("a.mp3", uri = "u1"))
+        RescanPlanner.plan(1L, old, neu, acceptedWeak = mapOf(1L to neu.first()))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rescanPlanner_rejectsSimultaneousAcceptAndRejectWeak() {
+        val old = listOf(ch(1, "a.mp3", path = "old/a.mp3", size = 0, duration = 0))
+        val scA = sc("a.mp3", "u2", path = "new/a.mp3", size = 0, duration = 0)
+        RescanPlanner.plan(
+            1L,
+            old,
+            listOf(scA),
+            acceptedWeak = mapOf(1L to scA),
+            rejectedWeak = setOf(1L),
+        )
+    }
+
+    @Test(timeout = 5_000)
+    fun rescanPlanner_handlesLargeRemovedSetInLinearTime() {
+        val count = 2_000
+        val old = (1..count).map { index ->
+            ch(
+                id = index.toLong(),
+                fileName = "removed_%04d.mp3".format(index),
+                uri = "content://doc/old/$index",
+                size = 5_000L + index,
+                duration = 30_000L + index,
+            )
+        }
+        val scanned = listOf(
+            sc(
+                fileName = "fresh_0001.mp3",
+                uri = "content://doc/new/1",
+                size = 999_999L,
+                duration = 999_000L,
+                index = 0,
+            ),
+        )
+        val plan = RescanPlanner.plan(1L, old, scanned)
+        assertEquals(count, plan.removed.size)
+        assertEquals(1, plan.added.size)
+        assertEquals(count, plan.changes.count { it is RescanPlanner.ChapterChange.Removed })
+    }
+
+    @Test
+    fun rescanPlanner_restoresDisplacedWeakMatchToAddedWhenAmbiguousClaimsOldChapter() {
+        // Both old chapters share normalized relativePath "same/shared.mp3", so scAmb is ambiguous [1, 2];
+        // old chapter 1 also uniquely matches scWeak by fileName "only1.mp3" (weak match).
+        val old = listOf(
+            ch(1, "only1.mp3", path = "same/shared.mp3", size = 0, duration = 0),
+            ch(2, "only2.mp3", path = "same/shared.mp3", size = 0, duration = 0),
+        )
+        val scAmb = sc("new.mp3", uri = "uAmb", path = "same/shared.mp3", size = 0, duration = 0, index = 0)
+        val scWeak = sc("only1.mp3", uri = "uWeak", path = "moved/only1.mp3", size = 0, duration = 0, index = 1)
+
+        val preview = RescanPlanner.plan(1L, old, listOf(scAmb, scWeak))
+        assertEquals(1, preview.ambiguousCount)
+        assertEquals(setOf(1L), preview.weakMatches.keys)
+
+        // User assigns scAmb to old chapter 1, displacing scWeak -> scWeak must appear in added.
+        val resolved = RescanPlanner.plan(
+            bookId = 1L,
+            existing = old,
+            scanned = listOf(scAmb, scWeak),
+            acceptedAmbiguous = mapOf(ChapterIdentity.scannedKey(scAmb) to 1L),
+        )
+        assertEquals(scAmb, resolved.autoMatches[1L])
+        assertTrue(resolved.weakMatches.isEmpty())
+        assertEquals(listOf("uWeak"), resolved.added.map { it.uri })
+    }
 }

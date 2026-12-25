@@ -111,6 +111,7 @@ fun XimalayaAccountScreen(
 ) {
     val accountsState by viewModel.accountsState.collectAsStateWithLifecycle()
     val avatars by viewModel.avatars.collectAsStateWithLifecycle()
+    val autoClaimStatus by viewModel.autoClaimStatus.collectAsStateWithLifecycle()
     val historySync by viewModel.historySyncEnabled.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
@@ -138,6 +139,7 @@ fun XimalayaAccountScreen(
         when (page) {
             XmlyAccountPage.PHONE_LOGIN -> {
                 viewModel.resetPhoneForm()
+                recoveryIdentity = null
                 page = XmlyAccountPage.LIST
             }
             XmlyAccountPage.IMPORT -> {
@@ -165,13 +167,20 @@ fun XimalayaAccountScreen(
             XmlyAccountPage.LIST -> AccountListContent(
                 state = accountsState,
                 avatars = avatars,
+                autoClaimStatus = autoClaimStatus,
                 historySync = historySync,
                 busy = busy,
                 error = error,
                 onBack = onBack,
                 onHistorySyncChange = viewModel::setHistorySyncEnabled,
                 onPhoneLogin = {
+                    recoveryIdentity = null
                     viewModel.resetPhoneForm()
+                    page = XmlyAccountPage.PHONE_LOGIN
+                },
+                onRecoverByPhone = { identity ->
+                    recoveryIdentity = identity
+                    viewModel.resetPhoneForm(recoveryIdentity = identity)
                     page = XmlyAccountPage.PHONE_LOGIN
                 },
                 onImport = {
@@ -195,12 +204,14 @@ fun XimalayaAccountScreen(
             XmlyAccountPage.PHONE_LOGIN -> PhoneLoginContent(
                 viewModel = viewModel,
                 hasAccounts = (accountsState as? AccountsState.Ready)?.accounts?.isNotEmpty() == true,
+                recoveryIdentity = recoveryIdentity,
                 busy = busy,
                 error = error,
                 onBack = goBackToList,
                 onSwitchToImport = {
+                    val targetRecovery = recoveryIdentity
                     viewModel.resetPhoneForm()
-                    recoveryIdentity = null
+                    recoveryIdentity = targetRecovery
                     viewModel.resetImportForm()
                     page = XmlyAccountPage.IMPORT
                 },
@@ -229,12 +240,14 @@ fun XimalayaAccountScreen(
 private fun AccountListContent(
     state: AccountsState,
     avatars: Map<String, String>,
+    autoClaimStatus: AutoClaimRuntimeStatus,
     historySync: Boolean,
     busy: Boolean,
     error: String?,
     onBack: () -> Unit,
     onHistorySyncChange: (Boolean) -> Unit,
     onPhoneLogin: () -> Unit,
+    onRecoverByPhone: (String) -> Unit,
     onImport: () -> Unit,
     onReimport: (String) -> Unit,
     onPrimary: (String) -> Unit,
@@ -412,6 +425,7 @@ private fun AccountListContent(
                                         RewardConfirmKind.CLAIM_ONCE to primaryAccount
                                     }
                                 },
+                                onRecoverByPhone = { onRecoverByPhone(primaryAccount.identity) },
                                 onReimport = { onReimport(primaryAccount.identity) },
                                 onMore = { actionTarget = primaryAccount },
                             )
@@ -441,12 +455,29 @@ private fun AccountListContent(
                             }
                             if (accounts.isNotEmpty()) {
                                 item { shape ->
+                                    val nowMs = System.currentTimeMillis()
+                                    val autoClaimSupporting = when {
+                                        !state.autoClaim ->
+                                            "仅对当前主账号生效：低于 2 小时后台温和补领，过 0 点续播自动抢救（遇拒领立即暂停）"
+                                        autoClaimStatus.claiming ->
+                                            "正在后台温和补领听时（分次随机间隔以降低风控风险）…"
+                                        primaryAccount?.expired == true ->
+                                            "主账号登录已过期，重新登录后将继续自动补领"
+                                        primaryAccount?.rewardPaused == true ->
+                                            "主账号此前领取遇拒或异常已暂停，请在下方确认并恢复"
+                                        autoClaimStatus.noGrowthBackoffUntilMs > nowMs ->
+                                            "本轮余额未增长（可能已达今日上限），将在跨天或稍后再试"
+                                        (primaryAccount?.quota?.remainingSeconds ?: 0L) >= XimalayaAutoClaimPolicy.LOW_QUOTA_SECONDS ->
+                                            "当前余额充足（≥ 2 小时），低于 2 小时或过 0 点收听时将自动补领"
+                                        else ->
+                                            "已开启：仅对主账号低于 2 小时温和补领，过 0 点收听自动续播"
+                                    }
                                     TxSplicedSettingsRow(
                                         shape = shape,
                                         title = "自动补领听时",
                                         icon = Icons.Outlined.Redeem,
                                         tone = TxSettingsTone.Amber,
-                                        supporting = "听时余额低于 2 小时时自动尝试向喜马拉雅领取补足（若遇拒领将自动暂停）",
+                                        supporting = autoClaimSupporting,
                                         trailing = {
                                             TxSwitch(
                                                 checked = state.autoClaim,
@@ -591,6 +622,15 @@ private fun AccountListContent(
                     }
                     TxSheetDivider()
                     TxSheetActionRow(
+                        icon = Icons.Outlined.PhoneAndroid,
+                        title = if (account.expired) "短信重新登录恢复" else "短信重新登录续期",
+                        onClick = {
+                            actionTarget = null
+                            onRecoverByPhone(account.identity)
+                        },
+                    )
+                    TxSheetDivider()
+                    TxSheetActionRow(
                         icon = Icons.Outlined.Key,
                         title = "重新导入 / 更新凭证",
                         onClick = {
@@ -638,7 +678,7 @@ private fun AccountListContent(
         val (title, body, confirmLabel) = when (kind) {
             RewardConfirmKind.AUTO_CLAIM -> Triple(
                 "开启自动补领听时？",
-                "开启后，当任意已登录账号的剩余听时低于 2 小时时，应用将自动调用喜马拉雅极速版听时福利接口进行补领（单次请求，遇异常或拒领立即暂停）。请确认你知晓并自愿开启。",
+                "开启后，仅对当前主账号生效：当剩余免费听时低于 2 小时或过 0 点收听耗尽时，在后台以随机间隔（2.5–5.5 秒）每轮最多补领 3 次至约 4 小时，避免高频突发与多账号同时请求。余额不再增长将自动退避至跨天，遇拒领或结果未知立即暂停。请确认你知晓并自愿开启。",
                 "确认开启",
             )
             RewardConfirmKind.CLAIM_ONCE -> Triple(
@@ -680,6 +720,7 @@ private fun OpenPrimaryQuotaHero(
     busy: Boolean,
     onRefresh: () -> Unit,
     onClaimOrResume: () -> Unit,
+    onRecoverByPhone: () -> Unit,
     onReimport: () -> Unit,
     onMore: () -> Unit,
 ) {
@@ -770,7 +811,7 @@ private fun OpenPrimaryQuotaHero(
         Spacer(Modifier.height(18.dp))
 
         Text(
-            text = "本月剩余免费听时",
+            text = "剩余免费听时",
             fontSize = 12.5.sp,
             color = scheme.onSurfaceVariant,
         )
@@ -793,7 +834,7 @@ private fun OpenPrimaryQuotaHero(
         Spacer(Modifier.height(8.dp))
         Text(
             text = when {
-                account.expired -> "登录已失效，请重新导入或更新凭证"
+                account.expired -> "登录已失效，请通过短信重新登录或导入凭证恢复"
                 account.rewardPaused -> "听时领取已暂停 · 上次刷新 $checkedAt"
                 else -> "上次刷新：$checkedAt"
             },
@@ -803,27 +844,67 @@ private fun OpenPrimaryQuotaHero(
 
         Spacer(Modifier.height(16.dp))
 
-        Button(
-            onClick = if (account.expired) onReimport else onClaimOrResume,
-            enabled = !busy,
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = scheme.onSurface,
-                contentColor = scheme.surface,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-        ) {
-            Text(
-                text = when {
-                    account.expired -> "重新导入 / 更新凭证"
-                    account.rewardPaused -> "恢复听时领取"
-                    else -> "手动领取今日听时"
-                },
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+        if (account.expired) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = onRecoverByPhone,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = scheme.onSurface,
+                        contentColor = scheme.surface,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                ) {
+                    Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("短信重新登录", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                Surface(
+                    onClick = onReimport,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(10.dp),
+                    color = scheme.surfaceContainerLow,
+                    contentColor = scheme.onSurface.copy(alpha = if (busy) 0.38f else 1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导入凭证恢复", fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                }
+            }
+        } else {
+            Button(
+                onClick = onClaimOrResume,
+                enabled = !busy,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = scheme.onSurface,
+                    contentColor = scheme.surface,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) {
+                Text(
+                    text = if (account.rewardPaused) "恢复听时领取" else "手动领取听时",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }
@@ -987,6 +1068,7 @@ private fun AddAccountActionRow(
 private fun PhoneLoginContent(
     viewModel: XimalayaAccountViewModel,
     hasAccounts: Boolean,
+    recoveryIdentity: String?,
     busy: Boolean,
     error: String?,
     onBack: () -> Unit,
@@ -1007,7 +1089,10 @@ private fun PhoneLoginContent(
             .widthIn(max = TxLayout.ContentWidth)
             .fillMaxSize(),
     ) {
-        TopBarHeader(title = "喜马拉雅手机号登录", onBack = onBack)
+        TopBarHeader(
+            title = if (recoveryIdentity != null) "短信恢复喜马拉雅登录" else "喜马拉雅手机号登录",
+            onBack = onBack,
+        )
         HorizontalDivider(thickness = 0.5.dp, color = scheme.outlineVariant)
         if (busy) {
             LinearProgressIndicator(
@@ -1025,7 +1110,11 @@ private fun PhoneLoginContent(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "输入喜马拉雅账号绑定的手机号，完成官方安全验证后接收短信验证码登录。",
+                text = if (recoveryIdentity != null) {
+                    "输入该过期账号绑定的手机号，验证后将沿用原设备标识原地恢复登录，不产生重复账号。"
+                } else {
+                    "输入喜马拉雅账号绑定的手机号，完成官方安全验证后接收短信验证码登录。"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
             )
@@ -1094,7 +1183,7 @@ private fun PhoneLoginContent(
                 )
             }
 
-            if (hasAccounts) {
+            if (recoveryIdentity == null && hasAccounts) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1127,7 +1216,7 @@ private fun PhoneLoginContent(
 
             if (viewModel.awaitingCode || viewModel.signInPending) {
                 Button(
-                    onClick = viewModel::verifySmsAndLogin,
+                    onClick = { viewModel.verifySmsAndLogin(recoveryIdentity) },
                     enabled = !busy && (viewModel.signInPending || viewModel.smsCode.length >= 4),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1138,7 +1227,13 @@ private fun PhoneLoginContent(
                         .fillMaxWidth()
                         .height(44.dp),
                 ) {
-                    Text(if (viewModel.signInPending) "重试完成登录" else "验证并登录")
+                    Text(
+                        when {
+                            viewModel.signInPending -> "重试完成登录"
+                            recoveryIdentity != null -> "验证并恢复账号"
+                            else -> "验证并登录"
+                        },
+                    )
                 }
             }
 
@@ -1166,7 +1261,7 @@ private fun PhoneLoginContent(
             title = { Text("确认发送验证码") },
             text = { Text("安全验证已通过，是否向尾号 $lastFour 的手机号发送登录短信验证码？") },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmSmsSend) { Text("发送") }
+                TextButton(onClick = { viewModel.confirmSmsSend(recoveryIdentity) }) { Text("发送") }
             },
             dismissButton = {
                 TextButton(onClick = viewModel::cancelSmsSend) { Text("取消") }

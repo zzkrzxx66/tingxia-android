@@ -6,15 +6,14 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,13 +21,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
@@ -50,8 +52,6 @@ import com.tingxia.app.ui.designsystem.TxCheckCircle
 import com.tingxia.app.ui.designsystem.TxMediaHairlineDivider
 import com.tingxia.app.ui.designsystem.TxProgressBar
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.CloudDownload
 import com.tingxia.app.ui.components.AppIcons
 
 /**
@@ -79,9 +79,10 @@ fun ChapterRow(
     onCacheClick: (() -> Unit)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    confirmCacheDelete: Boolean = true,
 ) {
     var confirmDelete by remember(chapter.id) { mutableStateOf(false) }
-    if (confirmDelete) com.tingxia.app.ui.components.DeleteDownloadsDialog(1,
+    if (confirmCacheDelete && confirmDelete) com.tingxia.app.ui.components.DeleteDownloadsDialog(1,
         onConfirm = { confirmDelete = false; onCacheClick?.invoke() }, onDismiss = { confirmDelete = false })
     val dark = LocalAppDarkTheme.current
     val completed = chapter.completionState == 2
@@ -146,15 +147,26 @@ fun ChapterRow(
                 if (showCacheAction && !chapter.remoteItemId.isNullOrBlank() && !selectionMode) {
                     Spacer(Modifier.width(4.dp))
                     if (cacheInProgress) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = accent,
-                        )
+                        Box(
+                            modifier = Modifier.size(48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = accent,
+                            )
+                        }
                     } else {
                         IconButton(
-                            onClick = { if (chapter.isCached) confirmDelete = true else onCacheClick?.invoke() },
-                            modifier = Modifier.size(32.dp),
+                            onClick = {
+                                if (chapter.isCached && confirmCacheDelete) {
+                                    confirmDelete = true
+                                } else {
+                                    onCacheClick?.invoke()
+                                }
+                            },
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 if (chapter.isCached) AppIcons.DownloadDone else AppIcons.Download,
@@ -163,7 +175,7 @@ fun ChapterRow(
                                 ),
                                 tint = if (chapter.isCached) accent
                                 else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
@@ -257,9 +269,12 @@ private fun EqualizerWave(
     animate: Boolean = true,
     color: Color = MaterialTheme.colorScheme.onPrimary,
 ) {
-    val heights = if (animate) {
+    val bar1: State<Float>?
+    val bar2: State<Float>?
+    val bar3: State<Float>?
+    if (animate) {
         val infiniteTransition = rememberInfiniteTransition(label = "equalizer")
-        val bar1 by infiniteTransition.animateFloat(
+        bar1 = infiniteTransition.animateFloat(
             initialValue = 0.25f,
             targetValue = 0.95f,
             animationSpec = infiniteRepeatable(
@@ -268,7 +283,7 @@ private fun EqualizerWave(
             ),
             label = "bar1",
         )
-        val bar2 by infiniteTransition.animateFloat(
+        bar2 = infiniteTransition.animateFloat(
             initialValue = 0.85f,
             targetValue = 0.25f,
             animationSpec = infiniteRepeatable(
@@ -277,7 +292,7 @@ private fun EqualizerWave(
             ),
             label = "bar2",
         )
-        val bar3 by infiniteTransition.animateFloat(
+        bar3 = infiniteTransition.animateFloat(
             initialValue = 0.35f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
@@ -286,22 +301,29 @@ private fun EqualizerWave(
             ),
             label = "bar3",
         )
-        listOf(bar1, bar2, bar3)
     } else {
-        listOf(0.42f, 0.82f, 0.55f)
+        bar1 = null
+        bar2 = null
+        bar3 = null
     }
-    Row(
-        modifier = modifier.size(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        heights.forEach { h ->
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(h)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(color),
+    Canvas(modifier = modifier.size(16.dp)) {
+        val gap = 2.dp.toPx()
+        val barWidth = ((size.width - gap * 2f) / 3f).coerceAtLeast(1f)
+        val radius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+        val values = floatArrayOf(
+            bar1?.value ?: 0.42f,
+            bar2?.value ?: 0.82f,
+            bar3?.value ?: 0.55f,
+        )
+        for (i in 0..2) {
+            val barHeight = (size.height * values[i]).coerceAtLeast(barWidth)
+            val left = i * (barWidth + gap)
+            val top = size.height - barHeight
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(left, top),
+                size = Size(barWidth, barHeight),
+                cornerRadius = radius,
             )
         }
     }

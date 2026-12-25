@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -65,6 +67,9 @@ data class OnlineMetaSyncUiState(
     val loading: Boolean = false,
     val searched: Boolean = false,
     val applying: Boolean = false,
+    val applyingCandidateId: String? = null,
+    val error: String? = null,
+    val isSearchError: Boolean = false,
     val syncCover: Boolean = true,
     val syncChapterTitles: Boolean = true,
     val alignment: ChapterAlignmentState? = null,
@@ -95,7 +100,12 @@ fun OnlineMetaSyncSheet(
     if (!state.visible) return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     TxModalSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp),
+        ) {
             Text(
                 stringResource(R.string.meta_sync_title),
                 style = MaterialTheme.typography.titleLarge,
@@ -146,7 +156,42 @@ fun OnlineMetaSyncSheet(
                     )
                 }
             }
-            if (state.searched && state.candidates.isEmpty() && !state.loading) {
+            state.error?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (
+                            (state.isSearchError || state.candidates.isEmpty()) &&
+                            state.query.isNotBlank() &&
+                            !state.loading &&
+                            !state.applying
+                        ) {
+                            TextButton(onClick = { onSearch(state.query) }) {
+                                Text(stringResource(R.string.retry))
+                            }
+                        }
+                    }
+                }
+            }
+            if (state.searched && state.candidates.isEmpty() && !state.loading && state.error.isNullOrBlank()) {
                 Text(
                     stringResource(R.string.online_empty_hint, state.query),
                     style = MaterialTheme.typography.bodyMedium,
@@ -164,6 +209,7 @@ fun OnlineMetaSyncSheet(
                         candidate = candidate,
                         localChapterCount = localChapterCount,
                         enabled = !state.applying,
+                        isApplying = state.applying && state.applyingCandidateId == candidate.bookId,
                         onApply = { onApply(candidate) },
                     )
                 }
@@ -281,6 +327,13 @@ private fun ChapterAlignmentDialog(
                         modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
                     )
                 }
+                Spacer(Modifier.height(4.dp))
+                TextButton(
+                    onClick = onBookFieldsOnly,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                ) {
+                    Text(stringResource(R.string.meta_sync_mismatch_book_only))
+                }
             }
         },
         confirmButton = {
@@ -289,8 +342,8 @@ private fun ChapterAlignmentDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onBookFieldsOnly) {
-                Text(stringResource(R.string.meta_sync_mismatch_book_only))
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
             }
         },
     )
@@ -301,6 +354,7 @@ private fun MetaCandidateCard(
     candidate: FqSearchBook,
     localChapterCount: Int,
     enabled: Boolean,
+    isApplying: Boolean,
     onApply: () -> Unit,
 ) {
     SectionCard(
@@ -355,9 +409,15 @@ private fun MetaCandidateCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.weight(1f))
-                    if (enabled) {
+                    if (isApplying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp).padding(end = 4.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
                         Button(
                             onClick = onApply,
+                            enabled = enabled,
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.onBackground,
@@ -373,11 +433,6 @@ private fun MetaCandidateCard(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                    } else {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp).padding(end = 4.dp),
-                            strokeWidth = 2.dp,
-                        )
                     }
                 }
             }

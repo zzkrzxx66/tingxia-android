@@ -16,10 +16,17 @@ import com.tingxia.app.data.model.BookSourceType
 import com.tingxia.app.data.remote.FqNovelApi
 import com.tingxia.app.ximalaya.XimalayaSessionManager
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.flow.first
+import io.github.marckuku.listentime.core.model.Page
+import io.github.marckuku.listentime.core.model.Track
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -51,16 +58,21 @@ class OnlineUpdateChecker @Inject constructor(
                 BookSourceType.XIMALAYA -> {
                     val creds = ximalayaSession.primaryCredentials()
                     val detail = ximalayaSession.album.detail(audioBookId)
-                    // Fetch newest episodes first (descending) to catch recent updates in a single page.
-                    val latestPage = ximalayaSession.album.episodePage(
-                        albumId = audioBookId,
-                        page = 1,
-                        ascending = false,
-                        recordDescending = detail.recordDescending,
-                        credentials = creds,
-                    )
-                    if (latestPage.items.isEmpty()) return null
-                    bookRepository.applyXimalayaCoreUpdate(book.id, detail, latestPage.items.reversed(), includePaid = true)
+                    val knownTrackIds = bookRepository.getRemoteItemIds(book.id)
+                    val fetched = collectXimalayaUpdateTracks(
+                        knownTrackIds = knownTrackIds,
+                        maxPages = MAX_XIMALAYA_UPDATE_PAGES,
+                    ) { page ->
+                        ximalayaSession.album.episodePage(
+                            albumId = audioBookId,
+                            page = page,
+                            ascending = false,
+                            recordDescending = detail.recordDescending,
+                            credentials = creds,
+                        )
+                    }
+                    if (fetched.isEmpty()) return null
+                    bookRepository.applyXimalayaCoreUpdate(book.id, detail, fetched.reversed(), includePaid = true)
                 }
                 BookSourceType.FQNOVEL -> {
                     val meta = if (book.isTtsVoice) fqNovelApi.novelMeta(audioBookId) else fqNovelApi.audioMeta(audioBookId)
@@ -90,8 +102,24 @@ class OnlineUpdateChecker @Inject constructor(
         val last = preferences.lastUpdateSweepAt.first()
         if (now < retryAfterMs || (last > 0L && now >= last && now - last < minIntervalMs)) return@withLock emptyList()
         val books = bookRepository.getRemoteBooks().filter { it.remoteFinished != true }
-        val checked = books.map { check(it) }
-        if (checked.all { it?.checked == true }) {
+        val semaphore = Semaphore(SWEEP_CONCURRENCY)
+        val checked = coroutineScope {
+            books.map { book ->
+                async {
+                    semaphore.withPermit {
+                        try {
+                            check(book)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        val succeededCount = checked.count { it?.checked == true }
+        if (shouldAdvanceSweepTimestamp(totalBooks = books.size, succeededCount = succeededCount)) {
             preferences.setLastUpdateSweepAt(System.currentTimeMillis())
             retryAfterMs = 0L
         } else {
@@ -138,6 +166,48 @@ class OnlineUpdateChecker @Inject constructor(
 
     companion object {
         private const val NOTIFICATION_ID = 43
+        private const val SWEEP_CONCURRENCY = 4
+        internal const val MAX_XIMALAYA_UPDATE_PAGES = 10
         const val DEFAULT_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000L
+
+        /**
+         * Pages through descending (newest-first) Ximalaya episode pages until any already-known
+         * track id is encountered, the server has no more pages, or [maxPages] is reached.
+         */
+        internal suspend fun collectXimalayaUpdateTracks(
+            knownTrackIds: Set<String>,
+            maxPages: Int = MAX_XIMALAYA_UPDATE_PAGES,
+            fetchPage: suspend (page: Int) -> Page<Track>,
+        ): List<Track> {
+            val seen = HashSet<String>()
+            val collected = ArrayList<Track>()
+            var page = 1
+            val limit = maxPages.coerceAtLeast(1)
+            while (page <= limit) {
+                val response = fetchPage(page)
+                if (response.items.isEmpty()) break
+                var hitKnown = false
+                var addedOnPage = 0
+                for (track in response.items) {
+                    if (seen.add(track.id)) {
+                        collected += track
+                        addedOnPage++
+                    }
+                    if (track.id in knownTrackIds) {
+                        hitKnown = true
+                    }
+                }
+                if (hitKnown || !response.hasMore || addedOnPage == 0) break
+                page++
+            }
+            return collected
+        }
+
+        /**
+         * Advance the global sweep timestamp when there are no books to check or at least one book
+         * succeeded — a single delisted/404 book must not trap the entire shelf in a 60s retry loop.
+         */
+        internal fun shouldAdvanceSweepTimestamp(totalBooks: Int, succeededCount: Int): Boolean =
+            totalBooks == 0 || succeededCount > 0
     }
 }

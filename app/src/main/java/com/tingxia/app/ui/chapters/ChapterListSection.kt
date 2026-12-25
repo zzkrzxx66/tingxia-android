@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.HorizontalDivider
@@ -90,7 +91,7 @@ fun ChapterToolbar(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f).padding(start = 8.dp),
             )
-            IconButton(onClick = onToggleSearch, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onToggleSearch, modifier = Modifier.size(40.dp)) {
                 Icon(
                     if (controls.searchOpen) Icons.Rounded.Close else AppIcons.Search,
                     contentDescription = stringResource(R.string.chapter_search),
@@ -102,7 +103,7 @@ fun ChapterToolbar(
                     },
                 )
             }
-            IconButton(onClick = onToggleOrder, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onToggleOrder, modifier = Modifier.size(40.dp)) {
                 Icon(
                     AppIcons.SortArrows,
                     contentDescription = stringResource(R.string.chapter_order_toggle),
@@ -115,7 +116,7 @@ fun ChapterToolbar(
                 )
             }
             Box {
-                IconButton(onClick = { filterMenu = true }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { filterMenu = true }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         AppIcons.FilterBars,
                         contentDescription = stringResource(R.string.chapter_filter),
@@ -145,7 +146,7 @@ fun ChapterToolbar(
                     }
                 }
             }
-            IconButton(onClick = onLocateCurrent, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onLocateCurrent, modifier = Modifier.size(40.dp)) {
                 Icon(
                     AppIcons.LocateCurrent,
                     contentDescription = stringResource(R.string.chapter_locate_current),
@@ -176,7 +177,17 @@ fun ChapterToolbar(
         // 选集 strip: jump between 100-chapter blocks instead of scrolling through hundreds of
         // rows. Hidden while narrowed, where blocks would be partial and misleading.
         if (groups.size > 1 && groups.all { it.label != null }) {
+            val groupRowState = rememberLazyListState()
+            LaunchedEffect(activeGroupIndex, groups.size) {
+                if (activeGroupIndex in groups.indices) {
+                    val isVisible = groupRowState.layoutInfo.visibleItemsInfo.any { it.index == activeGroupIndex }
+                    if (!isVisible) {
+                        runCatching { groupRowState.animateScrollToItem(activeGroupIndex) }
+                    }
+                }
+            }
             LazyRow(
+                state = groupRowState,
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 2.dp),
@@ -287,6 +298,7 @@ fun LazyListScope.chapterGroupItems(
     onChapterLongClick: (Chapter) -> Unit,
     onCacheClick: (Chapter) -> Unit,
     rowPadding: PaddingValues = PaddingValues(horizontal = 8.dp),
+    confirmCacheDelete: Boolean = true,
 ) {
     groups.forEach { group ->
         val label = group.label
@@ -334,6 +346,7 @@ fun LazyListScope.chapterGroupItems(
                 onCacheClick = { onCacheClick(chapter) },
                 onClick = { onChapterClick(chapter) },
                 onLongClick = { onChapterLongClick(chapter) },
+                confirmCacheDelete = confirmCacheDelete,
             )
         }
     }

@@ -137,15 +137,53 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import com.tingxia.app.ui.components.AppIcons
 
 /** Stand-in for a timestamp that is not known yet (online chapter still opening). */
 private const val TIME_PLACEHOLDER = "--:--"
+
+internal fun computeScrubPosition(
+    anchorValue: Float,
+    anchorX: Float,
+    currentX: Float,
+    widthPx: Float,
+    durationMs: Float,
+    fineMode: Boolean,
+): Float {
+    if (durationMs <= 0f || widthPx <= 0f) return 0f
+    val sensitivity = if (fineMode) 0.25f else 1f
+    val delta = (currentX - anchorX) / widthPx * durationMs * sensitivity
+    return (anchorValue + delta).coerceIn(0f, durationMs)
+}
+
+internal fun skipSpecLabel(skipIntroMs: Long, skipOutroMs: Long): String? = when {
+    skipIntroMs > 0L && skipOutroMs > 0L -> "跳过片头尾"
+    skipIntroMs > 0L -> "跳过片头"
+    skipOutroMs > 0L -> "跳过片尾"
+    else -> null
+}
+
+internal enum class QuickSleepCycleAction {
+    SET_10M,
+    SET_30M,
+    SET_EOC,
+    TURN_OFF,
+}
+
+internal fun nextQuickSleepCycleAction(mode: SleepTimerMode): QuickSleepCycleAction = when (mode) {
+    SleepTimerMode.Off -> QuickSleepCycleAction.SET_10M
+    is SleepTimerMode.AfterDuration ->
+        if (mode.durationMs <= 11 * 60_000L) QuickSleepCycleAction.SET_30M
+        else QuickSleepCycleAction.SET_EOC
+    SleepTimerMode.EndOfChapter -> QuickSleepCycleAction.TURN_OFF
+}
 
 @Composable
 fun FullPlayerScreen(
@@ -197,6 +235,8 @@ fun FullPlayerScreen(
     onDismissUndoSeek: () -> Unit = {},
     onToggleSkipSilence: (Boolean) -> Unit = {},
     onBookAudioEnhanceMode: (BookAudioEnhanceMode) -> Unit = {},
+    onRetry: () -> Unit = onToggle,
+    onOpenBookDetail: (() -> Unit)? = null,
 ) {
     val isDark = true
     val primaryInk = Color(0xFFF6F7FA)
@@ -399,6 +439,86 @@ fun FullPlayerScreen(
                     }
                 }
 
+                AnimatedVisibility(
+                    visible = !state.lastError.isNullOrBlank(),
+                    enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+                    exit = fadeOut(tween(160)) + shrinkVertically(tween(200)),
+                ) {
+                    state.lastError?.let { errorMsg ->
+                        val canSkipNext = state.errorCanSkip ||
+                            (state.chapterCount > 0 && state.chapterIndex + 1 < state.chapterCount)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0x38D9383A),
+                            border = BorderStroke(0.6.dp, Color(0x66FF8A8C)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = errorMsg,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                    ),
+                                    color = primaryInk,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    onClick = onRetry,
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    contentColor = primaryInk,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            tint = primaryInk,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.retry),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = primaryInk,
+                                        )
+                                    }
+                                }
+                                if (canSkipNext) {
+                                    Surface(
+                                        onClick = onNext,
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.10f),
+                                        contentColor = primaryInk,
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.next_chapter),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = primaryInk,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 TxSettlingPager(
                     state = pagerState,
                     modifier = Modifier.weight(1f),
@@ -423,7 +543,9 @@ fun FullPlayerScreen(
                             onToggle = onToggle,
                             onPrev = onPrev,
                             onNext = onNext,
-                            accent = coverAccent,
+                            speed = state.speed,
+                            seekBackwardSeconds = seekBackwardSeconds,
+                            seekForwardSeconds = seekForwardSeconds,
                         )
                     } else {
                         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -435,99 +557,134 @@ fun FullPlayerScreen(
                                     .padding(horizontal = 26.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                // Unified 1:1 Hero Cover (12dp radius)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(if (compact) Modifier.height(0.dp) else Modifier.weight(1f))
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    BoxWithConstraints(
-                                        modifier = Modifier.fillMaxSize(),
+                                if (!compact) {
+                                    // Unified 1:1 Hero Cover (12dp radius)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                            .padding(vertical = 8.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        val coverSize = minOf(
-                                            maxWidth * 0.90f,
-                                            maxHeight * 0.86f,
-                                            312.dp,
-                                        ).coerceAtLeast(0.dp)
-                                        val coverActive = state.isPlaying || loading
-                                        val coverScale by animateFloatAsState(
-                                            targetValue = if (coverActive) 1f else 0.91f,
-                                            animationSpec = spring(dampingRatio = 0.76f, stiffness = 320f),
-                                            label = "coverSettle",
-                                        )
-                                        val coverShadow by animateDpAsState(
-                                            targetValue = if (coverActive) 22.dp else 6.dp,
-                                            animationSpec = tween(320, easing = FastOutSlowInEasing),
-                                            label = "coverShadow",
-                                        )
-                                        var dismissDrag by remember { mutableFloatStateOf(0f) }
-                                        val coverShape = RoundedCornerShape(CoverCorner.Hero)
-                                        val ambientShadowColor = if (isDark) {
-                                            coverAccent.copy(alpha = 0.28f)
-                                        } else {
-                                            coverAccent.copy(alpha = 0.20f)
-                                        }
-                                        val spotShadowColor = if (isDark) {
-                                            Color.Black.copy(alpha = 0.72f)
-                                        } else {
-                                            coverAccent.copy(alpha = 0.32f)
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(coverSize)
-                                                .scale(coverScale)
-                                                .shadow(
-                                                    elevation = coverShadow,
-                                                    shape = coverShape,
-                                                    ambientColor = ambientShadowColor,
-                                                    spotColor = spotShadowColor,
-                                                )
-                                                .clip(coverShape)
-                                                .pointerInput(Unit) {
-                                                    detectVerticalDragGestures(
-                                                        onDragStart = { dismissDrag = 0f },
-                                                        onVerticalDrag = { _, dragAmount -> dismissDrag += dragAmount },
-                                                        onDragEnd = {
-                                                            if (dismissDrag > 52.dp.toPx()) onBack()
-                                                            dismissDrag = 0f
-                                                        },
-                                                    )
-                                                },
+                                        BoxWithConstraints(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            BookCover(
-                                                title = state.bookTitle.orEmpty(),
-                                                coverPath = state.coverPath,
-                                                size = coverSize,
-                                                ratio = 1f,
-                                                corner = CoverCorner.Hero,
-                                                framed = true,
+                                            val coverSize = minOf(
+                                                maxWidth * 0.90f,
+                                                maxHeight * 0.86f,
+                                                312.dp,
+                                            ).coerceAtLeast(0.dp)
+                                            val coverActive = state.isPlaying || loading
+                                            val coverScale by animateFloatAsState(
+                                                targetValue = if (coverActive) 1f else 0.91f,
+                                                animationSpec = spring(dampingRatio = 0.76f, stiffness = 320f),
+                                                label = "coverSettle",
                                             )
+                                            val coverShadow by animateDpAsState(
+                                                targetValue = if (coverActive) 22.dp else 6.dp,
+                                                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                                                label = "coverShadow",
+                                            )
+                                            var dismissDrag by remember { mutableFloatStateOf(0f) }
+                                            val coverShape = RoundedCornerShape(CoverCorner.Hero)
+                                            val ambientShadowColor = if (isDark) {
+                                                coverAccent.copy(alpha = 0.28f)
+                                            } else {
+                                                coverAccent.copy(alpha = 0.20f)
+                                            }
+                                            val spotShadowColor = if (isDark) {
+                                                Color.Black.copy(alpha = 0.72f)
+                                            } else {
+                                                coverAccent.copy(alpha = 0.32f)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(coverSize)
+                                                    .scale(coverScale)
+                                                    .shadow(
+                                                        elevation = coverShadow,
+                                                        shape = coverShape,
+                                                        ambientColor = ambientShadowColor,
+                                                        spotColor = spotShadowColor,
+                                                    )
+                                                    .clip(coverShape)
+                                                    .pointerInput(Unit) {
+                                                        detectVerticalDragGestures(
+                                                            onDragStart = { dismissDrag = 0f },
+                                                            onVerticalDrag = { _, dragAmount -> dismissDrag += dragAmount },
+                                                            onDragEnd = {
+                                                                if (dismissDrag > 52.dp.toPx()) onBack()
+                                                                dismissDrag = 0f
+                                                            },
+                                                            onDragCancel = { dismissDrag = 0f },
+                                                        )
+                                                    },
+                                            ) {
+                                                BookCover(
+                                                    title = state.bookTitle.orEmpty(),
+                                                    coverPath = state.coverPath,
+                                                    size = coverSize,
+                                                    ratio = 1f,
+                                                    corner = CoverCorner.Hero,
+                                                    framed = true,
+                                                )
+                                            }
                                         }
                                     }
+                                    Spacer(Modifier.height(12.dp))
+                                } else {
+                                    Spacer(Modifier.height(8.dp))
                                 }
-
-                                Spacer(Modifier.height(12.dp))
 
                                 // Left-aligned crisp gallery title & chapter meta (matches MusicPlayerContent)
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalAlignment = Alignment.Start,
                                 ) {
-                                    Text(
-                                        text = state.bookTitle.orEmpty(),
-                                        style = MaterialTheme.typography.titleLarge.copy(
-                                            fontSize = 22.sp,
-                                            lineHeight = 28.sp,
-                                            letterSpacing = (-0.45).sp,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        color = primaryInk,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    val canOpenBookDetail = onOpenBookDetail != null && state.bookId != null
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (canOpenBookDetail) {
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable(
+                                                            role = Role.Button,
+                                                            onClickLabel = "查看书籍详情",
+                                                            onClick = { onOpenBookDetail?.invoke() },
+                                                        )
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = state.bookTitle.orEmpty(),
+                                            style = MaterialTheme.typography.titleLarge.copy(
+                                                fontSize = 22.sp,
+                                                lineHeight = 28.sp,
+                                                letterSpacing = (-0.45).sp,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = primaryInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (canOpenBookDetail) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = secondaryInk,
+                                                modifier = Modifier
+                                                    .padding(start = 2.dp)
+                                                    .size(20.dp),
+                                            )
+                                        }
+                                    }
                                     Spacer(Modifier.height(4.dp))
                                     AnimatedContent(
                                         targetState = state.chapterTitle.orEmpty()
@@ -622,6 +779,7 @@ fun FullPlayerScreen(
                                                     dragAnchorX = down.position.x
                                                     val widthPx = size.width.coerceAtLeast(1)
                                                     scrubValue = (down.position.x / widthPx * duration).coerceIn(0f, duration)
+                                                    fineAnchorValue = scrubValue
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     val fineThresholdPx = 40.dp.toPx()
                                                     var completed = false
@@ -643,16 +801,14 @@ fun FullPlayerScreen(
                                                                 fineAnchorValue = scrubValue
                                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             }
-                                                            val effectiveDx = pos.x - dragAnchorX
-                                                            val sensitivity = if (fineScrub) 0.25f else 1f
-                                                            val delta = effectiveDx / widthPx * duration * sensitivity
-                                                            scrubValue = if (fineScrub) {
-                                                                (fineAnchorValue + delta).coerceIn(0f, duration)
-                                                            } else {
-                                                                (down.position.x / widthPx * duration +
-                                                                    (pos.x - down.position.x) / widthPx * duration * sensitivity
-                                                                    ).coerceIn(0f, duration)
-                                                            }
+                                                            scrubValue = computeScrubPosition(
+                                                                anchorValue = fineAnchorValue,
+                                                                anchorX = dragAnchorX,
+                                                                currentX = pos.x,
+                                                                widthPx = widthPx.toFloat(),
+                                                                durationMs = duration,
+                                                                fineMode = fineScrub,
+                                                            )
                                                             change.consume()
                                                         }
                                                     } finally {
@@ -681,6 +837,7 @@ fun FullPlayerScreen(
 
                                 // 3-part timestamp + quiet centered audio spec row (zero pill box!)
                                 val skipActive = state.skipIntroMs > 0L || state.skipOutroMs > 0L
+                                val skipLabel = skipSpecLabel(state.skipIntroMs, state.skipOutroMs)
                                 val audioEnhanceTag = when {
                                     bookAudioEnhanceMode != BookAudioEnhanceMode.OFF -> bookAudioEnhanceMode.label
                                     skipSilenceEnabled -> "跳过静音"
@@ -691,7 +848,7 @@ fun FullPlayerScreen(
                                     scrubbing -> stringResource(R.string.fine_scrub_hint)
                                     else -> listOfNotNull(
                                         PlaybackSpeeds.label(state.speed),
-                                        if (skipActive) "跳过片头" else null,
+                                        skipLabel,
                                         audioEnhanceTag,
                                     ).joinToString(" · ")
                                 }
@@ -902,27 +1059,22 @@ fun FullPlayerScreen(
                                     PlayerToolButton(
                                         onLongClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            val msgRes = if (!sleepActive) {
-                                                onSleep(10)
-                                                R.string.sleep_toast_10m
-                                            } else {
-                                                when {
-                                                    effectiveSleepRemainingMs != null && effectiveSleepRemainingMs <= 11 * 60_000L -> {
-                                                        onSleep(30)
-                                                        R.string.sleep_toast_30m
-                                                    }
-                                                    effectiveSleepRemainingMs != null -> {
-                                                        onSleepEndOfChapter()
-                                                        R.string.sleep_toast_eoc
-                                                    }
-                                                    effectiveSleepMode is SleepTimerMode.EndOfChapter -> {
-                                                        onSleep(0)
-                                                        R.string.sleep_toast_off
-                                                    }
-                                                    else -> {
-                                                        onSleep(10)
-                                                        R.string.sleep_toast_10m
-                                                    }
+                                            val msgRes = when (nextQuickSleepCycleAction(effectiveSleepMode)) {
+                                                QuickSleepCycleAction.SET_10M -> {
+                                                    onSleep(10)
+                                                    R.string.sleep_toast_10m
+                                                }
+                                                QuickSleepCycleAction.SET_30M -> {
+                                                    onSleep(30)
+                                                    R.string.sleep_toast_30m
+                                                }
+                                                QuickSleepCycleAction.SET_EOC -> {
+                                                    onSleepEndOfChapter()
+                                                    R.string.sleep_toast_eoc
+                                                }
+                                                QuickSleepCycleAction.TURN_OFF -> {
+                                                    onSleep(0)
+                                                    R.string.sleep_toast_off
                                                 }
                                             }
                                             hudBanner = PlayerHudBanner(
@@ -1441,7 +1593,7 @@ internal const val PAGE_COUNT = 2
  * matching the 1.8dp round-cap optical weight of TingXia's transport iconography.
  */
 @Composable
-private fun SeekStepGlyph(
+internal fun SeekStepGlyph(
     seconds: Int,
     forward: Boolean,
     tint: Color,
@@ -1516,6 +1668,7 @@ private fun UndoSeekPill(
 ) {
     val bg = Color(0xE01A1D24)
     val fg = Color(0xFFF6F7FA)
+    val actionLabel = point.label.ifBlank { "已跳转" }
     Surface(
         shape = CircleShape,
         color = bg,
@@ -1526,7 +1679,7 @@ private fun UndoSeekPill(
         Row(
             modifier = Modifier
                 .clickable(role = Role.Button, onClick = onUndo)
-                .padding(start = 13.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                .padding(start = 13.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -1536,15 +1689,27 @@ private fun UndoSeekPill(
                 tint = fg.copy(alpha = 0.88f),
                 modifier = Modifier.size(15.dp),
             )
-            Text(
-                text = "已跳转 · ${formatDuration(point.positionMs)}",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 12.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = fg.copy(alpha = 0.84f),
-                maxLines = 1,
-            )
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = "$actionLabel · ${formatDuration(point.positionMs)}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = fg.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (point.chapterTitle.isNotBlank()) {
+                    Text(
+                        text = point.chapterTitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = fg.copy(alpha = 0.64f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(width = 1.dp, height = 11.dp)
@@ -1561,7 +1726,7 @@ private fun UndoSeekPill(
             )
             Box(
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onDismiss),
                 contentAlignment = Alignment.Center,
@@ -1570,7 +1735,7 @@ private fun UndoSeekPill(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "关闭撤销提示",
                     tint = fg.copy(alpha = 0.58f),
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

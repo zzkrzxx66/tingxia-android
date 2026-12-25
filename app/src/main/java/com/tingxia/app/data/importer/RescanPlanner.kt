@@ -52,23 +52,30 @@ object RescanPlanner {
         val removedIds = base.removed.map { it.id }.toMutableSet()
         val added = base.added.toMutableList()
         val ambiguousLeft = base.ambiguous.toMutableList()
+        val claimedScannedKeys = strong.values.mapTo(mutableSetOf()) { ChapterIdentity.scannedKey(it) }
 
         acceptedWeak.forEach { (oldId, sc) ->
-            if (weak.containsKey(oldId) || base.weakMatches.containsKey(oldId)) {
-                val scKey = ChapterIdentity.scannedKey(sc)
-                strong[oldId] = sc
-                weak.remove(oldId)
-                added.removeAll { ChapterIdentity.scannedKey(it) == scKey }
-                removedIds.remove(oldId)
-            }
-        }
-        // also allow accepting currently weak by caller re-pass
-        weak.putAll(base.weakMatches.filterKeys { !strong.containsKey(it) })
-        acceptedWeak.keys.forEach { weak.remove(it) }
-        rejectedWeak.forEach { oldId ->
-            base.weakMatches[oldId]?.let { added += it }
+            val expected = base.weakMatches[oldId]
+                ?: throw IllegalArgumentException("章节 $oldId 不在弱匹配候选中")
+            val expectedKey = ChapterIdentity.scannedKey(expected)
+            val scKey = ChapterIdentity.scannedKey(sc)
+            require(scKey == expectedKey) { "弱匹配确认文件与扫描候选不一致" }
+            require(oldId !in rejectedWeak) { "同一弱匹配章节不能同时接受与拒绝" }
+            require(claimedScannedKeys.add(scKey)) { "同一新文件不能被多个旧章节认领" }
+            strong[oldId] = expected
             weak.remove(oldId)
-            removedIds.add(oldId)
+            added.removeAll { ChapterIdentity.scannedKey(it) == scKey }
+            removedIds.remove(oldId)
+        }
+        rejectedWeak.forEach { oldId ->
+            val weakScanned = weak.remove(oldId)
+            if (weakScanned != null) {
+                val key = ChapterIdentity.scannedKey(weakScanned)
+                if (key !in claimedScannedKeys && added.none { ChapterIdentity.scannedKey(it) == key }) {
+                    added += weakScanned
+                }
+                removedIds.add(oldId)
+            }
         }
 
         val iter = ambiguousLeft.iterator()
@@ -80,17 +87,31 @@ object RescanPlanner {
             if (chosenOldId != null) {
                 require(amb.candidates.any { it.oldChapter.id == chosenOldId }) { "所选章节不在歧义候选中" }
                 require(claimedOldIds.add(chosenOldId)) { "同一旧章节不能匹配多个新文件" }
+                require(claimedScannedKeys.add(key)) { "同一新文件不能被多个旧章节认领" }
                 strong[chosenOldId] = amb.scanned
+                val displacedWeak = weak.remove(chosenOldId)
+                if (displacedWeak != null) {
+                    val displacedKey = ChapterIdentity.scannedKey(displacedWeak)
+                    val stillWeakClaimed = weak.values.any { ChapterIdentity.scannedKey(it) == displacedKey }
+                    if (displacedKey !in claimedScannedKeys && !stillWeakClaimed &&
+                        added.none { ChapterIdentity.scannedKey(it) == displacedKey }
+                    ) {
+                        added += displacedWeak
+                    }
+                }
                 removedIds.remove(chosenOldId)
                 added.removeAll { ChapterIdentity.scannedKey(it) == key }
                 iter.remove()
             } else if (key in rejectedAmbiguous || amb.scanned.uri in rejectedAmbiguous) {
-                added += amb.scanned
+                if (key !in claimedScannedKeys && added.none { ChapterIdentity.scannedKey(it) == key }) {
+                    added += amb.scanned
+                }
                 iter.remove()
             }
         }
 
         val removed = existing.filter { it.id in removedIds && it.id !in strong.keys && it.id !in weak.keys }
+        val finalRemovedIds = removed.mapTo(HashSet(removed.size)) { it.id }
         val changes = mutableListOf<ChapterChange>()
 
         existing.forEach { old ->
@@ -110,7 +131,7 @@ object RescanPlanner {
                 val scw = weak.getValue(old.id)
                 val s = ChapterMatcher.score(old, scw, existing, scanned)
                 changes += ChapterChange.WeakMatch(old, scw, s?.score ?: 45, s?.reason ?: "weak")
-            } else if (removed.any { it.id == old.id }) {
+            } else if (old.id in finalRemovedIds) {
                 changes += ChapterChange.Removed(old)
             }
         }

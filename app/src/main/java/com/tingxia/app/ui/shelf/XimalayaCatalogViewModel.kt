@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 enum class XmlyDiscoverTab { FEATURED, RANKING, CATEGORIES, CLOUD }
@@ -209,14 +210,65 @@ class XimalayaCatalogViewModel @Inject constructor(
     private var discoverLoaded = false
     private var rankingLoaded = false
     private var categoriesLoaded = false
+    private var featuredJob: Job? = null
+    private var featuredEpoch = 0L
+    private var rankingJob: Job? = null
+    private var rankingEpoch = 0L
+    private var categoryJob: Job? = null
+    private var categoryLoadMoreJob: Job? = null
+    private var categoryEpoch = 0L
     private var searchJob: Job? = null
+    private var searchLoadMoreJob: Job? = null
+    private var searchEpoch = 0L
     private var albumJob: Job? = null
+    private var albumLoadMoreJob: Job? = null
     private var anchorJob: Job? = null
+    private var anchorAlbumSearchJob: Job? = null
+    private var anchorLoadMoreJob: Job? = null
     private var episodeSearchJob: Job? = null
     private var cloudJob: Job? = null
     private var cloudHistoryListing: XmlyHistory.Listing = session.history.listing()
+    private var hasObservedAccounts = false
+    private var lastPrimaryIdentity: String? = null
+    private var accountEpoch = 0L
 
-    private val subscribedAlbumIds = mutableSetOf<String>()
+    private val subscribedAlbumIds = ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        viewModelScope.launch {
+            session.accountsState.collect { st ->
+                if (st is AccountsState.Ready) {
+                    val currentPrimary = st.accounts.firstOrNull { it.primary && !it.expired }?.identity
+                    if (!hasObservedAccounts) {
+                        hasObservedAccounts = true
+                        lastPrimaryIdentity = currentPrimary
+                        return@collect
+                    }
+                    if (currentPrimary != lastPrimaryIdentity) {
+                        lastPrimaryIdentity = currentPrimary
+                        onAccountChanged(currentPrimary)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onAccountChanged(currentPrimary: String?) {
+        accountEpoch++
+        cloudJob?.cancel()
+        subscribedAlbumIds.clear()
+        cloudHistoryListing = session.history.listing()
+        _state.update { cur ->
+            cur.copy(
+                cloud = XmlyCloudUiState(tab = cur.cloud.tab),
+                album = cur.album?.copy(subscribed = null),
+                anchor = cur.anchor?.copy(following = null),
+            )
+        }
+        if (_state.value.discoverTab == XmlyDiscoverTab.CLOUD && currentPrimary != null) {
+            loadCloudTab(_state.value.cloud.tab, reset = true)
+        }
+    }
 
     fun ensureLoaded() {
         if (!discoverLoaded) {
@@ -264,19 +316,43 @@ class XimalayaCatalogViewModel @Inject constructor(
         channelId: Int? = _state.value.selectedChannelId,
         tabId: Int? = _state.value.selectedHomeTabId,
     ) {
-        viewModelScope.launch {
-            _state.update { it.copy(featuredLoading = true, featuredError = null) }
+        featuredJob?.cancel()
+        val epoch = ++featuredEpoch
+        featuredJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    selectedChannelId = channelId ?: it.selectedChannelId,
+                    selectedHomeTabId = tabId,
+                    featuredLoading = true,
+                    featuredError = null,
+                )
+            }
+            val creds = session.primaryCredentials()
             try {
-                val creds = session.primaryCredentials()
                 val channels = _state.value.channels.ifEmpty {
-                    runCatching { session.home.channels(creds) }.getOrDefault(emptyList())
+                    try {
+                        session.home.channels(creds)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.reportIfLoginExpired(creds, e)
+                        emptyList()
+                    }
                 }
                 val chosenChannel = channelId ?: channels.firstOrNull()?.pageId
                 val homeContent = if (chosenChannel != null) {
-                    runCatching { session.home.home(creds, chosenChannel, tabId) }.getOrNull()
+                    try {
+                        session.home.home(creds, chosenChannel, tabId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.reportIfLoginExpired(creds, e)
+                        null
+                    }
                 } else {
                     null
                 }
+                if (epoch != featuredEpoch) return@launch
                 val effectiveSections = if (homeContent != null && homeContent.sections.isNotEmpty()) {
                     homeContent.sections
                 } else {
@@ -297,6 +373,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                             }
                     }
                 }
+                if (epoch != featuredEpoch) return@launch
                 if (effectiveSections.isEmpty()) {
                     _state.update {
                         it.copy(
@@ -322,6 +399,8 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
+                if (epoch != featuredEpoch) return@launch
                 _state.update {
                     it.copy(
                         featuredLoading = false,
@@ -348,7 +427,9 @@ class XimalayaCatalogViewModel @Inject constructor(
     // ---- Full Multi-Tab Rankings (XmlyDiscovery.rankTabs + rankElements) ------------------------
 
     fun loadRankingsInitial() {
-        viewModelScope.launch {
+        rankingJob?.cancel()
+        val epoch = ++rankingEpoch
+        rankingJob = viewModelScope.launch {
             _state.update { it.copy(rankingLoading = true, rankingError = null) }
             try {
                 val categories = runCatching { session.discovery.rankTabs() }.getOrDefault(emptyList())
@@ -356,6 +437,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                 val firstTab = firstCat?.tabs?.firstOrNull()
                 if (firstCat != null && firstTab != null) {
                     val blocks = session.discovery.rankElements(firstTab.rankingId)
+                    if (epoch != rankingEpoch) return@launch
                     rankingLoaded = true
                     _state.update {
                         it.copy(
@@ -370,6 +452,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                     }
                 } else {
                     val hot = session.browse.hotRanking(0)
+                    if (epoch != rankingEpoch) return@launch
                     rankingLoaded = true
                     _state.update {
                         it.copy(
@@ -383,6 +466,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 val fallback = runCatching { session.browse.hotRanking(0).section }.getOrNull()
+                if (epoch != rankingEpoch) return@launch
                 if (fallback != null) {
                     rankingLoaded = true
                     _state.update {
@@ -412,7 +496,9 @@ class XimalayaCatalogViewModel @Inject constructor(
     }
 
     fun selectRankingTab(rankingId: Int) {
-        viewModelScope.launch {
+        rankingJob?.cancel()
+        val epoch = ++rankingEpoch
+        rankingJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     selectedRankingId = rankingId,
@@ -422,6 +508,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             }
             try {
                 val blocks = session.discovery.rankElements(rankingId)
+                if (epoch != rankingEpoch) return@launch
                 _state.update {
                     it.copy(
                         rankBlocks = blocks,
@@ -433,6 +520,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (epoch != rankingEpoch) return@launch
                 _state.update {
                     it.copy(
                         rankingLoading = false,
@@ -446,8 +534,11 @@ class XimalayaCatalogViewModel @Inject constructor(
     // ---- Full Multi-Dimensional Categories (XmlyDiscovery, fallback XmlyBrowse) -----------------
 
     fun loadCategoriesInitial() {
-        viewModelScope.launch {
-            _state.update { it.copy(categoryLoading = true, categoryError = null) }
+        categoryJob?.cancel()
+        categoryLoadMoreJob?.cancel()
+        val epoch = ++categoryEpoch
+        categoryJob = viewModelScope.launch {
+            _state.update { it.copy(categoryLoading = true, categoryLoadingMore = false, categoryError = null) }
             try {
                 val groups = runCatching { session.discovery.categoryGroups() }.getOrDefault(emptyList())
                 val firstGroup = groups.firstOrNull { it.channels.isNotEmpty() }
@@ -463,6 +554,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                         page = 1,
                         sort = _state.value.categorySort,
                     )
+                    if (epoch != categoryEpoch) return@launch
                     _state.update {
                         it.copy(
                             categoryGroups = groups,
@@ -481,6 +573,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                 } else {
                     val cats = session.browse.categories()
                     val listing = session.browse.albums(categoryId = 0, sort = _state.value.categorySort, page = 1)
+                    if (epoch != categoryEpoch) return@launch
                     categoriesLoaded = true
                     _state.update {
                         it.copy(
@@ -498,6 +591,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (epoch != categoryEpoch) return@launch
                 _state.update {
                     it.copy(
                         categoryLoading = false,
@@ -515,7 +609,11 @@ class XimalayaCatalogViewModel @Inject constructor(
     }
 
     fun selectCategoryChannel(groupId: Int, channel: CategoryChannel) {
-        viewModelScope.launch {
+        categoryJob?.cancel()
+        categoryLoadMoreJob?.cancel()
+        val epoch = ++categoryEpoch
+        val sort = _state.value.categorySort
+        categoryJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     selectedGroupId = groupId,
@@ -523,6 +621,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                     channelInfo = null,
                     metadataSelections = emptyMap(),
                     categoryLoading = true,
+                    categoryLoadingMore = false,
                     categoryError = null,
                 )
             }
@@ -534,8 +633,9 @@ class XimalayaCatalogViewModel @Inject constructor(
                     groupId = groupId,
                     metadataValueId = channel.relationMetadataValueId,
                     page = 1,
-                    sort = _state.value.categorySort,
+                    sort = sort,
                 )
+                if (epoch != categoryEpoch) return@launch
                 _state.update {
                     it.copy(
                         channelInfo = info,
@@ -550,6 +650,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (epoch != categoryEpoch) return@launch
                 _state.update {
                     it.copy(
                         categoryLoading = false,
@@ -582,31 +683,40 @@ class XimalayaCatalogViewModel @Inject constructor(
 
     fun loadCategoryAlbums(reset: Boolean) {
         val current = _state.value
-        if (reset) {
-            if (current.categoryLoading) return
-        } else {
+        if (!reset) {
             if (current.categoryLoading || current.categoryLoadingMore || !current.categoryHasMore) return
         }
+        val epoch = if (reset) {
+            categoryJob?.cancel()
+            categoryLoadMoreJob?.cancel()
+            ++categoryEpoch
+        } else {
+            categoryEpoch
+        }
         val nextPage = if (reset) 1 else current.categoryPage + 1
-        viewModelScope.launch {
+        val groupId = current.selectedGroupId
+        val channel = current.selectedChannel
+        val sort = current.categorySort
+        val metadata = current.metadataSelections
+        val legacyCategoryId = current.selectedLegacyCategoryId
+        val job = viewModelScope.launch {
             _state.update {
                 it.copy(
                     categoryLoading = reset,
                     categoryLoadingMore = !reset,
-                    categoryError = null,
+                    categoryError = if (reset) null else it.categoryError,
                 )
             }
             try {
-                val groupId = _state.value.selectedGroupId
-                val channel = _state.value.selectedChannel
                 if (groupId != null && channel != null) {
                     val page = session.discovery.categoryAlbums(
                         groupId = groupId,
                         metadataValueId = channel.relationMetadataValueId,
                         page = nextPage,
-                        sort = _state.value.categorySort,
-                        metadata = _state.value.metadataSelections,
+                        sort = sort,
+                        metadata = metadata,
                     )
+                    if (epoch != categoryEpoch) return@launch
                     _state.update { st ->
                         val merged = if (reset) page.items else (st.categoryAlbums + page.items).distinctBy { it.id }
                         st.copy(
@@ -620,10 +730,11 @@ class XimalayaCatalogViewModel @Inject constructor(
                     }
                 } else {
                     val listing = session.browse.albums(
-                        categoryId = _state.value.selectedLegacyCategoryId,
-                        sort = _state.value.categorySort,
+                        categoryId = legacyCategoryId,
+                        sort = sort,
                         page = nextPage,
                     )
+                    if (epoch != categoryEpoch) return@launch
                     _state.update { st ->
                         val merged = if (reset) listing.albums else (st.categoryAlbums + listing.albums).distinctBy { it.id }
                         st.copy(
@@ -640,15 +751,19 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (epoch != categoryEpoch) return@launch
+                val msg = XimalayaErrorMapper.messageFor(e)
                 _state.update {
                     it.copy(
                         categoryLoading = false,
                         categoryLoadingMore = false,
-                        categoryError = XimalayaErrorMapper.messageFor(e),
+                        categoryError = if (reset) msg else it.categoryError,
+                        message = if (!reset) msg else it.message,
                     )
                 }
             }
         }
+        if (reset) categoryJob = job else categoryLoadMoreJob = job
     }
 
     // ---- Cloud Library (Subscriptions, Updates, Favorites, Cloud History) -----------------------
@@ -659,9 +774,16 @@ class XimalayaCatalogViewModel @Inject constructor(
     }
 
     fun loadCloudTab(tab: XmlyCloudTab = _state.value.cloud.tab, reset: Boolean = true) {
+        val before = _state.value.cloud
+        if (!reset) {
+            if (before.loading || before.loadingMore) return
+            if (tab == XmlyCloudTab.HISTORY && before.historyNextPage == null) return
+        }
+        val acctEpoch = accountEpoch
         cloudJob?.cancel()
         cloudJob = viewModelScope.launch {
             val creds = session.primaryCredentials()
+            if (acctEpoch != accountEpoch) return@launch
             if (creds == null) {
                 _state.update {
                     it.copy(
@@ -671,14 +793,13 @@ class XimalayaCatalogViewModel @Inject constructor(
                 return@launch
             }
             val cur = _state.value.cloud
-            if (!reset && (cur.loading || cur.loadingMore)) return@launch
             _state.update {
                 it.copy(
                     cloud = it.cloud.copy(
                         tab = tab,
                         loading = reset,
                         loadingMore = !reset,
-                        error = null,
+                        error = if (reset) null else it.cloud.error,
                     ),
                 )
             }
@@ -687,6 +808,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                     XmlyCloudTab.SUBSCRIPTIONS -> {
                         val pageNum = if (reset) 1 else cur.subscriptionsPage + 1
                         val res = session.library.subscriptions(creds, pageNum)
+                        if (acctEpoch != accountEpoch) return@launch
                         if (reset) subscribedAlbumIds.clear()
                         res.items.forEach { subscribedAlbumIds.add(it.album.id) }
                         _state.update { st ->
@@ -698,6 +820,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                                     subscriptionsHasMore = res.hasMore,
                                     loading = false,
                                     loadingMore = false,
+                                    error = null,
                                 ),
                             )
                         }
@@ -705,6 +828,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                     XmlyCloudTab.UPDATES -> {
                         val cursor = if (reset) null else cur.updatesNextBefore
                         val res = session.library.updates(creds, before = cursor)
+                        if (acctEpoch != accountEpoch) return@launch
                         _state.update { st ->
                             val merged = if (reset) res.items else (st.cloud.updates + res.items).distinctBy { it.track.id }
                             st.copy(
@@ -714,6 +838,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                                     updatesHasMore = res.hasMore,
                                     loading = false,
                                     loadingMore = false,
+                                    error = null,
                                 ),
                             )
                         }
@@ -721,6 +846,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                     XmlyCloudTab.FAVORITES -> {
                         val pageNum = if (reset) 1 else cur.favoritesPage + 1
                         val res = session.library.favorites(creds, pageNum)
+                        if (acctEpoch != accountEpoch) return@launch
                         _state.update { st ->
                             val merged = if (reset) res.tracks else (st.cloud.favorites + res.tracks).distinctBy { it.id }
                             st.copy(
@@ -730,6 +856,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                                     favoritesHasMore = res.hasMore,
                                     loading = false,
                                     loadingMore = false,
+                                    error = null,
                                 ),
                             )
                         }
@@ -738,6 +865,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                         val pageNum = if (reset) 1 else (cur.historyNextPage ?: return@launch)
                         if (reset) cloudHistoryListing = session.history.listing()
                         val res = cloudHistoryListing.page(creds, pageNum)
+                        if (acctEpoch != accountEpoch) return@launch
                         _state.update { st ->
                             val merged = if (reset) res.items else (st.cloud.history + res.items).distinctBy { it.trackId }
                             st.copy(
@@ -746,6 +874,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                                     historyNextPage = res.nextPage,
                                     loading = false,
                                     loadingMore = false,
+                                    error = null,
                                 ),
                             )
                         }
@@ -754,13 +883,23 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        cloud = it.cloud.copy(
+                session.reportIfLoginExpired(creds, e)
+                if (acctEpoch != accountEpoch) return@launch
+                val msg = XimalayaErrorMapper.messageFor(e)
+                _state.update { st ->
+                    val hasExistingItems = when (tab) {
+                        XmlyCloudTab.SUBSCRIPTIONS -> st.cloud.subscriptions.isNotEmpty()
+                        XmlyCloudTab.UPDATES -> st.cloud.updates.isNotEmpty()
+                        XmlyCloudTab.FAVORITES -> st.cloud.favorites.isNotEmpty()
+                        XmlyCloudTab.HISTORY -> st.cloud.history.isNotEmpty()
+                    }
+                    st.copy(
+                        cloud = st.cloud.copy(
                             loading = false,
                             loadingMore = false,
-                            error = XimalayaErrorMapper.messageFor(e),
+                            error = if (reset && !hasExistingItems) msg else st.cloud.error,
                         ),
+                        message = if (!reset || hasExistingItems) msg else st.message,
                     )
                 }
             }
@@ -768,10 +907,12 @@ class XimalayaCatalogViewModel @Inject constructor(
     }
 
     fun unsubscribeFromCloud(albumId: String) {
+        val acctEpoch = accountEpoch
         viewModelScope.launch {
             val creds = session.primaryCredentials() ?: return@launch
             try {
                 session.library.setSubscribed(creds, albumId, subscribed = false)
+                if (acctEpoch != accountEpoch) return@launch
                 subscribedAlbumIds.remove(albumId)
                 _state.update { st ->
                     st.copy(
@@ -784,17 +925,20 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { it.copy(message = XimalayaErrorMapper.messageFor(e)) }
             }
         }
     }
 
     fun removeFavoriteFromCloud(track: Track) {
+        val acctEpoch = accountEpoch
         viewModelScope.launch {
             val creds = session.primaryCredentials() ?: return@launch
             if (track.albumId.isBlank()) return@launch
             try {
                 session.library.setFavorite(creds, track.id, track.albumId, favorite = false)
+                if (acctEpoch != accountEpoch) return@launch
                 _state.update { st ->
                     st.copy(
                         cloud = st.cloud.copy(
@@ -806,6 +950,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { it.copy(message = XimalayaErrorMapper.messageFor(e)) }
             }
         }
@@ -824,6 +969,8 @@ class XimalayaCatalogViewModel @Inject constructor(
 
     fun clearSearch() {
         searchJob?.cancel()
+        searchLoadMoreJob?.cancel()
+        searchEpoch++
         _state.update {
             it.copy(
                 searchQuery = "",
@@ -855,6 +1002,8 @@ class XimalayaCatalogViewModel @Inject constructor(
             return
         }
         searchJob?.cancel()
+        searchLoadMoreJob?.cancel()
+        val epoch = ++searchEpoch
         _state.update {
             it.copy(
                 searchQuery = keyword,
@@ -868,6 +1017,7 @@ class XimalayaCatalogViewModel @Inject constructor(
         searchJob = viewModelScope.launch {
             try {
                 val res = session.search.search(keyword = keyword, kind = SearchKind.All, page = 1, pageSize = 20)
+                if (epoch != searchEpoch) return@launch
                 val albumTotal = res.totals[SearchKind.Album] ?: 0
                 val trackTotal = res.totals[SearchKind.Track] ?: 0
                 val anchorTotal = res.totals[SearchKind.Anchor] ?: 0
@@ -889,6 +1039,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (epoch != searchEpoch) return@launch
                 _state.update {
                     it.copy(
                         searchLoading = false,
@@ -907,12 +1058,17 @@ class XimalayaCatalogViewModel @Inject constructor(
             XmlySearchTab.ANCHORS -> Triple(st.searchHasMoreAnchors, st.searchAnchorPage + 1, SearchKind.Anchor)
         }
         if (st.searchLoading || st.searchLoadingMore || !hasMore || st.searchQuery.isBlank()) return
-        viewModelScope.launch {
+        val epoch = searchEpoch
+        val query = st.searchQuery
+        searchLoadMoreJob?.cancel()
+        searchLoadMoreJob = viewModelScope.launch {
             _state.update { it.copy(searchLoadingMore = true) }
             try {
-                val res = session.search.search(st.searchQuery, kind = kind, page = nextPage, pageSize = 20)
+                val res = session.search.search(query, kind = kind, page = nextPage, pageSize = 20)
+                if (epoch != searchEpoch || _state.value.searchQuery != query) return@launch
                 val total = res.totals[kind] ?: 0
                 _state.update { cur ->
+                    if (cur.searchQuery != query) return@update cur
                     when (kind) {
                         SearchKind.Album -> cur.copy(
                             searchAlbums = (cur.searchAlbums + res.albums).distinctBy { it.id },
@@ -937,8 +1093,14 @@ class XimalayaCatalogViewModel @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                _state.update { it.copy(searchLoadingMore = false) }
+            } catch (e: Exception) {
+                if (epoch != searchEpoch) return@launch
+                _state.update {
+                    it.copy(
+                        searchLoadingMore = false,
+                        message = XimalayaErrorMapper.messageFor(e),
+                    )
+                }
             }
         }
     }
@@ -950,6 +1112,7 @@ class XimalayaCatalogViewModel @Inject constructor(
     fun openAlbumById(albumId: String, preview: Album? = null) {
         if (!XimalayaEndpoints.isValidId(albumId)) return
         albumJob?.cancel()
+        albumLoadMoreJob?.cancel()
         episodeSearchJob?.cancel()
         _state.update {
             it.copy(
@@ -963,8 +1126,9 @@ class XimalayaCatalogViewModel @Inject constructor(
             )
         }
         albumJob = viewModelScope.launch {
+            val acctEpoch = accountEpoch
+            val creds = session.primaryCredentials()
             try {
-                val creds = session.primaryCredentials()
                 val existingId = runCatching {
                     bookRepository.findBookIdByRootUri(XimalayaEndpoints.rootUri(albumId))
                 }.getOrNull()
@@ -994,7 +1158,15 @@ class XimalayaCatalogViewModel @Inject constructor(
                 }
                 // Secondary non-blocking fetches: rich introduction, similar albums, reviews, subscription check
                 launch {
-                    runCatching { session.album.introduction(albumId, creds) }.onSuccess { html ->
+                    val html = try {
+                        session.album.introduction(albumId, creds)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.reportIfLoginExpired(creds, e)
+                        null
+                    }
+                    if (html != null) {
                         val plain = stripHtmlToText(html)
                         if (plain.isNotBlank()) {
                             _state.update { cur ->
@@ -1034,7 +1206,15 @@ class XimalayaCatalogViewModel @Inject constructor(
                 }
                 if (creds != null && albumId !in subscribedAlbumIds) {
                     launch {
-                        runCatching { session.library.subscriptionIdPage(creds, 1) }.onSuccess { page ->
+                        val page = try {
+                            session.library.subscriptionIdPage(creds, 1)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            session.reportIfLoginExpired(creds, e)
+                            null
+                        }
+                        if (page != null && acctEpoch == accountEpoch) {
                             page.ids.forEach { subscribedAlbumIds.add(it) }
                             val isSub = albumId in subscribedAlbumIds
                             _state.update { cur ->
@@ -1047,6 +1227,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { cur ->
                     if (cur.album?.albumId != albumId) return@update cur
                     cur.copy(
@@ -1063,6 +1244,7 @@ class XimalayaCatalogViewModel @Inject constructor(
     fun toggleAlbumSubscribed() {
         val current = _state.value.album ?: return
         if (current.subscribing) return
+        val acctEpoch = accountEpoch
         viewModelScope.launch {
             val creds = session.primaryCredentials()
             if (creds == null) {
@@ -1076,6 +1258,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             }
             try {
                 session.library.setSubscribed(creds, current.albumId, nextSub)
+                if (acctEpoch != accountEpoch) return@launch
                 if (nextSub) subscribedAlbumIds.add(current.albumId) else subscribedAlbumIds.remove(current.albumId)
                 _state.update { cur ->
                     if (cur.album?.albumId != current.albumId) return@update cur
@@ -1087,6 +1270,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { cur ->
                     cur.copy(
                         album = cur.album?.copy(subscribing = false),
@@ -1142,19 +1326,22 @@ class XimalayaCatalogViewModel @Inject constructor(
         val detail = current.detail ?: return
         val nextAsc = !current.ascending
         albumJob?.cancel()
+        albumLoadMoreJob?.cancel()
         _state.update { cur ->
             cur.copy(
                 album = cur.album?.copy(
                     ascending = nextAsc,
                     loading = true,
+                    loadingMore = false,
                     tracks = emptyList(),
                     loadedPage = 0,
+                    error = null,
                 ),
             )
         }
         albumJob = viewModelScope.launch {
+            val creds = session.primaryCredentials()
             try {
-                val creds = session.primaryCredentials()
                 val page = session.album.episodePage(
                     albumId = current.albumId,
                     page = 1,
@@ -1178,6 +1365,67 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
+                _state.update { cur ->
+                    if (cur.album?.albumId != current.albumId) return@update cur
+                    cur.copy(
+                        album = cur.album.copy(
+                            loading = false,
+                            error = XimalayaErrorMapper.messageFor(e),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Retries loading page 1 of episodes for the currently open album keeping its current sort order. */
+    fun retryAlbumEpisodes() {
+        val current = _state.value.album ?: return
+        val detail = current.detail
+        if (detail == null) {
+            openAlbumById(current.albumId, current.previewAlbum)
+            return
+        }
+        val asc = current.ascending
+        albumJob?.cancel()
+        albumLoadMoreJob?.cancel()
+        _state.update { cur ->
+            cur.copy(
+                album = cur.album?.copy(
+                    loading = true,
+                    loadingMore = false,
+                    error = null,
+                ),
+            )
+        }
+        albumJob = viewModelScope.launch {
+            val creds = session.primaryCredentials()
+            try {
+                val page = session.album.episodePage(
+                    albumId = current.albumId,
+                    page = 1,
+                    ascending = asc,
+                    recordDescending = detail.recordDescending,
+                    credentials = creds,
+                )
+                _state.update { cur ->
+                    if (cur.album?.albumId != current.albumId || cur.album.ascending != asc) return@update cur
+                    cur.copy(
+                        album = cur.album.copy(
+                            tracks = page.items,
+                            totalTracks = page.total,
+                            loadedPage = 1,
+                            hasMoreTracks = page.hasMore,
+                            loading = false,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { cur ->
                     if (cur.album?.albumId != current.albumId) return@update cur
                     cur.copy(
@@ -1203,22 +1451,24 @@ class XimalayaCatalogViewModel @Inject constructor(
         val detail = current.detail ?: return
         if (current.loading || current.loadingMore || !current.hasMoreTracks) return
         val nextPage = current.loadedPage + 1
-        viewModelScope.launch {
+        val asc = current.ascending
+        albumLoadMoreJob?.cancel()
+        albumLoadMoreJob = viewModelScope.launch {
             _state.update { cur ->
                 if (cur.album?.albumId != current.albumId) return@update cur
                 cur.copy(album = cur.album.copy(loadingMore = true))
             }
+            val creds = session.primaryCredentials()
             try {
-                val creds = session.primaryCredentials()
                 val page = session.album.episodePage(
                     albumId = current.albumId,
                     page = nextPage,
-                    ascending = current.ascending,
+                    ascending = asc,
                     recordDescending = detail.recordDescending,
                     credentials = creds,
                 )
                 _state.update { cur ->
-                    if (cur.album?.albumId != current.albumId) return@update cur
+                    if (cur.album?.albumId != current.albumId || cur.album.ascending != asc) return@update cur
                     cur.copy(
                         album = cur.album.copy(
                             tracks = (cur.album.tracks + page.items).distinctBy { it.id },
@@ -1231,10 +1481,14 @@ class XimalayaCatalogViewModel @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { cur ->
                     if (cur.album?.albumId != current.albumId) return@update cur
-                    cur.copy(album = cur.album.copy(loadingMore = false))
+                    cur.copy(
+                        album = cur.album.copy(loadingMore = false),
+                        message = XimalayaErrorMapper.messageFor(e),
+                    )
                 }
             }
         }
@@ -1313,17 +1567,25 @@ class XimalayaCatalogViewModel @Inject constructor(
                 cur.copy(album = cur.album.copy(importing = true))
             }
             try {
-                val allTracks = collectImportTracks(current, detail, targetTrack)
+                val collected = collectImportTracks(current, detail, targetTrack)
                 val recSkip = session.fetchRecommendedSkip(current.albumId)
                 val bookId = bookRepository.importXimalayaCoreAlbum(
                     detail = detail,
-                    tracks = allTracks,
+                    tracks = collected.tracks,
                     includePaid = true,
                     skipIntroMs = (recSkip?.introSeconds ?: 0) * 1_000L,
                     skipOutroMs = (recSkip?.outroSeconds ?: 0) * 1_000L,
                 )
                 val chapterId = targetTrack?.let {
                     bookRepository.findChapterIdByRemoteItemId(bookId, it.id)
+                }
+                val importMessage = when {
+                    collected.partialFailureError != null ->
+                        "已导入前 ${collected.tracks.size} 集（后续目录加载中断：${collected.partialFailureError}）"
+                    collected.cappedAtLimit ->
+                        "已导入前 ${collected.tracks.size} 集（全集共 ${maxOf(collected.totalKnown, collected.tracks.size)} 集，超出单次导入上限）"
+                    targetTrack == null -> "已加入书架"
+                    else -> null
                 }
                 _state.update { cur ->
                     if (cur.album?.albumId != current.albumId) return@update cur
@@ -1332,7 +1594,7 @@ class XimalayaCatalogViewModel @Inject constructor(
                             importing = false,
                             existingBookId = bookId,
                         ),
-                        message = if (targetTrack == null) "已加入书架" else null,
+                        message = importMessage,
                     )
                 }
                 onImported(bookId, chapterId)
@@ -1357,8 +1619,8 @@ class XimalayaCatalogViewModel @Inject constructor(
     ) {
         if (!XimalayaEndpoints.isValidId(albumId) || !XimalayaEndpoints.isValidId(trackId)) return
         viewModelScope.launch {
+            val creds = session.primaryCredentials()
             try {
-                val creds = session.primaryCredentials()
                 val existingId = bookRepository.findBookIdByRootUri(XimalayaEndpoints.rootUri(albumId))
                 if (existingId != null) {
                     val existingCh = bookRepository.findChapterIdByRemoteItemId(existingId, trackId)
@@ -1378,9 +1640,15 @@ class XimalayaCatalogViewModel @Inject constructor(
                 val merged = linkedMapOf<String, Track>()
                 firstPage.items.forEach { merged[it.id] = it }
                 if (trackId !in merged) {
-                    runCatching { session.playback.trackMetadata(trackId, creds) }
-                        .getOrNull()
-                        ?.let { merged[it.id] = it }
+                    val extra = try {
+                        session.playback.trackMetadata(trackId, creds)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.reportIfLoginExpired(creds, e)
+                        null
+                    }
+                    if (extra != null) merged[extra.id] = extra
                 }
                 val recSkip = session.fetchRecommendedSkip(albumId)
                 val bookId = bookRepository.importXimalayaCoreAlbum(
@@ -1395,42 +1663,59 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { it.copy(message = XimalayaErrorMapper.messageFor(e)) }
             }
         }
     }
 
+    private data class CollectedImportTracks(
+        val tracks: List<Track>,
+        val totalKnown: Int,
+        val cappedAtLimit: Boolean,
+        val partialFailureError: String? = null,
+    )
+
     private suspend fun collectImportTracks(
         current: XmlyAlbumUiState,
         detail: AlbumDetail,
         targetTrack: Track?,
-    ): List<Track> {
+    ): CollectedImportTracks {
         val creds = session.primaryCredentials()
         val collected = linkedMapOf<String, Track>()
         val page1 = if (current.ascending && current.tracks.isNotEmpty()) {
             current.tracks
         } else {
-            session.album.episodePage(
-                albumId = current.albumId,
-                page = 1,
-                ascending = true,
-                recordDescending = detail.recordDescending,
-                credentials = creds,
-            ).items
+            try {
+                session.album.episodePage(
+                    albumId = current.albumId,
+                    page = 1,
+                    ascending = true,
+                    recordDescending = detail.recordDescending,
+                    credentials = creds,
+                ).items
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
+                throw e
+            }
         }
         page1.forEach { collected[it.id] = it }
 
         val total = maxOf(current.totalTracks, detail.album.trackCount)
-        val totalPages = ((total + AlbumEpisodePageSize - 1) / AlbumEpisodePageSize)
-            .coerceIn(1, MAX_IMPORT_PAGES)
+        val rawTotalPages = if (total > 0) (total + AlbumEpisodePageSize - 1) / AlbumEpisodePageSize else 1
+        val totalPages = rawTotalPages.coerceIn(1, MAX_IMPORT_PAGES)
         val startPage = if (current.ascending && current.loadedPage > 1) {
             current.tracks.forEach { collected[it.id] = it }
             current.loadedPage + 1
         } else {
             2
         }
+        var cappedAtLimit = rawTotalPages > MAX_IMPORT_PAGES && collected.size < total
+        var partialFailureError: String? = null
         for (p in startPage..totalPages) {
-            val next = runCatching {
+            val next = try {
                 session.album.episodePage(
                     albumId = current.albumId,
                     page = p,
@@ -1438,14 +1723,30 @@ class XimalayaCatalogViewModel @Inject constructor(
                     recordDescending = detail.recordDescending,
                     credentials = creds,
                 )
-            }.getOrNull() ?: break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (session.reportIfLoginExpired(creds, e)) {
+                    throw e
+                }
+                partialFailureError = XimalayaErrorMapper.messageFor(e)
+                break
+            }
             next.items.forEach { collected[it.id] = it }
+            if (p == totalPages && next.hasMore) {
+                cappedAtLimit = true
+            }
             if (!next.hasMore) break
         }
         if (targetTrack != null && targetTrack.id !in collected) {
             collected[targetTrack.id] = targetTrack
         }
-        return collected.values.toList()
+        return CollectedImportTracks(
+            tracks = collected.values.toList(),
+            totalKnown = maxOf(total, collected.size),
+            cappedAtLimit = partialFailureError == null && cappedAtLimit && (total <= 0 || collected.size < total),
+            partialFailureError = partialFailureError,
+        )
     }
 
     // ---- Anchor Profile (Albums + Search + Tracks + Followings + Follow Toggle) -----------------
@@ -1453,6 +1754,8 @@ class XimalayaCatalogViewModel @Inject constructor(
     fun openAnchor(uid: String, initialProfile: AnchorProfile? = null) {
         if (!XimalayaEndpoints.isValidId(uid)) return
         anchorJob?.cancel()
+        anchorAlbumSearchJob?.cancel()
+        anchorLoadMoreJob?.cancel()
         _state.update {
             it.copy(
                 anchor = XmlyAnchorUiState(
@@ -1463,9 +1766,17 @@ class XimalayaCatalogViewModel @Inject constructor(
             )
         }
         anchorJob = viewModelScope.launch {
+            val acctEpoch = accountEpoch
+            val creds = session.primaryCredentials()
             try {
-                val creds = session.primaryCredentials()
-                val profile = runCatching { session.anchor.profile(uid, creds) }.getOrNull() ?: initialProfile
+                val profile = try {
+                    session.anchor.profile(uid, creds)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    session.reportIfLoginExpired(creds, e)
+                    null
+                } ?: initialProfile
                 val albumsPage = session.anchor.albums(uid, creds, page = 1, pageSize = 20)
                 _state.update { cur ->
                     if (cur.anchor?.uid != uid) return@update cur
@@ -1482,7 +1793,15 @@ class XimalayaCatalogViewModel @Inject constructor(
                 }
                 if (creds != null && creds.uid != uid) {
                     launch {
-                        runCatching { session.library.isFollowing(creds, uid) }.onSuccess { followed ->
+                        val followed = try {
+                            session.library.isFollowing(creds, uid)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            session.reportIfLoginExpired(creds, e)
+                            null
+                        }
+                        if (followed != null && acctEpoch == accountEpoch) {
                             _state.update { cur ->
                                 if (cur.anchor?.uid != uid) return@update cur
                                 cur.copy(anchor = cur.anchor.copy(following = followed))
@@ -1493,6 +1812,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { cur ->
                     if (cur.anchor?.uid != uid) return@update cur
                     cur.copy(
@@ -1521,6 +1841,7 @@ class XimalayaCatalogViewModel @Inject constructor(
     fun toggleFollowAnchor() {
         val anchor = _state.value.anchor ?: return
         if (anchor.togglingFollow) return
+        val acctEpoch = accountEpoch
         viewModelScope.launch {
             val creds = session.primaryCredentials()
             if (creds == null) {
@@ -1534,6 +1855,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             }
             try {
                 session.library.setFollowing(creds, anchor.uid, nextFollow)
+                if (acctEpoch != accountEpoch) return@launch
                 _state.update { cur ->
                     if (cur.anchor?.uid != anchor.uid) return@update cur
                     cur.copy(
@@ -1544,6 +1866,7 @@ class XimalayaCatalogViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { cur ->
                     cur.copy(
                         anchor = cur.anchor?.copy(togglingFollow = false),
@@ -1555,11 +1878,15 @@ class XimalayaCatalogViewModel @Inject constructor(
     }
 
     fun setAnchorAlbumQuery(query: String) {
+        if (query.isBlank()) {
+            anchorAlbumSearchJob?.cancel()
+        }
         _state.update { cur ->
             cur.copy(
                 anchor = cur.anchor?.copy(
                     albumQuery = query,
                     albumSearchResults = if (query.isBlank()) null else cur.anchor.albumSearchResults,
+                    searchingAlbums = if (query.isBlank()) false else cur.anchor.searchingAlbums,
                 ),
             )
         }
@@ -1569,15 +1896,17 @@ class XimalayaCatalogViewModel @Inject constructor(
         val anchor = _state.value.anchor ?: return
         val q = anchor.albumQuery.trim()
         if (q.isEmpty()) return
-        viewModelScope.launch {
+        val uid = anchor.uid
+        anchorAlbumSearchJob?.cancel()
+        anchorAlbumSearchJob = viewModelScope.launch {
             _state.update { cur ->
-                if (cur.anchor?.uid != anchor.uid) return@update cur
+                if (cur.anchor?.uid != uid) return@update cur
                 cur.copy(anchor = cur.anchor.copy(searchingAlbums = true))
             }
             try {
-                val res = session.anchor.searchAlbums(anchor.uid, q, page = 1, pageSize = 20)
+                val res = session.anchor.searchAlbums(uid, q, page = 1, pageSize = 20)
                 _state.update { cur ->
-                    if (cur.anchor?.uid != anchor.uid) return@update cur
+                    if (cur.anchor?.uid != uid || cur.anchor.albumQuery.trim() != q) return@update cur
                     cur.copy(
                         anchor = cur.anchor.copy(
                             albumSearchResults = res.items,
@@ -1589,8 +1918,9 @@ class XimalayaCatalogViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 _state.update { cur ->
+                    if (cur.anchor?.uid != uid || cur.anchor.albumQuery.trim() != q) return@update cur
                     cur.copy(
-                        anchor = cur.anchor?.copy(searchingAlbums = false),
+                        anchor = cur.anchor.copy(searchingAlbums = false),
                         message = XimalayaErrorMapper.messageFor(e),
                     )
                 }
@@ -1602,13 +1932,14 @@ class XimalayaCatalogViewModel @Inject constructor(
         val anchor = _state.value.anchor ?: return
         if (anchor.loading || anchor.loadingMore || !anchor.albumsHasMore) return
         val nextPage = anchor.albumsPage + 1
-        viewModelScope.launch {
+        anchorLoadMoreJob?.cancel()
+        anchorLoadMoreJob = viewModelScope.launch {
             _state.update { cur ->
                 if (cur.anchor?.uid != anchor.uid) return@update cur
                 cur.copy(anchor = cur.anchor.copy(loadingMore = true))
             }
+            val creds = session.primaryCredentials()
             try {
-                val creds = session.primaryCredentials()
                 val res = session.anchor.albums(anchor.uid, creds, page = nextPage, pageSize = 20)
                 _state.update { cur ->
                     if (cur.anchor?.uid != anchor.uid) return@update cur
@@ -1623,10 +1954,14 @@ class XimalayaCatalogViewModel @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                session.reportIfLoginExpired(creds, e)
                 _state.update { cur ->
                     if (cur.anchor?.uid != anchor.uid) return@update cur
-                    cur.copy(anchor = cur.anchor.copy(loadingMore = false))
+                    cur.copy(
+                        anchor = cur.anchor.copy(loadingMore = false),
+                        message = XimalayaErrorMapper.messageFor(e),
+                    )
                 }
             }
         }
@@ -1636,7 +1971,8 @@ class XimalayaCatalogViewModel @Inject constructor(
         val anchor = _state.value.anchor ?: return
         if (!reset && (anchor.loading || anchor.loadingMore || !anchor.tracksHasMore)) return
         val nextPage = if (reset) 1 else anchor.tracksPage + 1
-        viewModelScope.launch {
+        anchorLoadMoreJob?.cancel()
+        anchorLoadMoreJob = viewModelScope.launch {
             _state.update { cur ->
                 if (cur.anchor?.uid != anchor.uid) return@update cur
                 cur.copy(anchor = cur.anchor.copy(loadingMore = true))
@@ -1657,10 +1993,13 @@ class XimalayaCatalogViewModel @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _state.update { cur ->
                     if (cur.anchor?.uid != anchor.uid) return@update cur
-                    cur.copy(anchor = cur.anchor.copy(loadingMore = false))
+                    cur.copy(
+                        anchor = cur.anchor.copy(loadingMore = false),
+                        message = XimalayaErrorMapper.messageFor(e),
+                    )
                 }
             }
         }
@@ -1670,7 +2009,8 @@ class XimalayaCatalogViewModel @Inject constructor(
         val anchor = _state.value.anchor ?: return
         if (!reset && (anchor.loading || anchor.loadingMore || !anchor.followingsHasMore)) return
         val nextPage = if (reset) 1 else anchor.followingsPage + 1
-        viewModelScope.launch {
+        anchorLoadMoreJob?.cancel()
+        anchorLoadMoreJob = viewModelScope.launch {
             _state.update { cur ->
                 if (cur.anchor?.uid != anchor.uid) return@update cur
                 cur.copy(anchor = cur.anchor.copy(loadingMore = true))
@@ -1691,10 +2031,13 @@ class XimalayaCatalogViewModel @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _state.update { cur ->
                     if (cur.anchor?.uid != anchor.uid) return@update cur
-                    cur.copy(anchor = cur.anchor.copy(loadingMore = false))
+                    cur.copy(
+                        anchor = cur.anchor.copy(loadingMore = false),
+                        message = XimalayaErrorMapper.messageFor(e),
+                    )
                 }
             }
         }
@@ -1705,11 +2048,14 @@ class XimalayaCatalogViewModel @Inject constructor(
         return when {
             cur.anchor != null -> {
                 anchorJob?.cancel()
+                anchorAlbumSearchJob?.cancel()
+                anchorLoadMoreJob?.cancel()
                 _state.update { it.copy(anchor = null) }
                 true
             }
             cur.album != null -> {
                 albumJob?.cancel()
+                albumLoadMoreJob?.cancel()
                 episodeSearchJob?.cancel()
                 _state.update { it.copy(album = null) }
                 true
@@ -1724,7 +2070,10 @@ class XimalayaCatalogViewModel @Inject constructor(
 
     fun resetNested() {
         anchorJob?.cancel()
+        anchorAlbumSearchJob?.cancel()
+        anchorLoadMoreJob?.cancel()
         albumJob?.cancel()
+        albumLoadMoreJob?.cancel()
         episodeSearchJob?.cancel()
         _state.update { it.copy(anchor = null, album = null) }
     }

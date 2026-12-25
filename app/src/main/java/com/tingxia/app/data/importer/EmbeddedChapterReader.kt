@@ -155,6 +155,13 @@ class EmbeddedChapterReader @Inject constructor(
             val samplesPerChunk: Long,
         )
 
+        private data class ElstTimeline(
+            val emptyDelayMs: Long = 0L,
+            val startTrimMs: Long = 0L,
+        ) {
+            val offsetMs: Long get() = emptyDelayMs - startTrimMs
+        }
+
         private fun parseMoov(channel: FileChannel, fileSize: Long, moov: BoxHeader): List<EmbeddedChapter>? {
             var movieTimescale = 0L
             var movieDurationMs = 0L
@@ -237,23 +244,45 @@ class EmbeddedChapterReader @Inject constructor(
             val data = ByteArray(size.toInt())
             if (!readFully(channel, box.payloadStart, data)) return null
             val version = data[0].toInt() and 0xFF
-            return when (version) {
+            val candidates: List<Pair<Int, Long>> = when (version) {
                 1 -> {
                     if (data.size < 9) return null
-                    val count4 = readUInt32(data, 5)
-                    parseChplEntries(data, startOffset = 9, count = count4)
-                        ?: parseChplEntries(data, startOffset = 9, count = (data[8].toInt() and 0xFF).toLong())
+                    buildList<Pair<Int, Long>> {
+                        // 1) 1-byte reserved + 4-byte count (also matches 4-byte zero reserved + 1-byte count for <=255)
+                        add(9 to readUInt32(data, 5))
+                        // 2) Standard Nero/FFmpeg v1: 4-byte reserved (possibly non-zero) + 1-byte count at offset 8
+                        add(9 to (data[8].toInt() and 0xFF).toLong())
+                        // 3) 4-byte reserved + 4-byte count at offset 8, entries starting at offset 12
+                        if (data.size >= 12) add(12 to readUInt32(data, 8))
+                        // 4) Fallback: no reserved byte, 4-byte count at offset 4, entries at offset 8
+                        add(8 to readUInt32(data, 4))
+                    }
                 }
                 0 -> {
-                    val count4 = readUInt32(data, 4)
-                    parseChplEntries(data, startOffset = 8, count = count4)
-                        ?: parseChplEntries(data, startOffset = 5, count = (data[4].toInt() and 0xFF).toLong())
+                    buildList<Pair<Int, Long>> {
+                        add(5 to (data[4].toInt() and 0xFF).toLong())
+                        add(8 to readUInt32(data, 4))
+                    }
                 }
-                else -> null
+                else -> return null
             }
+            // Prefer a layout whose entries consume the box cleanly to the end (exact match).
+            for ((startOffset, count) in candidates) {
+                parseChplEntries(data, startOffset, count, requireExactEnd = true)?.let { return it }
+            }
+            // Allow trailing zero padding if no exact-end layout matched.
+            for ((startOffset, count) in candidates) {
+                parseChplEntries(data, startOffset, count, requireExactEnd = false)?.let { return it }
+            }
+            return null
         }
 
-        private fun parseChplEntries(data: ByteArray, startOffset: Int, count: Long): List<RawNeroChapter>? {
+        private fun parseChplEntries(
+            data: ByteArray,
+            startOffset: Int,
+            count: Long,
+            requireExactEnd: Boolean,
+        ): List<RawNeroChapter>? {
             if (count <= 0L || count > MAX_CHAPTERS) return null
             val n = count.toInt()
             var offset = startOffset
@@ -270,6 +299,12 @@ class EmbeddedChapterReader @Inject constructor(
                 val title = decodeTitleBytes(data, offset, titleLen, Charsets.UTF_8)
                 offset += titleLen
                 result += RawNeroChapter(startMs = ts100ns / 10_000L, title = title)
+            }
+            if (requireExactEnd && offset != data.size) return null
+            if (!requireExactEnd && offset < data.size) {
+                for (i in offset until data.size) {
+                    if (data[i].toInt() != 0) return null
+                }
             }
             return result
         }
@@ -392,37 +427,57 @@ class EmbeddedChapterReader @Inject constructor(
             return readInt32(buf, 8)
         }
 
-        private fun parseElstInitialDelayMs(
+        /**
+         * Parses the net timeline shift from `edts/elst` in milliseconds:
+         * - Leading empty edits (`media_time == -1`) shift presentation forward (`+delayMs`).
+         * - The first active edit with positive `media_time > 0` trims the start of the track (`-trimMs`).
+         */
+        private fun parseElstTimeline(
             channel: FileChannel,
             edtsBox: BoxHeader?,
             movieTimescale: Long,
-        ): Long {
-            if (edtsBox == null || movieTimescale <= 0L) return 0L
-            var delayMs = 0L
+            trackTimescale: Long,
+        ): ElstTimeline {
+            if (edtsBox == null) return ElstTimeline()
+            var timeline = ElstTimeline()
             forEachChildBox(channel, edtsBox.payloadStart, edtsBox.boxEnd, depth = 3) { child ->
                 if (child.type != BOX_ELST) return@forEachChildBox
                 val size = child.payloadSize
-                if (size < 20L) return@forEachChildBox
-                val buf = ByteArray(minOf(size, 28L).toInt())
-                if (!readFully(channel, child.payloadStart, buf)) return@forEachChildBox
-                val version = buf[0].toInt() and 0xFF
-                val entryCount = readUInt32(buf, 4)
+                if (size < 8L || size > MAX_ATOM_READ_BYTES) return@forEachChildBox
+                val hdr = ByteArray(8)
+                if (!readFully(channel, child.payloadStart, hdr)) return@forEachChildBox
+                val version = hdr[0].toInt() and 0xFF
+                val entryCount = readUInt32(hdr, 4)
                 if (entryCount <= 0L) return@forEachChildBox
-                if (version == 0 && buf.size >= 20) {
-                    val segDuration = readUInt32(buf, 8)
-                    val mediaTime = readInt32(buf, 12)
-                    if (mediaTime == -1 && segDuration > 0L) {
-                        delayMs = scaleToMs(segDuration, movieTimescale)
-                    }
-                } else if (version == 1 && buf.size >= 28) {
-                    val segDuration = readInt64(buf, 8)
-                    val mediaTime = readInt64(buf, 16)
-                    if (mediaTime == -1L && segDuration > 0L) {
-                        delayMs = scaleToMs(segDuration, movieTimescale)
+                val entrySize = when (version) {
+                    0 -> 12
+                    1 -> 20
+                    else -> return@forEachChildBox
+                }
+                val maxEntries = minOf(entryCount, 64L, (size - 8L) / entrySize).toInt()
+                if (maxEntries <= 0) return@forEachChildBox
+                val buf = ByteArray(maxEntries * entrySize)
+                if (!readFully(channel, child.payloadStart + 8L, buf)) return@forEachChildBox
+                var emptyDelayMs = 0L
+                var startTrimMs = 0L
+                for (i in 0 until maxEntries) {
+                    val pos = i * entrySize
+                    val segDuration = if (version == 0) readUInt32(buf, pos) else readInt64(buf, pos)
+                    val mediaTime = if (version == 0) readInt32(buf, pos + 4).toLong() else readInt64(buf, pos + 8)
+                    if (mediaTime == -1L) {
+                        if (segDuration > 0L && movieTimescale > 0L) {
+                            emptyDelayMs += scaleToMs(segDuration, movieTimescale)
+                        }
+                    } else {
+                        if (mediaTime > 0L && trackTimescale > 0L) {
+                            startTrimMs = scaleToMs(mediaTime, trackTimescale)
+                        }
+                        break
                     }
                 }
+                timeline = ElstTimeline(emptyDelayMs = emptyDelayMs, startTrimMs = startTrimMs)
             }
-            return delayMs
+            return timeline
         }
 
         private fun parseQuickTimeChapterTrack(
@@ -518,17 +573,30 @@ class EmbeddedChapterReader @Inject constructor(
                 }
             }
 
-            val initialDelayMs = parseElstInitialDelayMs(channel, track.edtsBox, movieTimescale)
+            val elst = parseElstTimeline(
+                channel = channel,
+                edtsBox = track.edtsBox,
+                movieTimescale = movieTimescale,
+                trackTimescale = track.mdhdTimescale,
+            )
+            val timelineOffsetMs = elst.offsetMs
+            val presentationFloorMs = elst.emptyDelayMs
             val chapters = ArrayList<EmbeddedChapter>(totalSamples)
             var currentTicks = 0L
             for (i in 0 until totalSamples) {
                 val durTicks = sttsDurations[i]
-                val startMs = initialDelayMs + scaleToMs(currentTicks, track.mdhdTimescale)
+                val rawStartMs = timelineOffsetMs + scaleToMs(currentTicks, track.mdhdTimescale)
                 currentTicks += durTicks
-                var endMs = initialDelayMs + scaleToMs(currentTicks, track.mdhdTimescale)
-                if (i == totalSamples - 1 && durTicks == 0L && movieDurationMs > startMs) {
-                    endMs = movieDurationMs
+                var rawEndMs = timelineOffsetMs + scaleToMs(currentTicks, track.mdhdTimescale)
+                val clampedStartMs = rawStartMs.coerceAtLeast(presentationFloorMs)
+                if (i == totalSamples - 1 && durTicks == 0L && movieDurationMs > clampedStartMs) {
+                    rawEndMs = movieDurationMs
                 }
+                // Chapters ending at or before elst.emptyDelayMs were trimmed away by startTrimMs;
+                // chapters straddling the edit start clamp to elst.emptyDelayMs (never leaking into the empty delay).
+                if (rawEndMs <= presentationFloorMs) continue
+                val startMs = clampedStartMs
+                val endMs = rawEndMs
                 if (endMs - startMs < MIN_CHAPTER_MS) continue
                 val offset = sampleOffsets[i]
                 val size = stszSizes[i]

@@ -45,6 +45,7 @@ import javax.inject.Inject
 
 const val UNDO_SEEK_MIN_DELTA_MS = 5_000L
 const val UNDO_SEEK_AUTO_DISMISS_MS = 6_000L
+private const val XIMALAYA_FAVORITE_SYNC_MAX_PAGES = 8
 
 data class UndoSeekPoint(
     val bookId: Long,
@@ -53,6 +54,27 @@ data class UndoSeekPoint(
     val chapterTitle: String,
     val label: String,
 )
+
+internal enum class PreviousChapterUndoKind {
+    NONE,
+    RESTART_CHAPTER,
+    PREVIOUS_CHAPTER,
+}
+
+internal fun resolvePreviousChapterUndo(
+    hasChapter: Boolean,
+    chapterIndex: Int,
+    beforePositionMs: Long,
+    didSwitchChapter: Boolean,
+    minDeltaMs: Long = UNDO_SEEK_MIN_DELTA_MS,
+): PreviousChapterUndoKind {
+    if (!hasChapter) return PreviousChapterUndoKind.NONE
+    return if (didSwitchChapter) {
+        if (chapterIndex > 0) PreviousChapterUndoKind.PREVIOUS_CHAPTER else PreviousChapterUndoKind.NONE
+    } else {
+        if (beforePositionMs >= minDeltaMs) PreviousChapterUndoKind.RESTART_CHAPTER else PreviousChapterUndoKind.NONE
+    }
+}
 
 fun shouldRecordUndoSeek(
     currentChapterId: Long?,
@@ -64,6 +86,25 @@ fun shouldRecordUndoSeek(
     if (currentChapterId == null) return false
     if (targetChapterId != null && targetChapterId != currentChapterId) return true
     return kotlin.math.abs(targetPosMs - currentPosMs) >= minDeltaMs
+}
+
+data class ChapterPickerPlaybackSnapshot(
+    val chapterId: Long? = null,
+    val progressFraction: Float? = null,
+    val isPlaying: Boolean = false,
+    val isLoading: Boolean = false,
+)
+
+private fun PlayerUiState.toPickerPlaybackSnapshot(): ChapterPickerPlaybackSnapshot {
+    val progress = durationMs.takeIf { it > 0L }?.let {
+        ((positionMs * 100L) / it).toInt() / 100f
+    }
+    return ChapterPickerPlaybackSnapshot(
+        chapterId = chapterId,
+        progressFraction = progress,
+        isPlaying = isPlaying,
+        isLoading = isPreparing || isBuffering,
+    )
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -84,6 +125,16 @@ class PlayerViewModel @Inject constructor(
     val downloadMessage = downloads.message
 
     val state: StateFlow<PlayerUiState> = playerController.state
+
+    val miniBookMeta: StateFlow<MiniBookMetadata> = state
+        .map { it.toMiniBookMetadata() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, state.value.toMiniBookMetadata())
+
+    val pickerPlaybackSnapshot: StateFlow<ChapterPickerPlaybackSnapshot> = state
+        .map { it.toPickerPlaybackSnapshot() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, state.value.toPickerPlaybackSnapshot())
 
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
@@ -170,7 +221,14 @@ class PlayerViewModel @Inject constructor(
     private val _ximalayaComments = MutableStateFlow(XimalayaCommentsUiState())
     val ximalayaComments: StateFlow<XimalayaCommentsUiState> = _ximalayaComments.asStateFlow()
     private var commentsJob: Job? = null
+    private var commentsLoadMoreJob: Job? = null
+    private var commentsPostJob: Job? = null
+    private val commentActionJobs = mutableMapOf<String, Job>()
     private val knownFavoriteTrackIds = mutableSetOf<String>()
+    private var favoriteSyncedUid: String? = null
+    private var favoriteSyncingUid: String? = null
+    private var favoriteSyncJob: Job? = null
+    private var favoriteToggling: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -179,14 +237,75 @@ class PlayerViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            combine(liveBook, state.map { it.chapterId }.distinctUntilChanged()) { book, chId ->
-                book to chId
-            }.collect { (book, chId) ->
-                if (book == null || !book.isXimalaya || chId == null) {
+            combine(
+                liveBook.map { b -> b?.let { it.id to it.isXimalaya } }.distinctUntilChanged(),
+                state.map { it.chapterId }.distinctUntilChanged(),
+            ) { bookInfo, chId ->
+                bookInfo to chId
+            }.collect { (bookInfo, chId) ->
+                if (bookInfo == null || !bookInfo.second || chId == null) {
                     _ximalayaTrackFavorited.value = false
                 } else {
-                    val trackId = bookRepository.getChapter(chId)?.remoteItemId
-                    _ximalayaTrackFavorited.value = trackId != null && trackId in knownFavoriteTrackIds
+                    val trackId = chapters.value.firstOrNull { it.id == chId }?.remoteItemId
+                        ?: bookRepository.getChapter(chId)?.remoteItemId
+                    if (trackId.isNullOrBlank()) {
+                        _ximalayaTrackFavorited.value = false
+                    } else {
+                        val creds = ximalayaSession.primaryCredentials()
+                        if (creds == null) {
+                            favoriteSyncJob?.cancel()
+                            favoriteSyncJob = null
+                            favoriteSyncingUid = null
+                            favoriteSyncedUid = null
+                            knownFavoriteTrackIds.clear()
+                            _ximalayaTrackFavorited.value = false
+                        } else {
+                            if (favoriteSyncedUid != creds.uid && favoriteSyncingUid != creds.uid) {
+                                syncXimalayaFavorites(creds, trackId)
+                            }
+                            _ximalayaTrackFavorited.value = trackId in knownFavoriteTrackIds
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun syncXimalayaFavorites(
+        creds: io.github.marckuku.listentime.core.model.Credentials,
+        activeTrackId: String,
+    ) {
+        if (favoriteSyncedUid == creds.uid || favoriteSyncingUid == creds.uid) return
+        favoriteSyncJob?.cancel()
+        favoriteSyncingUid = creds.uid
+        favoriteSyncJob = viewModelScope.launch {
+            val fetched = mutableSetOf<String>()
+            try {
+                var page = 1
+                while (page <= XIMALAYA_FAVORITE_SYNC_MAX_PAGES) {
+                    val res = ximalayaSession.library.favoriteIdPage(creds, page)
+                    fetched.addAll(res.ids)
+                    if (!res.hasMore) break
+                    page++
+                }
+                knownFavoriteTrackIds.clear()
+                knownFavoriteTrackIds.addAll(fetched)
+                favoriteSyncedUid = creds.uid
+                val currentChapterId = state.value.chapterId
+                val currentTrackId = currentChapterId?.let { id ->
+                    chapters.value.firstOrNull { it.id == id }?.remoteItemId
+                        ?: bookRepository.getChapter(id)?.remoteItemId
+                } ?: activeTrackId
+                if (liveBook.value?.isXimalaya == true) {
+                    _ximalayaTrackFavorited.value = currentTrackId in knownFavoriteTrackIds
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep existing in-memory set if remote favorite list temporarily fails.
+            } finally {
+                if (favoriteSyncingUid == creds.uid) {
+                    favoriteSyncingUid = null
                 }
             }
         }
@@ -208,7 +327,9 @@ class PlayerViewModel @Inject constructor(
             chapterTitle = state.value.chapterTitle.orEmpty(), chapterId = key.chapterId)
         textJob = viewModelScope.launch {
             try {
-                val book = bookRepository.getBook(key.bookId) ?: error("书籍不存在")
+                val book = liveBook.value?.takeIf { it.id == key.bookId }
+                    ?: bookRepository.getBook(key.bookId)
+                    ?: error("书籍不存在")
                 val list = bookRepository.getChapters(key.bookId)
                 val chapter = list.firstOrNull { it.id == key.chapterId } ?: error("章节不存在")
                 val timeline = chapterTextRepository.timelineFor(book, chapter, list)
@@ -242,10 +363,9 @@ class PlayerViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val isRemote: StateFlow<Boolean> = state
-        .map { it.bookId }
+    private val isRemote: StateFlow<Boolean> = liveBook
+        .map { it?.isRemote == true }
         .distinctUntilChanged()
-        .map { bookId -> bookId?.let { bookRepository.getBook(it)?.isRemote } ?: false }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** Sheet-local controls; the chapter data itself is merged in from [chapters]. */
@@ -253,11 +373,16 @@ class PlayerViewModel @Inject constructor(
 
     val picker: StateFlow<ChapterPickerUiState> =
         combine(_picker, chapters, isRemote) { picker, list, remote ->
+            val nextControls = if (picker.controls.selection.isEmpty()) {
+                picker.controls
+            } else {
+                picker.controls.retainExisting(list.mapTo(mutableSetOf()) { it.id })
+            }
             picker.copy(
                 chapters = list,
                 isRemote = remote,
                 // A rescan can delete chapters while they sit in a selection.
-                controls = picker.controls.retainExisting(list.mapTo(mutableSetOf()) { it.id }),
+                controls = nextControls,
             )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChapterPickerUiState())
 
@@ -299,6 +424,21 @@ class PlayerViewModel @Inject constructor(
 
     fun togglePlayPause() = playerController.togglePlayPause()
 
+    fun retryPlayback() {
+        val s = state.value
+        playerController.clearError()
+        val bookId = s.bookId
+        if (bookId != null) {
+            playBook(
+                bookId = bookId,
+                chapterId = s.chapterId,
+                positionMs = s.chapterPositionMs.takeIf { it > 0L },
+            )
+        } else {
+            playerController.togglePlayPause()
+        }
+    }
+
     fun seekTo(ms: Long) {
         val s = state.value
         recordUndoSeek(
@@ -336,22 +476,39 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun previousChapter() {
-        val s = state.value
-        if (s.positionMs > 3_000L) {
-            recordUndoSeek(
-                targetChapterId = s.chapterId,
+        val before = state.value
+        playerController.previousChapter()
+        val after = state.value
+        val chapterChanged = after.chapterId != null && after.chapterId != before.chapterId
+        val didSwitchChapter = when {
+            chapterChanged -> true
+            before.positionMs > 3_000L -> false
+            !before.isPreparing -> after.isPreparing && before.chapterIndex > 0
+            else -> before.chapterIndex > 0
+        }
+        when (
+            resolvePreviousChapterUndo(
+                hasChapter = before.chapterId != null && before.isConnected,
+                chapterIndex = before.chapterIndex,
+                beforePositionMs = before.positionMs,
+                didSwitchChapter = didSwitchChapter,
+            )
+        ) {
+            PreviousChapterUndoKind.RESTART_CHAPTER -> recordUndoSeek(
+                targetChapterId = before.chapterId,
                 targetPosMs = 0L,
                 label = "回到章首",
-                currentPosOverrideMs = s.positionMs,
+                currentPosOverrideMs = before.positionMs,
+                snapshot = before,
             )
-        } else if (s.chapterIndex > 0) {
-            recordUndoSeek(
+            PreviousChapterUndoKind.PREVIOUS_CHAPTER -> recordUndoSeek(
                 targetChapterId = -1L,
                 targetPosMs = 0L,
                 label = "切换上一章",
+                snapshot = before,
             )
+            PreviousChapterUndoKind.NONE -> Unit
         }
-        playerController.previousChapter()
     }
 
     fun setSpeed(speed: Float, forBook: Boolean = true) = playerController.setSpeed(speed, asBookDefault = forBook)
@@ -392,13 +549,18 @@ class PlayerViewModel @Inject constructor(
      * state is preserved. Falls back to a full [PlayerController.playBook] otherwise.
      */
     fun playChapter(chapterId: Long) {
+        val s = state.value
+        if (s.chapterId == chapterId) {
+            if (s.lastError != null) retryPlayback()
+            return
+        }
         recordUndoSeek(
             targetChapterId = chapterId,
             targetPosMs = 0L,
             label = "切换章节",
         )
         if (playerController.playChapterInCurrentBook(chapterId)) return
-        val bookId = state.value.bookId ?: return
+        val bookId = s.bookId ?: return
         playBook(bookId, chapterId)
     }
 
@@ -424,7 +586,9 @@ class PlayerViewModel @Inject constructor(
         val ids = _picker.value.controls.selection.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            val book = bookRepository.getBook(bookId) ?: return@launch
+            val book = liveBook.value?.takeIf { it.id == bookId }
+                ?: bookRepository.getBook(bookId)
+                ?: return@launch
             try {
                 val keys = chapters.value.filter { it.id in ids }.mapNotNull { chapter ->
                     chapter.remoteItemId?.let { itemId ->
@@ -453,6 +617,8 @@ class PlayerViewModel @Inject constructor(
                     ids.size,
                 )
                 clearSelection()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _toast.value = e.message
             }
@@ -469,7 +635,9 @@ class PlayerViewModel @Inject constructor(
         val bookId = state.value.bookId ?: return
         val itemId = chapter.remoteItemId ?: return
         viewModelScope.launch {
-            val book = bookRepository.getBook(bookId) ?: return@launch
+            val book = liveBook.value?.takeIf { it.id == bookId }
+                ?: bookRepository.getBook(bookId)
+                ?: return@launch
             try {
                 downloads.remove(listOf(
                     cacheManager.cacheKeyForBookChapter(book, itemId),
@@ -493,6 +661,8 @@ class PlayerViewModel @Inject constructor(
             try {
                 bookmarkRepository.addBookmark(bookId, chapterId, s.chapterPositionMs, normalizedNote)
                 _toast.value = app.getString(R.string.bookmark_added)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _toast.value = e.message ?: app.getString(R.string.bookmark_add_failed)
             }
@@ -504,6 +674,8 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 bookmarkRepository.updateNote(id, normalizedNote)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _toast.value = e.message ?: "更新书签备注失败"
             }
@@ -514,6 +686,8 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 bookmarkRepository.delete(id)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _toast.value = e.message ?: "删除书签失败"
             }
@@ -557,17 +731,17 @@ class PlayerViewModel @Inject constructor(
         targetPosMs: Long,
         label: String,
         currentPosOverrideMs: Long? = null,
+        snapshot: PlayerUiState = state.value,
     ) {
-        val s = state.value
-        val bookId = s.bookId ?: return
-        val chapterId = s.chapterId ?: return
-        val currentPos = currentPosOverrideMs ?: s.chapterPositionMs
+        val bookId = snapshot.bookId ?: return
+        val chapterId = snapshot.chapterId ?: return
+        val currentPos = currentPosOverrideMs ?: snapshot.chapterPositionMs
         if (!shouldRecordUndoSeek(chapterId, targetChapterId, currentPos, targetPosMs)) return
         _undoSeekPoint.value = UndoSeekPoint(
             bookId = bookId,
             chapterId = chapterId,
-            positionMs = s.chapterPositionMs.coerceAtLeast(0L),
-            chapterTitle = s.chapterTitle.orEmpty(),
+            positionMs = snapshot.chapterPositionMs.coerceAtLeast(0L),
+            chapterTitle = snapshot.chapterTitle.orEmpty(),
             label = label,
         )
         undoSeekDismissJob?.cancel()
@@ -583,6 +757,8 @@ class PlayerViewModel @Inject constructor(
             try {
                 playerController.setSkipOffsets(bookId, skipIntroMs, skipOutroMs)
                 _toast.value = app.getString(R.string.skip_offsets_saved)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _toast.value = e.message ?: app.getString(R.string.skip_offsets_failed)
             }
@@ -592,7 +768,9 @@ class PlayerViewModel @Inject constructor(
     fun applyXimalayaRecommendedSkip() {
         val bookId = state.value.bookId ?: return
         viewModelScope.launch {
-            val book = bookRepository.getBook(bookId) ?: return@launch
+            val book = liveBook.value?.takeIf { it.id == bookId }
+                ?: bookRepository.getBook(bookId)
+                ?: return@launch
             val albumId = book.remoteAudioBookId?.takeIf { book.isXimalaya && it.isNotBlank() } ?: return@launch
             val creds = ximalayaSession.primaryCredentials()
             if (creds == null) {
@@ -616,39 +794,64 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun toggleXimalayaTrackFavorite() {
+        if (favoriteToggling) return
         val bookId = state.value.bookId ?: return
         val chapterId = state.value.chapterId ?: return
+        favoriteToggling = true
         viewModelScope.launch {
-            val book = bookRepository.getBook(bookId) ?: return@launch
-            val albumId = book.remoteAudioBookId?.takeIf { book.isXimalaya && it.isNotBlank() } ?: return@launch
-            val trackId = bookRepository.getChapter(chapterId)?.remoteItemId ?: return@launch
-            val creds = ximalayaSession.primaryCredentials()
-            if (creds == null) {
-                _toast.value = "请先登录喜马拉雅账号后再收藏声音"
-                return@launch
-            }
-            val nextFav = !_ximalayaTrackFavorited.value
             try {
+                val book = liveBook.value?.takeIf { it.id == bookId }
+                    ?: bookRepository.getBook(bookId)
+                    ?: return@launch
+                val albumId = book.remoteAudioBookId?.takeIf { book.isXimalaya && it.isNotBlank() } ?: return@launch
+                val trackId = chapters.value.firstOrNull { it.id == chapterId }?.remoteItemId
+                    ?: bookRepository.getChapter(chapterId)?.remoteItemId
+                    ?: return@launch
+                val creds = ximalayaSession.primaryCredentials()
+                if (creds == null) {
+                    _toast.value = "请先登录喜马拉雅账号后再收藏声音"
+                    return@launch
+                }
+                val nextFav = !_ximalayaTrackFavorited.value
                 ximalayaSession.library.setFavorite(creds, trackId, albumId, nextFav)
                 if (nextFav) knownFavoriteTrackIds.add(trackId) else knownFavoriteTrackIds.remove(trackId)
-                _ximalayaTrackFavorited.value = nextFav
+                if (state.value.chapterId == chapterId) {
+                    _ximalayaTrackFavorited.value = nextFav
+                }
                 _toast.value = if (nextFav) "已收藏到喜马拉雅" else "已取消收藏"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _toast.value = XimalayaErrorMapper.messageFor(e)
+            } finally {
+                favoriteToggling = false
             }
         }
+    }
+
+    private fun cancelCommentJobs() {
+        commentsJob?.cancel()
+        commentsJob = null
+        commentsLoadMoreJob?.cancel()
+        commentsLoadMoreJob = null
+        commentsPostJob?.cancel()
+        commentsPostJob = null
+        commentActionJobs.values.forEach { it.cancel() }
+        commentActionJobs.clear()
     }
 
     fun openXimalayaComments() {
         val bookId = state.value.bookId ?: return
         val chapterId = state.value.chapterId ?: return
-        commentsJob?.cancel()
+        cancelCommentJobs()
         commentsJob = viewModelScope.launch {
-            val book = bookRepository.getBook(bookId) ?: return@launch
+            val book = liveBook.value?.takeIf { it.id == bookId }
+                ?: bookRepository.getBook(bookId)
+                ?: return@launch
             if (!book.isXimalaya) return@launch
-            val chapter = bookRepository.getChapter(chapterId) ?: return@launch
+            val chapter = chapters.value.firstOrNull { it.id == chapterId }
+                ?: bookRepository.getChapter(chapterId)
+                ?: return@launch
             val trackId = chapter.remoteItemId?.takeIf { it.isNotBlank() } ?: return@launch
             val creds = ximalayaSession.primaryCredentials()
             _ximalayaComments.value = XimalayaCommentsUiState(
@@ -660,29 +863,46 @@ class PlayerViewModel @Inject constructor(
             )
             try {
                 val page = ximalayaSession.comments.load(trackId, page = 1, credentials = creds)
-                _ximalayaComments.update {
-                    it.copy(
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId || !cur.visible) return@update cur
+                    cur.copy(
                         items = page.items,
                         total = page.total,
                         page = page.page,
                         hasMore = page.hasMore,
                         loading = false,
                         error = null,
+                        actionError = null,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _ximalayaComments.update {
-                    it.copy(loading = false, error = XimalayaErrorMapper.messageFor(e))
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId || !cur.visible) return@update cur
+                    cur.copy(loading = false, error = XimalayaErrorMapper.messageFor(e))
                 }
             }
         }
     }
 
     fun closeXimalayaComments() {
-        commentsJob?.cancel()
-        _ximalayaComments.update { it.copy(visible = false) }
+        cancelCommentJobs()
+        _ximalayaComments.update {
+            it.copy(
+                visible = false,
+                loading = false,
+                loadingMore = false,
+                posting = false,
+                actionError = null,
+                likingCommentIds = emptySet(),
+                deletingCommentIds = emptySet(),
+            )
+        }
+    }
+
+    fun clearXimalayaCommentActionError() {
+        _ximalayaComments.update { it.copy(actionError = null) }
     }
 
     fun loadMoreXimalayaComments() {
@@ -690,13 +910,16 @@ class PlayerViewModel @Inject constructor(
         val trackId = st.trackId ?: return
         if (st.loading || st.loadingMore || !st.hasMore) return
         val nextPage = st.page + 1
-        viewModelScope.launch {
-            _ximalayaComments.update { it.copy(loadingMore = true) }
+        commentsLoadMoreJob?.cancel()
+        commentsLoadMoreJob = viewModelScope.launch {
+            _ximalayaComments.update { cur ->
+                if (cur.trackId != trackId) cur else cur.copy(loadingMore = true, actionError = null)
+            }
             try {
                 val creds = ximalayaSession.primaryCredentials()
                 val page = ximalayaSession.comments.load(trackId, page = nextPage, credentials = creds)
                 _ximalayaComments.update { cur ->
-                    if (cur.trackId != trackId) return@update cur
+                    if (cur.trackId != trackId || !cur.visible) return@update cur
                     cur.copy(
                         items = (cur.items + page.items).distinctBy { it.id },
                         total = page.total,
@@ -708,57 +931,110 @@ class PlayerViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _ximalayaComments.update { it.copy(loadingMore = false) }
-                _toast.value = XimalayaErrorMapper.messageFor(e)
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId) cur
+                    else cur.copy(loadingMore = false, actionError = XimalayaErrorMapper.messageFor(e))
+                }
             }
         }
     }
 
     fun postXimalayaComment(content: String) {
-        val trackId = _ximalayaComments.value.trackId ?: return
+        val st = _ximalayaComments.value
+        if (st.posting || commentsPostJob?.isActive == true) return
+        val trackId = st.trackId ?: return
         val text = content.trim()
         if (text.isEmpty()) return
-        viewModelScope.launch {
-            val creds = ximalayaSession.primaryCredentials()
-            if (creds == null) {
-                _toast.value = "请先登录喜马拉雅账号"
-                return@launch
-            }
-            _ximalayaComments.update { it.copy(posting = true) }
+        _ximalayaComments.update { cur ->
+            if (cur.trackId != trackId) cur else cur.copy(posting = true, actionError = null)
+        }
+        val job = viewModelScope.launch {
             try {
-                ximalayaSession.comments.create(creds, trackId, text)
-                val refreshed = ximalayaSession.comments.load(trackId, page = 1, credentials = creds)
-                _ximalayaComments.update {
-                    it.copy(
-                        items = refreshed.items,
-                        total = refreshed.total,
-                        page = refreshed.page,
-                        hasMore = refreshed.hasMore,
-                        posting = false,
-                    )
+                val creds = ximalayaSession.primaryCredentials()
+                if (creds == null) {
+                    _ximalayaComments.update { cur ->
+                        if (cur.trackId != trackId) cur
+                        else cur.copy(posting = false, actionError = "请先登录喜马拉雅账号")
+                    }
+                    return@launch
                 }
-                _toast.value = "评论已发布"
+                ximalayaSession.comments.create(creds, trackId, text)
+                val refreshed = try {
+                    ximalayaSession.comments.load(trackId, page = 1, credentials = creds)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId) return@update cur
+                    if (refreshed != null) {
+                        cur.copy(
+                            items = refreshed.items,
+                            total = refreshed.total,
+                            page = refreshed.page,
+                            hasMore = refreshed.hasMore,
+                            posting = false,
+                            actionError = null,
+                            postSuccessNonce = cur.postSuccessNonce + 1L,
+                        )
+                    } else {
+                        cur.copy(
+                            posting = false,
+                            actionError = null,
+                            postSuccessNonce = cur.postSuccessNonce + 1L,
+                        )
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _ximalayaComments.update { it.copy(posting = false) }
-                _toast.value = XimalayaErrorMapper.messageFor(e)
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId) cur
+                    else cur.copy(posting = false, actionError = XimalayaErrorMapper.messageFor(e))
+                }
+            } finally {
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId == trackId && cur.posting) cur.copy(posting = false) else cur
+                }
             }
         }
+        if (job.isActive) commentsPostJob = job
     }
 
     fun toggleXimalayaCommentLike(comment: TrackComment) {
-        val trackId = _ximalayaComments.value.trackId ?: return
-        viewModelScope.launch {
-            val creds = ximalayaSession.primaryCredentials()
-            if (creds == null) {
-                _toast.value = "请先登录喜马拉雅账号"
-                return@launch
-            }
-            val targetLiked = !comment.liked
+        val st = _ximalayaComments.value
+        val trackId = st.trackId ?: return
+        val jobKey = "like:${comment.id}"
+        if (
+            comment.id in st.likingCommentIds ||
+            comment.id in st.deletingCommentIds ||
+            commentActionJobs[jobKey]?.isActive == true
+        ) return
+        _ximalayaComments.update { cur ->
+            if (cur.trackId != trackId) cur
+            else cur.copy(
+                likingCommentIds = cur.likingCommentIds + comment.id,
+                actionError = null,
+            )
+        }
+        val job = viewModelScope.launch {
             try {
+                val creds = ximalayaSession.primaryCredentials()
+                if (creds == null) {
+                    _ximalayaComments.update { cur ->
+                        if (cur.trackId != trackId) cur
+                        else cur.copy(
+                            likingCommentIds = cur.likingCommentIds - comment.id,
+                            actionError = "请先登录喜马拉雅账号",
+                        )
+                    }
+                    return@launch
+                }
+                val targetLiked = !comment.liked
                 ximalayaSession.comments.setLiked(creds, trackId, comment, targetLiked)
                 _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId) return@update cur
                     cur.copy(
                         items = cur.items.map { item ->
                             if (item.id == comment.id) {
@@ -768,38 +1044,96 @@ class PlayerViewModel @Inject constructor(
                                 )
                             } else item
                         },
+                        likingCommentIds = cur.likingCommentIds - comment.id,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _toast.value = XimalayaErrorMapper.messageFor(e)
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId) cur
+                    else cur.copy(
+                        likingCommentIds = cur.likingCommentIds - comment.id,
+                        actionError = XimalayaErrorMapper.messageFor(e),
+                    )
+                }
+            } finally {
+                commentActionJobs.remove(jobKey)
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId == trackId && comment.id in cur.likingCommentIds) {
+                        cur.copy(likingCommentIds = cur.likingCommentIds - comment.id)
+                    } else {
+                        cur
+                    }
+                }
             }
         }
+        if (job.isActive) commentActionJobs[jobKey] = job
     }
 
     fun deleteXimalayaComment(comment: TrackComment) {
-        val trackId = _ximalayaComments.value.trackId ?: return
-        viewModelScope.launch {
-            val creds = ximalayaSession.primaryCredentials() ?: return@launch
+        val st = _ximalayaComments.value
+        val trackId = st.trackId ?: return
+        val jobKey = "delete:${comment.id}"
+        if (comment.id in st.deletingCommentIds || commentActionJobs[jobKey]?.isActive == true) return
+        _ximalayaComments.update { cur ->
+            if (cur.trackId != trackId) cur
+            else cur.copy(
+                deletingCommentIds = cur.deletingCommentIds + comment.id,
+                actionError = null,
+            )
+        }
+        val job = viewModelScope.launch {
             try {
+                val creds = ximalayaSession.primaryCredentials()
+                if (creds == null) {
+                    _ximalayaComments.update { cur ->
+                        if (cur.trackId != trackId) cur
+                        else cur.copy(
+                            deletingCommentIds = cur.deletingCommentIds - comment.id,
+                            actionError = "请先登录喜马拉雅账号",
+                        )
+                    }
+                    return@launch
+                }
                 ximalayaSession.comments.delete(creds, trackId, comment)
                 _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId) return@update cur
                     cur.copy(
                         items = cur.items.filterNot { it.id == comment.id },
                         total = (cur.total - 1).coerceAtLeast(0),
+                        deletingCommentIds = cur.deletingCommentIds - comment.id,
                     )
                 }
-                _toast.value = "评论已删除"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _toast.value = XimalayaErrorMapper.messageFor(e)
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId != trackId) cur
+                    else cur.copy(
+                        deletingCommentIds = cur.deletingCommentIds - comment.id,
+                        actionError = XimalayaErrorMapper.messageFor(e),
+                    )
+                }
+            } finally {
+                commentActionJobs.remove(jobKey)
+                _ximalayaComments.update { cur ->
+                    if (cur.trackId == trackId && comment.id in cur.deletingCommentIds) {
+                        cur.copy(deletingCommentIds = cur.deletingCommentIds - comment.id)
+                    } else {
+                        cur
+                    }
+                }
             }
         }
+        if (job.isActive) commentActionJobs[jobKey] = job
     }
 
-    fun clearToast() { _toast.value = null }
+    fun clearToast(expected: String? = null) {
+        if (expected == null || _toast.value == expected) {
+            _toast.value = null
+        }
+    }
 
     fun showMessage(message: String) {
         _toast.value = message

@@ -16,16 +16,45 @@ fun createPlaybackResumePlan(
     defaultSpeed: Float,
 ): PlaybackResumePlan? {
     if (chapters.isEmpty()) return null
-    val startIndex = chapters.indexOfFirst { it.id == book.currentChapterId }
-        .takeIf { it >= 0 } ?: 0
-    val chapter = chapters[startIndex]
+    val ordered = chapters.sortedBy { it.index }
+    val speed = PlaybackSpeeds.normalize(book.playbackSpeed ?: defaultSpeed)
+    val matchedIndex = book.currentChapterId?.let { targetId ->
+        ordered.indexOfFirst { it.id == targetId }.takeIf { it >= 0 }
+    }
+    if (matchedIndex == null) {
+        // Missing/deleted chapter (or first play): start cleanly at chapter 0's playable start
+        // instead of applying a deleted chapter's saved position onto chapter 0.
+        val first = ordered.first()
+        return PlaybackResumePlan(
+            startIndex = 0,
+            startPositionMs = first.toPlaybackPosition(book, 0L),
+            speed = speed,
+        )
+    }
+    val chapter = ordered[matchedIndex]
     val position = chapter.toPlaybackPosition(book, book.currentPositionMs)
+    val playableDuration = chapter.playableDurationMs(book)
+    val nearEndThreshold = playableDuration?.let { minOf(NEAR_CHAPTER_END_THRESHOLD_MS, it / 2L) } ?: 0L
+    val nearEnd = playableDuration != null &&
+        playableDuration > 0L &&
+        position > 0L &&
+        position >= (playableDuration - nearEndThreshold).coerceAtLeast(1L)
+    if (chapter.completionState == 2 && nearEnd && matchedIndex + 1 < ordered.size) {
+        val nextChapter = ordered[matchedIndex + 1]
+        return PlaybackResumePlan(
+            startIndex = matchedIndex + 1,
+            startPositionMs = nextChapter.toPlaybackPosition(book, 0L),
+            speed = speed,
+        )
+    }
     return PlaybackResumePlan(
-        startIndex = startIndex,
+        startIndex = matchedIndex,
         startPositionMs = position,
-        speed = book.playbackSpeed ?: defaultSpeed,
+        speed = speed,
     )
 }
+
+private const val NEAR_CHAPTER_END_THRESHOLD_MS = 3_000L
 
 fun shouldSkipPlaybackError(
     policy: PlaybackErrorPolicy,

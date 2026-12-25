@@ -49,6 +49,9 @@ class CacheManager @Inject constructor(
     private val ximalayaSession: XimalayaSessionManager,
 ) {
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
+    private val dirtyLock = Any()
+    private val dirtyKeys = HashSet<String>()
+    private var fullRefreshPending = false
     private val synchronizer = CacheStatusSynchronizer(
         entries = chapterDao::cacheEntries,
         isFullyCached = ::isFullyCached,
@@ -64,42 +67,72 @@ class CacheManager @Inject constructor(
     private val pinnedKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply {
         addAll(pinPreferences.getStringSet("keys", emptySet()).orEmpty())
     }
+    private val migrationLock = Any()
+    @Volatile private var evictorRef: PinnedCacheEvictor? = null
 
     @Volatile private var preserveLegacy =
-        pinPreferences.getBoolean(KEY_LEGACY_PENDING, false) || File(context.cacheDir, "audio_cache").exists()
+        pinPreferences.getBoolean(KEY_LEGACY_PENDING, false) ||
+            (File(context.cacheDir, "audio_cache").exists() && !File(context.filesDir, "audio_cache").exists())
     private val legacyMigrationDone = CompletableDeferred<Unit>().apply {
         if (!preserveLegacy) complete(Unit)
     }
 
-    val cache: Cache by lazy {
+    private fun ensureCacheDirMigrated(): File = synchronized(migrationLock) {
         val dir = File(context.filesDir, "audio_cache")
         val legacy = File(context.cacheDir, "audio_cache")
-        if (!dir.exists() && legacy.exists()) {
-            // Persist pending flag before moving files so a crash before pin migration
-            // never drops legacy protection on the next launch.
-            pinPreferences.edit().putBoolean(KEY_LEGACY_PENDING, true).commit()
-            preserveLegacy = true
-            if (!legacy.renameTo(dir)) {
-                check(legacy.copyRecursively(dir, overwrite = true)) { "无法迁移音频缓存" }
+        if (legacy.exists()) {
+            if (!dir.exists()) {
+                // Only arm legacy pending protection while legacy pin migration has not completed;
+                // once legacyMigrationDone completes, never flip preserveLegacy back to true.
+                if (!legacyMigrationDone.isCompleted) {
+                    pinPreferences.edit().putBoolean(KEY_LEGACY_PENDING, true).commit()
+                    preserveLegacy = true
+                }
+                if (!legacy.renameTo(dir)) {
+                    val staging = File(context.filesDir, "audio_cache_migrating")
+                    if (staging.exists()) staging.deleteRecursively()
+                    check(legacy.copyRecursively(staging, overwrite = true)) { "无法迁移音频缓存" }
+                    if (!staging.renameTo(dir)) {
+                        check(staging.copyRecursively(dir, overwrite = true)) { "无法迁移音频缓存" }
+                        staging.deleteRecursively()
+                    }
+                    legacy.deleteRecursively()
+                }
+            } else {
+                // Crash recovery: new directory already exists, remove leftover legacy folder
+                // so preserveLegacy does not re-trigger forever on every future launch.
+                val staging = File(context.filesDir, "audio_cache_migrating")
+                if (staging.exists()) staging.deleteRecursively()
                 legacy.deleteRecursively()
             }
         }
         check(dir.exists() || dir.mkdirs()) { "无法创建音频缓存目录" }
-        val lru = PinnedCacheEvictor(MAX_CACHE_BYTES) { preserveLegacy || pinnedKeys.contains(it) }
+        dir
+    }
+
+    val cache: Cache by lazy {
+        val dir = ensureCacheDirMigrated()
+        // Keep temporary spans tracked during preserveLegacy while pausing eviction,
+        // so pre-existing temporary spans are never lost from LRU accounting after migration.
+        val lru = PinnedCacheEvictor(
+            maxBytes = MAX_CACHE_BYTES,
+            isPinned = { pinnedKeys.contains(it) },
+            isEvictionPaused = { preserveLegacy },
+        ).also { evictorRef = it }
         val evictor = object : CacheEvictor by lru {
             override fun onCacheInitialized() {
                 lru.onCacheInitialized()
-                refreshRequests.trySend(Unit)
+                requestFullRefresh()
             }
 
             override fun onSpanAdded(cache: Cache, span: CacheSpan) {
                 lru.onSpanAdded(cache, span)
-                refreshRequests.trySend(Unit)
+                requestKeyRefresh(span.key)
             }
 
             override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
                 lru.onSpanRemoved(cache, span)
-                refreshRequests.trySend(Unit)
+                requestKeyRefresh(span.key)
             }
         }
         SimpleCache(
@@ -115,6 +148,9 @@ class CacheManager @Inject constructor(
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             if (preserveLegacy) {
                 try {
+                    // Migrate directory before completing legacy pin migration so a later lazy
+                    // cache initialization never sees an unmigrated legacy dir and re-arms preserveLegacy.
+                    ensureCacheDirMigrated()
                     val oldDownloads = chapterDao.cacheEntries().filter { it.isCached }.map { entry ->
                         if (entry.sourceType == XimalayaEndpoints.SOURCE_TYPE) {
                             XimalayaEndpoints.cacheKey(entry.audioBookId, entry.itemId)
@@ -132,6 +168,7 @@ class CacheManager @Inject constructor(
                         ) { "无法迁移下载保护" }
                         pinnedKeys.addAll(oldDownloads)
                     }
+                    evictorRef?.prunePinned()
                     preserveLegacy = false
                 } catch (error: Exception) {
                     Log.w("TingXiaCache", "Keeping legacy downloads protected", error)
@@ -141,13 +178,41 @@ class CacheManager @Inject constructor(
             }
             for (request in refreshRequests) {
                 delay(250)
+                val (doFull, keys) = synchronized(dirtyLock) {
+                    val full = fullRefreshPending
+                    fullRefreshPending = false
+                    val snapshot = if (full) emptySet() else dirtyKeys.toSet()
+                    dirtyKeys.clear()
+                    full to snapshot
+                }
                 try {
-                    synchronizeCacheStatus()
+                    if (doFull) {
+                        synchronizeCacheStatus()
+                    } else if (keys.isNotEmpty()) {
+                        synchronizeCacheKeys(keys)
+                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
                     Log.w("TingXiaCache", "Could not reconcile cached chapters", error)
                 }
+            }
+        }
+        requestFullRefresh()
+    }
+
+    private fun requestFullRefresh() {
+        synchronized(dirtyLock) {
+            fullRefreshPending = true
+            dirtyKeys.clear()
+        }
+        refreshRequests.trySend(Unit)
+    }
+
+    private fun requestKeyRefresh(key: String) {
+        synchronized(dirtyLock) {
+            if (!fullRefreshPending) {
+                dirtyKeys.add(key)
             }
         }
         refreshRequests.trySend(Unit)
@@ -159,22 +224,15 @@ class CacheManager @Inject constructor(
 
     /** Persist protection before writing bytes; Android cache cleanup cannot remove these files. */
     suspend fun pin(key: String) = withContext(Dispatchers.IO) {
-        synchronized(pinnedKeys) {
-            if (key in pinnedKeys) return@withContext
+        val added = synchronized(pinnedKeys) {
+            if (key in pinnedKeys) return@synchronized false
             val updated = pinnedKeys.toSet() + key
             check(pinPreferences.edit().putStringSet("keys", updated).commit()) { "无法保存下载保护状态" }
             pinnedKeys.add(key)
+            true
         }
-    }
-
-    private fun unpinAll(keys: Collection<String>) {
-        if (keys.isEmpty()) return
-        synchronized(pinnedKeys) {
-            val targets = keys.filter { it in pinnedKeys }
-            if (targets.isEmpty()) return
-            val updated = pinnedKeys.toSet() - targets.toSet()
-            check(pinPreferences.edit().putStringSet("keys", updated).commit()) { "无法清除下载保护状态" }
-            pinnedKeys.removeAll(targets.toSet())
+        if (added) {
+            evictorRef?.markPinned(key)
         }
     }
 
@@ -201,12 +259,14 @@ class CacheManager @Inject constructor(
     fun upstreamBookDataSourceFactory(
         connectTimeoutMs: Int = DefaultHttpDataSource.DEFAULT_CONNECT_TIMEOUT_MILLIS,
         readTimeoutMs: Int = DefaultHttpDataSource.DEFAULT_READ_TIMEOUT_MILLIS,
+        isDownload: Boolean = false,
     ): androidx.media3.datasource.DataSource.Factory {
         val ximalayaFactory = XimalayaBookDataSource.Factory(
             defaultUpstreamFactory = upstreamHttpDataSourceFactory(connectTimeoutMs, readTimeoutMs),
             ximalayaSession = ximalayaSession,
             connectTimeoutMs = connectTimeoutMs,
             readTimeoutMs = readTimeoutMs,
+            isDownload = isDownload,
         )
         return FqNovelBookDataSource.Factory(
             fallbackUpstreamFactory = ximalayaFactory,
@@ -306,24 +366,43 @@ class CacheManager @Inject constructor(
         synchronizer.refresh()
     }
 
+    suspend fun synchronizeCacheKeys(keys: Set<String>) = withContext(Dispatchers.IO) {
+        if (keys.isEmpty()) return@withContext
+        synchronizer.refresh(filterKeys = keys)
+    }
+
     suspend fun remove(keys: Collection<String>) = withContext(Dispatchers.IO) {
         val unique = keys.distinct()
         if (unique.isEmpty()) return@withContext
-        val removed = mutableListOf<String>()
+        val targetSet = unique.toSet()
         try {
+            // Serialize pin/unpin and cache deletion per key so a concurrent pin() for another key
+            // is never blocked across a large batch, while same-key pin/remove stays race-free.
             for (key in unique) {
-                cache.removeResource(key)
-                removed += key
+                val residualSpans = synchronized(pinnedKeys) {
+                    if (key in pinnedKeys) {
+                        val updated = pinnedKeys.toSet() - key
+                        check(pinPreferences.edit().putStringSet("keys", updated).commit()) { "无法清除下载保护状态" }
+                        pinnedKeys.remove(key)
+                    }
+                    cache.removeResource(key)
+                    cache.getCachedSpans(key).toList()
+                }
+                if (residualSpans.isNotEmpty()) {
+                    // Spans locked by active playback survive removeResource(key); re-register them
+                    // as temporary so they are evicted under the 1GB cap once unlocked.
+                    evictorRef?.retrackTemporary(residualSpans)
+                }
             }
         } finally {
-            if (removed.isNotEmpty()) unpinAll(removed)
             // Partial failures must also leave the indicators consistent with disk.
-            synchronizeCacheStatus()
+            synchronizeCacheKeys(targetSet)
         }
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         remove((cache.keys + pinnedKeys).toList())
+        synchronizeCacheStatus()
     }
 
     companion object {

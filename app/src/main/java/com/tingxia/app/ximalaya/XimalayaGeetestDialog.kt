@@ -10,7 +10,6 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
@@ -24,6 +23,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -72,14 +73,16 @@ fun XimalayaGeetestDialog(
 ) {
     val context = LocalContext.current
     val language = if (LocalConfiguration.current.locales[0].language == "zh") "zho" else "eng"
-    var ready by remember { mutableStateOf(false) }
-    var failed by remember {
-        mutableStateOf(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
+    val webMessageSupported = remember {
+        WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
     }
+    var attempt by remember { mutableIntStateOf(0) }
+    var ready by remember(attempt) { mutableStateOf(false) }
+    var failed by remember(attempt) { mutableStateOf(!webMessageSupported) }
     val latestProof by rememberUpdatedState(onProof)
     val latestDismiss by rememberUpdatedState(onDismiss)
 
-    val session = remember {
+    val session = remember(attempt) {
         CaptchaSession(
             template = loadCaptchaTemplate(context),
             language = language,
@@ -91,8 +94,12 @@ fun XimalayaGeetestDialog(
     }
 
     LaunchedEffect(session) {
+        if (!webMessageSupported) return@LaunchedEffect
         delay(LOAD_TIMEOUT_MS)
-        if (!ready) failed = true
+        if (!ready) {
+            session.stop()
+            failed = true
+        }
     }
     DisposableEffect(session) {
         onDispose { session.stop() }
@@ -113,14 +120,29 @@ fun XimalayaGeetestDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 if (failed) {
-                    Text("安全验证组件加载失败，请检查网络或稍后重试。")
+                    Text(
+                        if (!webMessageSupported) {
+                            "当前系统 WebView 版本过低，不支持安全验证组件，请改用 Cookie / JSON 凭证导入。"
+                        } else {
+                            "安全验证组件加载失败，请检查网络后点击重试。"
+                        },
+                    )
                 } else {
-                    CaptchaWebView(session)
+                    key(session) {
+                        CaptchaWebView(session)
+                    }
                     if (!ready) CircularProgressIndicator()
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            if (failed && webMessageSupported) {
+                TextButton(onClick = {
+                    session.stop()
+                    attempt++
+                }) { Text("重试") }
+            }
+        },
         dismissButton = {
             TextButton(onClick = {
                 session.stop()
@@ -167,8 +189,6 @@ private fun CaptchaWebView(session: CaptchaSession) {
             view.stopLoading()
             view.clearCache(true)
             view.clearHistory()
-            CookieManager.getInstance().removeAllCookies(null)
-            WebStorage.getInstance().deleteAllData()
             view.destroy()
         },
     )
@@ -229,7 +249,10 @@ private class CaptchaSession(
     }
 
     fun fail() {
-        if (accepting) onFailure()
+        if (accepting) {
+            accepting = false
+            onFailure()
+        }
     }
 
     fun receive(view: WebView, message: WebMessageCompat, origin: Uri, isMainFrame: Boolean) {

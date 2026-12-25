@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
+import kotlin.math.abs
 
 /**
  * Single serialized progress writer via [ProgressWriter].
@@ -84,6 +85,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private lateinit var music: MusicPlaybackCoordinator
     private var transitionWakeLock: PowerManager.WakeLock? = null
+    private var shakeGraceWakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var sleepJob: Job? = null
@@ -101,6 +103,8 @@ class PlaybackService : MediaSessionService() {
     private var pausedBySleepTimerAtMs: Long? = null
     private var pausedBySleepScope: SleepTimerScope? = null
     private var currentAutoPlayNext: Boolean = true
+    private var autoPlayNextOverrideBookId: Long? = null
+    private var autoPlayNextOverride: Boolean? = null
 
     private var lastBookId: Long? = null
     private var lastChapterId: Long? = null
@@ -126,16 +130,26 @@ class PlaybackService : MediaSessionService() {
 
     // Smart Rewind pause bookmark (books only)
     private var lastBookPausedElapsedMs: Long? = null
+    private var lastBookPausedWallMs: Long? = null
     private var lastBookPausedBookId: Long? = null
     private var lastBookPausedChapterId: Long? = null
     private var lastBookPausedPositionMs: Long = 0L
     private var isApplyingSmartRewind: Boolean = false
+    private val smartRewindPrefs by lazy {
+        getSharedPreferences(PREFS_SMART_REWIND, MODE_PRIVATE)
+    }
 
     // Active Ximalaya metering & cloud-history session state
     private var activeXmlyAlbumId: String? = null
     private var activeXmlyTrackId: String? = null
     private var activeXmlyStartedAtMs: Long = 0L
     private var activeXmlyLastUploadedPosMs: Long = -1L
+    private var activeXmlyLastPositionMs: Long = 0L
+    private var activeXmlyFlushedOnTransitionTrackId: String? = null
+    private val xmlyWatchOps = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(
+        kotlinx.coroutines.channels.Channel.UNLIMITED,
+    )
+    private var xmlyWatchJob: Job? = null
 
     // Real-listening-time tracking: wall-clock deltas between ticker ticks while playing.
     private val listeningTracker = ListeningTracker()
@@ -144,11 +158,23 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        restoreSmartRewindBookmark()
         statsScope.launch {
             for (write in statsWrites) {
                 try { write() } catch (error: Exception) { Log.w(TAG, "Listening write failed", error) }
             }
             statsScope.cancel()
+        }
+        xmlyWatchJob = serviceScope.launch(Dispatchers.IO) {
+            for (op in xmlyWatchOps) {
+                try {
+                    op()
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (error: Exception) {
+                    Log.w(TAG, "Ximalaya watch operation failed", error)
+                }
+            }
         }
         setMediaNotificationProvider(
             CoverColorMediaNotificationProvider(
@@ -196,6 +222,8 @@ class PlaybackService : MediaSessionService() {
         )
         val player = ExoPlayer.Builder(this, renderers)
             .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(SeekOffsets.DEFAULT_BACKWARD_SECONDS * 1_000L)
+            .setSeekForwardIncrementMs(SeekOffsets.DEFAULT_FORWARD_SECONDS * 1_000L)
             .setMediaSourceFactory(
                 MusicMediaSourceFactory(
                     books = DefaultMediaSourceFactory(this)
@@ -483,29 +511,34 @@ class PlaybackService : MediaSessionService() {
                     }
                     CustomCommands.SEEK_MUSIC_FORWARD -> if (isMusicMediaId(p.currentMediaItem?.mediaId)) seekFwd(p, 30_000)
                     CustomCommands.SEEK_BACK_15 -> {
-                        val delta = args.getLong("deltaMs", -1L).takeIf { it > 0L } ?: (seekBackwardSeconds * 1_000L)
+                        val delta = args.getLong("deltaMs", -1L).takeIf { it > 0L } ?: SeekOffsets.SHORT_MS
                         seekBack(p, delta)
                     }
                     CustomCommands.SEEK_FWD_15 -> {
-                        val delta = args.getLong("deltaMs", -1L).takeIf { it > 0L } ?: (seekForwardSeconds * 1_000L)
+                        val delta = args.getLong("deltaMs", -1L).takeIf { it > 0L } ?: SeekOffsets.SHORT_MS
                         seekFwd(p, delta)
                     }
                     CustomCommands.SEEK_BACK_30 -> {
-                        val delta = args.getLong("deltaMs", -1L).takeIf { it > 0L } ?: (seekBackwardSeconds * 1_000L)
+                        val delta = args.getLong("deltaMs", -1L).takeIf { it > 0L } ?: SeekOffsets.LONG_MS
                         seekBack(p, delta)
                     }
                     CustomCommands.SEEK_FWD_30 -> {
-                        val delta = args.getLong("deltaMs", -1L).takeIf { it > 0L } ?: (seekForwardSeconds * 1_000L)
+                        val delta = args.getLong("deltaMs", -1L).takeIf { it > 0L } ?: SeekOffsets.LONG_MS
                         seekFwd(p, delta)
                     }
                     CustomCommands.SET_BOOK_SPEED -> {
                         val speed = args.getFloat("speed", 1f)
-                        if (!isMusicMediaId(p.currentMediaItem?.mediaId) && speed in PlaybackSpeeds.ALL) p.setPlaybackSpeed(speed)
+                        if (!isMusicMediaId(p.currentMediaItem?.mediaId) && speed.isFinite() && speed > 0f) {
+                            p.setPlaybackSpeed(PlaybackSpeeds.normalize(speed))
+                        }
                     }
                     CustomCommands.SET_AUTO_PLAY_NEXT -> {
                         val requestedBookId = args.getLong("bookId", -1L)
                         val enabled = args.getBoolean("enabled", true)
-                        if (requestedBookId == lastBookId) {
+                        val currentBookId = parseIds(p.currentMediaItem)?.first ?: lastBookId
+                        if (requestedBookId > 0L && requestedBookId == currentBookId) {
+                            autoPlayNextOverrideBookId = requestedBookId
+                            autoPlayNextOverride = enabled
                             currentAutoPlayNext = enabled
                             updatePauseAtEnd(p)
                         }
@@ -522,12 +555,15 @@ class PlaybackService : MediaSessionService() {
                 mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 music.cancelPending()
+                autoPlayNextOverrideBookId = null
+                autoPlayNextOverride = null
                 val wasMusic = isMusicMediaId(session.player.currentMediaItem?.mediaId)
                 val initialBookSpeed = mediaItems.getOrNull(startIndex)
                     ?.takeUnless { isMusicMediaId(it.mediaId) }
                     ?.mediaMetadata?.extras
                     ?.getFloat(PlayerController.KEY_INITIAL_SPEED, -1f)
-                    ?.takeIf { it in PlaybackSpeeds.ALL }
+                    ?.takeIf { it.isFinite() && it > 0f }
+                    ?.let(PlaybackSpeeds::normalize)
                 if (!wasMusic || musicFlushedForBookSwitch) {
                     musicFlushedForBookSwitch = false
                     if (initialBookSpeed != null) {
@@ -585,7 +621,7 @@ class PlaybackService : MediaSessionService() {
                             if (!bookRepository.checkBookAccess(book.id)) {
                                 error("最近播放书籍的目录权限已失效")
                             }
-                            val chapters = bookRepository.getChapters(book.id)
+                            val chapters = bookRepository.getChapters(book.id).sortedBy { it.index }
                             val plan = createPlaybackResumePlan(
                                 book = book,
                                 chapters = chapters,
@@ -599,6 +635,8 @@ class PlaybackService : MediaSessionService() {
                         lastChapterId = chapters[plan.startIndex].id
                         lastPositionMs = plan.startPositionMs + chapters[plan.startIndex].playbackOffsetMs(book)
                         currentAutoPlayNext = book.autoPlayNext
+                        autoPlayNextOverrideBookId = null
+                        autoPlayNextOverride = null
                         session.player.setPlaybackSpeed(plan.speed)
                         updatePauseAtEnd(session.player)
                         future.set(
@@ -692,7 +730,7 @@ class PlaybackService : MediaSessionService() {
         serviceScope.launch {
             preferences.sleepFadeOutEnabled.collect { enabled ->
                 sleepFadeOutEnabled = enabled
-                if (!enabled && player.volume < 1f) {
+                if (!enabled && originalVolume != null) {
                     restorePlayerVolume(player)
                 }
             }
@@ -730,7 +768,7 @@ class PlaybackService : MediaSessionService() {
                     val playing = player.isPlaying
                     val buffering = player.playbackState == Player.STATE_BUFFERING
                     val speed = player.playbackParameters.speed.toDouble()
-                    serviceScope.launch(Dispatchers.IO) {
+                    xmlyWatchOps.trySend {
                         ximalayaSession.observePlayback(playing, buffering, speed)
                     }
                 }
@@ -744,25 +782,33 @@ class PlaybackService : MediaSessionService() {
                 if (isPlaying) {
                     maybeApplySmartRewind(player)
                 } else if (lastBookPausedElapsedMs == null &&
+                    lastBookPausedWallMs == null &&
                     player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
                 ) {
                     val currentItem = player.currentMediaItem
                     if (currentItem != null && !isMusicMediaId(currentItem.mediaId)) {
                         val ids = parseIds(currentItem)
                         if (ids != null) {
-                            lastBookPausedElapsedMs = SystemClock.elapsedRealtime()
-                            lastBookPausedBookId = ids.first
-                            lastBookPausedChapterId = ids.second
-                            lastBookPausedPositionMs = player.currentPosition.coerceAtLeast(0L)
+                            saveSmartRewindBookmark(
+                                bookId = ids.first,
+                                chapterId = ids.second,
+                                positionMs = player.currentPosition.coerceAtLeast(0L),
+                            )
                         }
                     }
                 }
                 trackListening(player)
                 if (activeXmlyTrackId != null) {
+                    val activeItem = player.currentMediaItem
+                    if (activeItem != null &&
+                        XimalayaEndpoints.parseTrackIdFromUri(activeItem.localConfiguration?.uri?.toString()) == activeXmlyTrackId
+                    ) {
+                        activeXmlyLastPositionMs = activeItem.chapterPosition(player.currentPosition)
+                    }
                     val buffering = player.playbackState == Player.STATE_BUFFERING
                     val speed = player.playbackParameters.speed.toDouble()
                     ximalayaSession.recordPlaybackState(isPlaying, buffering, speed)
-                    serviceScope.launch(Dispatchers.IO) {
+                    xmlyWatchOps.trySend {
                         ximalayaSession.observePlayback(isPlaying, buffering, speed)
                     }
                     if (!isPlaying) {
@@ -805,7 +851,12 @@ class PlaybackService : MediaSessionService() {
                 if (isMusic) {
                     musicFlushedForBookSwitch = false
                     lastBookId = null; lastChapterId = null; lastPositionMs = 0
+                    lastPersistedBookId = null; lastPersistedChapterId = null; lastPersistedPositionMs = -1L
+                    autoPlayNextOverrideBookId = null; autoPlayNextOverride = null
                     player.setPlaybackSpeed(1f)
+                } else if (mediaItem == null) {
+                    lastPersistedBookId = null; lastPersistedChapterId = null; lastPersistedPositionMs = -1L
+                    autoPlayNextOverrideBookId = null; autoPlayNextOverride = null
                 }
                 currentBookLoudnessGain = resolveBookLoudnessGain(mediaItem, isMusic)
                 applySkipSilence(player, isMusic || mediaItem == null)
@@ -819,7 +870,16 @@ class PlaybackService : MediaSessionService() {
                 }
                 mediaSession?.setSessionActivity(PendingIntent.getActivity(this@PlaybackService, if (isMusic) 1 else 0,
                     intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                currentAutoPlayNext = autoPlayNext(mediaItem)
+                val newBookId = newIds?.first
+                if (newBookId == null || newBookId != autoPlayNextOverrideBookId) {
+                    autoPlayNextOverrideBookId = null
+                    autoPlayNextOverride = null
+                }
+                currentAutoPlayNext = if (newBookId != null && newBookId == autoPlayNextOverrideBookId) {
+                    autoPlayNextOverride ?: autoPlayNext(mediaItem)
+                } else {
+                    autoPlayNext(mediaItem)
+                }
                 val activeScope = currentMediaScope(mediaItem)
                 if (sleepMode is SleepTimerMode.EndOfChapter) {
                     if (activeScope != null && activeScope != sleepScope) {
@@ -836,6 +896,7 @@ class PlaybackService : MediaSessionService() {
                     sleepShakeController?.stopListening()
                 } else if (pausedBySleepScope != null && activeScope != null && activeScope != pausedBySleepScope) {
                     clearPostSleepShakeGrace()
+                    restorePlayerVolume(player)
                 }
                 updatePauseAtEnd(player)
                 serviceScope.launch { handleEnter(player, mediaItem) }
@@ -857,8 +918,16 @@ class PlaybackService : MediaSessionService() {
                     if (activeXmlyTrackId != null &&
                         XimalayaEndpoints.parseTrackIdFromUri(oldItem.localConfiguration?.uri?.toString()) == activeXmlyTrackId
                     ) {
+                        activeXmlyLastPositionMs = oldChapterPos
                         flushActiveXimalayaCloudHistory(player = null, overridePositionMs = oldChapterPos)
+                        activeXmlyFlushedOnTransitionTrackId = activeXmlyTrackId
                     }
+                    // Do not call captureAndEnqueueCurrent(player) here: onPositionDiscontinuity
+                    // runs before onMediaItemTransition, and reading the new item's 0ms position
+                    // would clobber lastPositionMs before switchActiveXimalayaTrack runs.
+                    // onMediaItemTransition -> handleEnter() persists the new chapter's initial position.
+                    PlaybackWidgetUpdater.update(this@PlaybackService, player)
+                    return
                 }
                 PlaybackWidgetUpdater.update(this@PlaybackService, player)
                 serviceScope.launch { captureAndEnqueueCurrent(player) }
@@ -879,10 +948,11 @@ class PlaybackService : MediaSessionService() {
                     } else if (!isMusic && currentItem != null && player.playbackState != Player.STATE_ENDED) {
                         val ids = parseIds(currentItem)
                         if (ids != null) {
-                            lastBookPausedElapsedMs = SystemClock.elapsedRealtime()
-                            lastBookPausedBookId = ids.first
-                            lastBookPausedChapterId = ids.second
-                            lastBookPausedPositionMs = player.currentPosition.coerceAtLeast(0L)
+                            saveSmartRewindBookmark(
+                                bookId = ids.first,
+                                chapterId = ids.second,
+                                positionMs = player.currentPosition.coerceAtLeast(0L),
+                            )
                         }
                     } else {
                         clearSmartRewindBookmark()
@@ -891,10 +961,14 @@ class PlaybackService : MediaSessionService() {
                     if (pausedBySleepTimerAtMs != null) {
                         clearPostSleepShakeGrace()
                     }
-                    if (sleepMode !is SleepTimerMode.AfterDuration && player.volume < 1f) {
+                    if (sleepMode !is SleepTimerMode.AfterDuration && originalVolume != null) {
                         restorePlayerVolume(player)
                     }
-                    maybeApplySmartRewind(player)
+                    // Wait until STATE_READY (or onIsPlayingChanged(true)) so buffering does not
+                    // consume and discard the pause bookmark before the player has a valid position.
+                    if (player.playbackState == Player.STATE_READY) {
+                        maybeApplySmartRewind(player)
+                    }
                 }
             }
 
@@ -934,9 +1008,22 @@ class PlaybackService : MediaSessionService() {
                             bookRepository.recordRemoteChapterDuration(bookId, chapterId, sourceDuration, tone)
                             val book = bookRepository.getBook(bookId) ?: return@launch
                             val chapter = bookRepository.getChapter(chapterId) ?: return@launch
-                            if (book.isRemote && book.skipOutroMs > 0L && player.currentMediaItem == item && (book.remoteToneId ?: "0") == tone) {
-                                player.replaceMediaItem(player.currentMediaItemIndex, chapter.toMediaItem(book, player.mediaItemCount,
-                                    item.mediaMetadata.extras?.getLong(PlayerController.KEY_CHAPTER_START_OFFSET_MS) ?: 0L))
+                            if (book.isRemote &&
+                                book.skipOutroMs > 0L &&
+                                chapter.durationMs > 0L &&
+                                player.currentMediaItem == item &&
+                                (!book.isFqNovel || (book.remoteToneId ?: "0") == tone)
+                            ) {
+                                val replacement = chapter.toMediaItem(
+                                    book,
+                                    player.mediaItemCount,
+                                    item.mediaMetadata.extras?.getLong(PlayerController.KEY_CHAPTER_START_OFFSET_MS) ?: 0L,
+                                )
+                                if (replacement.clippingConfiguration.endPositionMs != C.TIME_END_OF_SOURCE &&
+                                    replacement.clippingConfiguration != item.clippingConfiguration
+                                ) {
+                                    player.replaceMediaItem(player.currentMediaItemIndex, replacement)
+                                }
                             }
                         } catch (error: kotlinx.coroutines.CancellationException) { throw error
                         } catch (error: Exception) { Log.w(TAG, "Could not update recording duration", error) }
@@ -989,6 +1076,11 @@ class PlaybackService : MediaSessionService() {
                 lastPersistedBookId = newIds.first
                 lastPersistedChapterId = newIds.second
                 lastPersistedPositionMs = newPos
+                if (activeXmlyTrackId != null &&
+                    XimalayaEndpoints.parseTrackIdFromUri(newItem?.localConfiguration?.uri?.toString()) == activeXmlyTrackId
+                ) {
+                    activeXmlyLastPositionMs = newPos
+                }
             }
             if (newIds != null) Triple(newIds.first, newIds.second, newPos) else null
         }
@@ -1001,8 +1093,10 @@ class PlaybackService : MediaSessionService() {
         } else {
             C.AUDIO_CONTENT_TYPE_SPEECH
         }
-        if (desired == currentAudioContentType) return
+        val actual = (player as? ExoPlayer)?.audioAttributes?.contentType
+        if (desired == currentAudioContentType && (actual == null || actual == desired)) return
         currentAudioContentType = desired
+        if (actual == desired) return
         (player as? ExoPlayer)?.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -1016,25 +1110,82 @@ class PlaybackService : MediaSessionService() {
         (player as? ExoPlayer)?.skipSilenceEnabled = !isMusicOrEmpty && skipSilenceEnabled
     }
 
+    private fun saveSmartRewindBookmark(bookId: Long, chapterId: Long, positionMs: Long) {
+        if (!smartRewindEnabled) return
+        val elapsed = SystemClock.elapsedRealtime()
+        val wall = System.currentTimeMillis()
+        lastBookPausedElapsedMs = elapsed
+        lastBookPausedWallMs = wall
+        lastBookPausedBookId = bookId
+        lastBookPausedChapterId = chapterId
+        lastBookPausedPositionMs = positionMs
+        runCatching {
+            smartRewindPrefs.edit()
+                .putLong(KEY_SR_PAUSED_WALL_MS, wall)
+                .putLong(KEY_SR_BOOK_ID, bookId)
+                .putLong(KEY_SR_CHAPTER_ID, chapterId)
+                .putLong(KEY_SR_POSITION_MS, positionMs)
+                .apply()
+        }
+    }
+
+    private fun restoreSmartRewindBookmark() {
+        runCatching {
+            val wall = smartRewindPrefs.getLong(KEY_SR_PAUSED_WALL_MS, -1L)
+            val bookId = smartRewindPrefs.getLong(KEY_SR_BOOK_ID, -1L)
+            val chapterId = smartRewindPrefs.getLong(KEY_SR_CHAPTER_ID, -1L)
+            val pos = smartRewindPrefs.getLong(KEY_SR_POSITION_MS, -1L)
+            if (wall > 0L && bookId > 0L && chapterId > 0L && pos >= 0L) {
+                lastBookPausedElapsedMs = null
+                lastBookPausedWallMs = wall
+                lastBookPausedBookId = bookId
+                lastBookPausedChapterId = chapterId
+                lastBookPausedPositionMs = pos
+            }
+        }
+    }
+
     private fun clearSmartRewindBookmark() {
+        val hadBookmark = lastBookPausedElapsedMs != null ||
+            lastBookPausedWallMs != null ||
+            lastBookPausedBookId != null
         lastBookPausedElapsedMs = null
+        lastBookPausedWallMs = null
         lastBookPausedBookId = null
         lastBookPausedChapterId = null
         lastBookPausedPositionMs = 0L
+        if (hadBookmark) {
+            runCatching { smartRewindPrefs.edit().clear().apply() }
+        }
     }
 
     private fun maybeApplySmartRewind(player: Player) {
-        val pausedAt = lastBookPausedElapsedMs ?: return
+        if (lastBookPausedElapsedMs == null && lastBookPausedWallMs == null) return
+        // Do not consume the bookmark while still buffering or idle; wait until ready/playing.
+        if (player.playbackState != Player.STATE_READY) return
+        val pausedElapsed = lastBookPausedElapsedMs
+        val pausedWall = lastBookPausedWallMs
         val pausedBookId = lastBookPausedBookId
         val pausedChapterId = lastBookPausedChapterId
+        val pausedPositionMs = lastBookPausedPositionMs
         clearSmartRewindBookmark()
         if (!smartRewindEnabled) return
         val item = player.currentMediaItem ?: return
         if (isMusicMediaId(item.mediaId)) return
         val ids = parseIds(item) ?: return
         if (ids.first != pausedBookId || ids.second != pausedChapterId) return
-        val pausedMs = (SystemClock.elapsedRealtime() - pausedAt).coerceAtLeast(0L)
         val currentPos = player.currentPosition.coerceAtLeast(0L)
+        // Avoid mistakenly rewinding when the listener jumped explicitly to another timestamp.
+        if (abs(currentPos - pausedPositionMs) > SMART_REWIND_POSITION_TOLERANCE_MS) return
+        val pausedMs = when {
+            pausedElapsed != null -> (SystemClock.elapsedRealtime() - pausedElapsed).coerceAtLeast(0L)
+            pausedWall != null -> {
+                val wallDelta = System.currentTimeMillis() - pausedWall
+                if (wallDelta !in 0L..MAX_CROSS_PROCESS_SMART_REWIND_AGE_MS) return
+                wallDelta
+            }
+            else -> return
+        }
         val targetPos = SmartRewindPolicy.computeRewindTargetPosition(currentPos, pausedMs) ?: return
         isApplyingSmartRewind = true
         try {
@@ -1058,7 +1209,10 @@ class PlaybackService : MediaSessionService() {
     private fun switchActiveXimalayaTrack(player: Player, newItem: MediaItem?) {
         // Never read player.currentPosition here: onMediaItemTransition fires after the player
         // has already switched to the new item (position 0ms). Use the previous track's position.
-        flushActiveXimalayaCloudHistory(player = null, overridePositionMs = lastPositionMs)
+        if (activeXmlyTrackId != null && activeXmlyTrackId != activeXmlyFlushedOnTransitionTrackId) {
+            flushActiveXimalayaCloudHistory(player = null, overridePositionMs = activeXmlyLastPositionMs)
+        }
+        activeXmlyFlushedOnTransitionTrackId = null
         val uriStr = newItem?.localConfiguration?.uri?.toString()
         val trackId = XimalayaEndpoints.parseTrackIdFromUri(uriStr)
         val albumId = XimalayaEndpoints.parseAlbumIdFromUri(uriStr)
@@ -1068,7 +1222,8 @@ class PlaybackService : MediaSessionService() {
                 activeXmlyAlbumId = null
                 activeXmlyStartedAtMs = 0L
                 activeXmlyLastUploadedPosMs = -1L
-                serviceScope.launch(Dispatchers.IO) { ximalayaSession.stopPlaybackWatch() }
+                activeXmlyLastPositionMs = 0L
+                xmlyWatchOps.trySend { ximalayaSession.stopPlaybackWatch() }
             }
             return
         }
@@ -1076,11 +1231,12 @@ class PlaybackService : MediaSessionService() {
         activeXmlyAlbumId = albumId
         activeXmlyStartedAtMs = System.currentTimeMillis()
         activeXmlyLastUploadedPosMs = -1L
+        activeXmlyLastPositionMs = newItem?.chapterPosition(player.currentPosition) ?: 0L
         val cacheKey = XimalayaEndpoints.cacheKey(albumId, trackId)
         val speed = player.playbackParameters.speed.toDouble()
         val playing = player.isPlaying
         val buffering = player.playbackState == Player.STATE_BUFFERING
-        serviceScope.launch(Dispatchers.IO) {
+        xmlyWatchOps.trySend {
             val cachedOffline = cacheManager.isFullyCached(cacheKey)
             ximalayaSession.startPlaybackWatch(trackId, cachedOffline, speed)
             ximalayaSession.recordPlaybackState(playing, buffering, speed)
@@ -1097,9 +1253,10 @@ class PlaybackService : MediaSessionService() {
             ?: player?.currentMediaItem?.takeIf {
                 XimalayaEndpoints.parseTrackIdFromUri(it.localConfiguration?.uri?.toString()) == trackId
             }?.chapterPosition(player.currentPosition)
-            ?: lastPositionMs
+            ?: activeXmlyLastPositionMs
         if (posMs == activeXmlyLastUploadedPosMs) return
         activeXmlyLastUploadedPosMs = posMs
+        activeXmlyStartedAtMs = now
         ximalayaSession.uploadCloudProgressAsync(
             albumId = albumId,
             trackId = trackId,
@@ -1109,9 +1266,11 @@ class PlaybackService : MediaSessionService() {
         )
     }
 
-    private suspend fun flushStats() {
+    private suspend fun flushStats(timeoutMs: Long = 1_500L) {
         val ack = kotlinx.coroutines.CompletableDeferred<Unit>()
-        if (statsWrites.trySend { ack.complete(Unit) }.isSuccess) ack.await()
+        if (statsWrites.trySend { ack.complete(Unit) }.isSuccess) {
+            withTimeoutOrNull(timeoutMs) { ack.await() }
+        }
     }
 
     private suspend fun captureAndEnqueueCurrent(player: Player, fromTicker: Boolean = false) {
@@ -1126,6 +1285,11 @@ class PlaybackService : MediaSessionService() {
                 lastBookId = ids.first
                 lastChapterId = ids.second
                 lastPositionMs = pos
+                if (activeXmlyTrackId != null &&
+                    XimalayaEndpoints.parseTrackIdFromUri(player.currentMediaItem?.localConfiguration?.uri?.toString()) == activeXmlyTrackId
+                ) {
+                    activeXmlyLastPositionMs = pos
+                }
                 if (fromTicker &&
                     ids.first == lastPersistedBookId &&
                     ids.second == lastPersistedChapterId &&
@@ -1216,10 +1380,14 @@ class PlaybackService : MediaSessionService() {
                     sleepShakeController?.stopListening()
                 }
                 if (sleepFadeOutEnabled && scopeMatches && remaining <= fadeWindowMs) {
-                    player.volume = SleepFadeAndShakeController.fadeVolume(remaining, fadeWindowMs)
+                    if (originalVolume == null) {
+                        originalVolume = player.volume.coerceIn(0f, 1f)
+                    }
+                    val baseVolume = originalVolume ?: 1f
+                    player.volume = baseVolume * SleepFadeAndShakeController.fadeVolume(remaining, fadeWindowMs)
                     delay(minOf(remaining, SleepFadeAndShakeController.FADE_TICK_MS))
                 } else {
-                    if (player.volume < 1f) player.volume = 1f
+                    if (originalVolume != null) restorePlayerVolume(player)
                     val untilShake = remaining - SleepFadeAndShakeController.SHAKE_PRE_END_WINDOW_MS
                     val untilFade = remaining - fadeWindowMs
                     val nextEvent = listOf(untilShake, untilFade, remaining)
@@ -1232,11 +1400,20 @@ class PlaybackService : MediaSessionService() {
                 val scopeMatches = currentMediaScope(player.currentMediaItem) == sleepScope
                 val expiredScope = sleepScope
                 val wasPlaying = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+                val fadedOut = scopeMatches && wasPlaying && sleepFadeOutEnabled
                 if (scopeMatches && wasPlaying) {
+                    if (sleepFadeOutEnabled) {
+                        if (originalVolume == null) {
+                            originalVolume = player.volume.coerceIn(0f, 1f)
+                        }
+                        player.volume = 0f
+                    }
                     player.pause()
                 }
-                restorePlayerVolume(player)
-                clearSleep(restoreVolume = true, stopShakeGrace = false)
+                // Do NOT restore player volume immediately after pause(): AudioTrack still drains
+                // buffered PCM for ~150ms, so snapping volume back to originalVolume causes a loud pop.
+                // Volume is restored cleanly on next resume, shake-extend, or new sleep schedule.
+                clearSleep(restoreVolume = !fadedOut, stopShakeGrace = false)
                 if (scopeMatches && wasPlaying && sleepShakeToExtend) {
                     startPostSleepShakeGrace(expiredScope)
                 } else {
@@ -1250,6 +1427,13 @@ class PlaybackService : MediaSessionService() {
         shakeGraceJob?.cancel()
         pausedBySleepTimerAtMs = SystemClock.elapsedRealtime()
         pausedBySleepScope = scope
+        runCatching {
+            val lock = shakeGraceWakeLock ?: getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tingxia:sleep_shake_grace")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { shakeGraceWakeLock = it }
+            lock?.acquire(SleepFadeAndShakeController.SHAKE_POST_PAUSE_GRACE_MS + 2_000L)
+        }
         sleepShakeController?.startListening()
         shakeGraceJob = serviceScope.launch {
             delay(SleepFadeAndShakeController.SHAKE_POST_PAUSE_GRACE_MS)
@@ -1262,6 +1446,7 @@ class PlaybackService : MediaSessionService() {
         shakeGraceJob = null
         pausedBySleepTimerAtMs = null
         pausedBySleepScope = null
+        runCatching { shakeGraceWakeLock?.let { if (it.isHeld) it.release() } }
         if (sleepMode !is SleepTimerMode.AfterDuration) {
             sleepShakeController?.stopListening()
         }
@@ -1274,6 +1459,7 @@ class PlaybackService : MediaSessionService() {
         if (sleepMode is SleepTimerMode.AfterDuration) {
             if (activeScope != null && activeScope != sleepScope) return
             val remaining = ((sleepEndElapsedMs ?: now) - now).coerceAtLeast(0L)
+            sleepShakeController?.triggerShakeFeedback()
             scheduleSleepMs(
                 player = player,
                 durationMs = remaining + SleepFadeAndShakeController.SHAKE_EXTEND_MS,
@@ -1286,6 +1472,7 @@ class PlaybackService : MediaSessionService() {
         if (now - pausedAt <= SleepFadeAndShakeController.SHAKE_POST_PAUSE_GRACE_MS &&
             (activeScope == null || activeScope == pausedScope)
         ) {
+            sleepShakeController?.triggerShakeFeedback()
             clearPostSleepShakeGrace()
             clearSmartRewindBookmark()
             restorePlayerVolume(player)
@@ -1301,8 +1488,9 @@ class PlaybackService : MediaSessionService() {
     private fun restorePlayerVolume(player: Player) {
         fadeJob?.cancel()
         fadeJob = null
-        if (player.volume != 1f) {
-            player.volume = 1f
+        val target = originalVolume ?: return
+        if (player.volume != target) {
+            player.volume = target
         }
         originalVolume = null
     }
@@ -1384,6 +1572,11 @@ class PlaybackService : MediaSessionService() {
                 lastBookId = null
                 lastChapterId = null
                 lastPositionMs = 0L
+                lastPersistedBookId = null
+                lastPersistedChapterId = null
+                lastPersistedPositionMs = -1L
+                autoPlayNextOverrideBookId = null
+                autoPlayNextOverride = null
                 clearSleep(restoreVolume = true)
             }
             val resultExtras = Bundle().apply {
@@ -1480,12 +1673,22 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         runCatching { transitionWakeLock?.let { if (it.isHeld) it.release() } }
         transitionWakeLock = null
+        runCatching { shakeGraceWakeLock?.let { if (it.isHeld) it.release() } }
+        shakeGraceWakeLock = null
         desktopLyrics?.release(); musicAudioController?.release()
         if (::music.isInitialized) music.release()
         mediaSession?.player?.let { trackListening(it, stopping = true) }
         flushActiveXimalayaCloudHistory(mediaSession?.player)
         activeXmlyTrackId = null
         activeXmlyAlbumId = null
+        activeXmlyStartedAtMs = 0L
+        activeXmlyLastUploadedPosMs = -1L
+        activeXmlyLastPositionMs = 0L
+        activeXmlyFlushedOnTransitionTrackId = null
+        xmlyWatchOps.close()
+        val pendingXmlyWatchJob = xmlyWatchJob
+        xmlyWatchJob = null
+        pendingXmlyWatchJob?.cancel()
         PlaybackWidgetUpdater.markPaused(this)
         statsWrites.close()
         tickerJob?.cancel()
@@ -1495,7 +1698,7 @@ class PlaybackService : MediaSessionService() {
         shakeGraceJob = null
         sleepShakeController?.release()
         sleepShakeController = null
-        closeWriterWithFinalAsync(mediaSession?.player)
+        closeWriterWithFinalAsync(mediaSession?.player, pendingXmlyWatchJob)
         serviceScope.cancel()
         mediaSession?.run {
             player.release()
@@ -1513,7 +1716,7 @@ class PlaybackService : MediaSessionService() {
         return fqPlayInfoResolver.recommendedGain(target.audioBookId, target.itemId, target.toneId)
     }
 
-    private fun closeWriterWithFinalAsync(player: Player?) {
+    private fun closeWriterWithFinalAsync(player: Player?, pendingXmlyWatchJob: Job?) {
         // Capture latest ids on current thread (player looper or last snapshot).
         val b: Long?
         val ch: Long?
@@ -1549,6 +1752,8 @@ class PlaybackService : MediaSessionService() {
                     }
                     launch {
                         withTimeoutOrNull(XIMALAYA_SETTLE_TIMEOUT_MS) {
+                            withTimeoutOrNull(500L) { pendingXmlyWatchJob?.join() }
+                            runCatching { ximalayaSession.stopPlaybackWatch() }
                             runCatching { ximalayaSession.settleForExit() }
                                 .onFailure { Log.w(TAG, "Ximalaya settleForExit failed", it) }
                         }
@@ -1564,5 +1769,12 @@ class PlaybackService : MediaSessionService() {
         const val TAG = "TingXiaPlayback"
         const val TRANSITION_WAKE_LOCK_TIMEOUT_MS = 30_000L
         const val XIMALAYA_SETTLE_TIMEOUT_MS = 3_000L
+        const val PREFS_SMART_REWIND = "smart_rewind_bookmark"
+        const val KEY_SR_PAUSED_WALL_MS = "paused_wall_ms"
+        const val KEY_SR_BOOK_ID = "book_id"
+        const val KEY_SR_CHAPTER_ID = "chapter_id"
+        const val KEY_SR_POSITION_MS = "position_ms"
+        const val SMART_REWIND_POSITION_TOLERANCE_MS = 2_000L
+        const val MAX_CROSS_PROCESS_SMART_REWIND_AGE_MS = 7L * 24L * 60L * 60L * 1_000L
     }
 }

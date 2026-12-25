@@ -40,6 +40,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import javax.inject.Inject
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -124,7 +127,8 @@ class BookDetailViewModel @Inject constructor(
         _chapterControls,
         chapters,
     ) { controls, list ->
-        controls.retainExisting(list.mapTo(mutableSetOf()) { it.id })
+        if (controls.selection.isEmpty()) controls
+        else controls.retainExisting(list.mapTo(mutableSetOf()) { it.id })
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChapterListControls())
 
     private fun updateControls(transform: (ChapterListControls) -> ChapterListControls) {
@@ -193,10 +197,12 @@ class BookDetailViewModel @Inject constructor(
     private val _metaSync = MutableStateFlow(OnlineMetaSyncUiState())
     val metaSync: StateFlow<OnlineMetaSyncUiState> = _metaSync.asStateFlow()
     private var metaSyncSearchJob: Job? = null
+    private var metaSyncApplyJob: Job? = null
 
     /** Open the sync sheet, pre-filled with the book title, and search straight away. */
     fun openMetaSync() {
         metaSyncSearchJob?.cancel()
+        metaSyncApplyJob?.cancel()
         val title = book.value?.title.orEmpty()
         _metaSync.value = OnlineMetaSyncUiState(visible = true, query = title)
         if (title.isNotBlank()) searchMetaCandidates(title)
@@ -204,6 +210,7 @@ class BookDetailViewModel @Inject constructor(
 
     fun closeMetaSync() {
         metaSyncSearchJob?.cancel()
+        metaSyncApplyJob?.cancel()
         _metaSync.value = OnlineMetaSyncUiState()
     }
 
@@ -215,9 +222,11 @@ class BookDetailViewModel @Inject constructor(
                 candidates = emptyList(),
                 loading = false,
                 searched = false,
+                error = null,
+                isSearchError = false,
             )
         } else {
-            _metaSync.value = _metaSync.value.copy(query = value)
+            _metaSync.value = _metaSync.value.copy(query = value, error = null, isSearchError = false)
         }
     }
 
@@ -234,14 +243,32 @@ class BookDetailViewModel @Inject constructor(
         if (normalized.isEmpty()) return
         metaSyncSearchJob?.cancel()
         metaSyncSearchJob = viewModelScope.launch {
-            _metaSync.value = _metaSync.value.copy(query = normalized, loading = true, searched = false)
+            _metaSync.value = _metaSync.value.copy(
+                query = normalized,
+                loading = true,
+                searched = false,
+                error = null,
+                isSearchError = false,
+            )
             try {
                 val results = fqNovelApi.search(normalized).books
-                _metaSync.value = _metaSync.value.copy(candidates = results, loading = false, searched = true)
+                _metaSync.value = _metaSync.value.copy(
+                    candidates = results,
+                    loading = false,
+                    searched = true,
+                    error = null,
+                    isSearchError = false,
+                )
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                _metaSync.value = _metaSync.value.copy(loading = false, searched = true)
-                _error.value = e.message ?: "在线搜索失败"
+                val msg = e.message ?: "在线搜索失败"
+                _metaSync.value = _metaSync.value.copy(
+                    candidates = emptyList(),
+                    loading = false,
+                    searched = true,
+                    error = msg,
+                    isSearchError = true,
+                )
             }
         }
     }
@@ -253,8 +280,14 @@ class BookDetailViewModel @Inject constructor(
      */
     fun applyMetaCandidate(candidate: FqSearchBook) {
         if (_metaSync.value.applying) return
-        viewModelScope.launch {
-            _metaSync.value = _metaSync.value.copy(applying = true)
+        metaSyncApplyJob?.cancel()
+        metaSyncApplyJob = viewModelScope.launch {
+            _metaSync.value = _metaSync.value.copy(
+                applying = true,
+                applyingCandidateId = candidate.bookId,
+                error = null,
+                isSearchError = false,
+            )
             try {
                 if (!_metaSync.value.syncChapterTitles) {
                     commitMetaSync(candidate, emptyMap())
@@ -269,6 +302,9 @@ class BookDetailViewModel @Inject constructor(
                 val plan = ChapterTitleAligner.byNumber(local, remoteTitles)
                 _metaSync.value = _metaSync.value.copy(
                     applying = false,
+                    applyingCandidateId = null,
+                    error = null,
+                    isSearchError = false,
                     alignment = ChapterAlignmentState(
                         candidate = candidate,
                         remoteTitles = remoteTitles,
@@ -279,8 +315,13 @@ class BookDetailViewModel @Inject constructor(
                 )
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                _metaSync.value = _metaSync.value.copy(applying = false)
-                _error.value = e.message ?: "同步在线信息失败"
+                val msg = e.message ?: "同步在线信息失败"
+                _metaSync.value = _metaSync.value.copy(
+                    applying = false,
+                    applyingCandidateId = null,
+                    error = msg,
+                    isSearchError = false,
+                )
             }
         }
     }
@@ -311,14 +352,27 @@ class BookDetailViewModel @Inject constructor(
     /** Write the reviewed alignment. */
     fun confirmAlignment() {
         val current = _metaSync.value.alignment ?: return
-        viewModelScope.launch {
-            _metaSync.value = _metaSync.value.copy(alignment = null, applying = true)
+        if (_metaSync.value.applying) return
+        metaSyncApplyJob?.cancel()
+        metaSyncApplyJob = viewModelScope.launch {
+            _metaSync.value = _metaSync.value.copy(
+                alignment = null,
+                applying = true,
+                applyingCandidateId = current.candidate.bookId,
+                error = null,
+                isSearchError = false,
+            )
             try {
                 commitMetaSync(current.candidate, current.plan.updates)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                _metaSync.value = _metaSync.value.copy(applying = false)
-                _error.value = e.message ?: "同步在线信息失败"
+                val msg = e.message ?: "同步在线信息失败"
+                _metaSync.value = _metaSync.value.copy(
+                    applying = false,
+                    applyingCandidateId = null,
+                    error = msg,
+                    isSearchError = false,
+                )
             }
         }
     }
@@ -326,20 +380,37 @@ class BookDetailViewModel @Inject constructor(
     /** Skip chapter titles entirely and sync only the book-level fields. */
     fun confirmBookFieldsOnly() {
         val current = _metaSync.value.alignment ?: return
-        viewModelScope.launch {
-            _metaSync.value = _metaSync.value.copy(alignment = null, applying = true)
+        if (_metaSync.value.applying) return
+        metaSyncApplyJob?.cancel()
+        metaSyncApplyJob = viewModelScope.launch {
+            _metaSync.value = _metaSync.value.copy(
+                alignment = null,
+                applying = true,
+                applyingCandidateId = current.candidate.bookId,
+                error = null,
+                isSearchError = false,
+            )
             try {
                 commitMetaSync(current.candidate, emptyMap())
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                _metaSync.value = _metaSync.value.copy(applying = false)
-                _error.value = e.message ?: "同步在线信息失败"
+                val msg = e.message ?: "同步在线信息失败"
+                _metaSync.value = _metaSync.value.copy(
+                    applying = false,
+                    applyingCandidateId = null,
+                    error = msg,
+                    isSearchError = false,
+                )
             }
         }
     }
 
     fun dismissAlignment() {
-        _metaSync.value = _metaSync.value.copy(alignment = null, applying = false)
+        _metaSync.value = _metaSync.value.copy(
+            alignment = null,
+            applying = false,
+            applyingCandidateId = null,
+        )
     }
 
     fun clearOnlineMeta() {
@@ -391,7 +462,12 @@ class BookDetailViewModel @Inject constructor(
         }
     }
 
+    private var removingBook = false
+    private var applyingRescan = false
+
     fun removeBook(deleteDownloads: Boolean = false, onDone: () -> Unit) {
+        if (removingBook) return
+        removingBook = true
         viewModelScope.launch {
             try {
                 playerController.prepareLibraryMutation(bookId, clearPlaylist = true)
@@ -400,6 +476,8 @@ class BookDetailViewModel @Inject constructor(
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 _error.value = e.message ?: "移除书籍失败"
+            } finally {
+                removingBook = false
             }
         }
     }
@@ -491,8 +569,10 @@ class BookDetailViewModel @Inject constructor(
     }
 
     fun confirmRescan() {
+        if (applyingRescan) return
         val preview = _rescanPreview.value ?: return
         if (!canConfirmRescan()) return
+        applyingRescan = true
         viewModelScope.launch {
             var mutation = LibraryMutationSnapshot()
             try {
@@ -546,16 +626,33 @@ class BookDetailViewModel @Inject constructor(
             } catch (e: Exception) {
                 if (mutation.wasActive && mutation.wasPlaying) playerController.play()
                 _error.value = e.message ?: "应用扫描结果失败"
+            } finally {
+                applyingRescan = false
             }
         }
     }
 
     fun deleteBookmark(id: Long) {
-        viewModelScope.launch { bookmarkRepository.delete(id) }
+        viewModelScope.launch {
+            try {
+                bookmarkRepository.delete(id)
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                _error.value = e.message ?: "删除书签失败"
+            }
+        }
     }
 
     fun updateBookmarkNote(id: Long, note: String?) {
-        viewModelScope.launch { bookmarkRepository.updateNote(id, note) }
+        val normalized = note?.trim()?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            try {
+                bookmarkRepository.updateNote(id, normalized)
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                _error.value = e.message ?: "更新书签备注失败"
+            }
+        }
     }
 
     fun updateBookCover(uri: Uri?) {
@@ -732,7 +829,9 @@ class BookDetailViewModel @Inject constructor(
     fun markNewChaptersSeen() {
         val book = book.value ?: return
         if (book.remoteNewChapterCount <= 0) return
-        viewModelScope.launch { bookRepository.clearNewChapterBadge(bookId) }
+        badgeClearScope.launch {
+            runCatching { bookRepository.clearNewChapterBadge(bookId) }
+        }
     }
 
     private var voiceJob: Job? = null
@@ -749,6 +848,7 @@ class BookDetailViewModel @Inject constructor(
         val voices: FqVoices? = null,
         val currentToneId: String? = null,
         val novelBookId: String? = null,
+        val error: String? = null,
     )
 
     /** Only TTS books can change voice in place; a narrated edition is a different catalogue. */
@@ -761,17 +861,23 @@ class BookDetailViewModel @Inject constructor(
             visible = true,
             loading = true,
             currentToneId = book.remoteToneId,
+            error = null,
         )
         voiceJob?.cancel()
         voiceJob = viewModelScope.launch {
             try {
                 val voices = fqNovelApi.voices(novelBookId)
                 if (!_voiceSwitch.value.visible) return@launch
-                _voiceSwitch.value = _voiceSwitch.value.copy(loading = false, voices = voices)
+                _voiceSwitch.value = _voiceSwitch.value.copy(loading = false, voices = voices, error = null)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                _voiceSwitch.value = VoiceSwitchUiState()
-                _error.value = e.message ?: app.getString(R.string.book_switch_voice_failed)
+                if (!_voiceSwitch.value.visible) return@launch
+                val msg = e.message ?: app.getString(R.string.book_switch_voice_failed)
+                _voiceSwitch.value = _voiceSwitch.value.copy(
+                    loading = false,
+                    voices = null,
+                    error = msg,
+                )
             }
         }
     }
@@ -859,7 +965,15 @@ class BookDetailViewModel @Inject constructor(
     fun playChapterAt(positionMs: Long) {
         val chapterId = _chapterText.value.chapterId.takeIf { it > 0L } ?: return
         viewModelScope.launch {
-            runCatching { playerController.playBook(bookId, chapterId, positionMs) }
+            try {
+                val ok = playerController.playBook(bookId, chapterId, positionMs)
+                if (!ok) {
+                    _error.value = playerController.state.value.lastError ?: "无法从该句开始播放"
+                }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                _error.value = e.message ?: "无法从该句开始播放"
+            }
         }
     }
 
@@ -875,4 +989,8 @@ class BookDetailViewModel @Inject constructor(
 
     fun clearError() { _error.value = null }
     fun clearMessage() { _message.value = null }
+
+    companion object {
+        private val badgeClearScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 }

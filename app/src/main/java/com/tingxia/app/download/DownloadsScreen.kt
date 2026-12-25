@@ -10,6 +10,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import com.tingxia.app.player.CacheManager
+import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
 import com.tingxia.app.ui.components.EmptyState
 import com.tingxia.app.ui.components.TxChip
 import com.tingxia.app.ui.designsystem.TxAlertDialog
@@ -41,6 +43,32 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+
+internal fun downloadSourceType(row: OfflineDownload): String = when {
+    XimalayaEndpoints.isXimalayaCacheKey(row.key) -> XimalayaEndpoints.SOURCE_TYPE
+    row.key.startsWith("fqnovel_") -> "FQNOVEL"
+    else -> "LEGACY"
+}
+
+internal fun downloadGroupKey(row: OfflineDownload): String =
+    "${downloadSourceType(row)}/${row.audioBookId}/${row.toneId}"
+
+internal fun downloadVoiceLabel(row: OfflineDownload): String = when {
+    XimalayaEndpoints.isXimalayaCacheKey(row.key) -> "喜马拉雅"
+    row.toneId == "0" -> "番茄 · 真人演播"
+    else -> "番茄 · 朗读音色 ${row.toneId}"
+}
+
+internal fun resolveGroupExpanded(
+    groupKey: String,
+    defaultExpanded: Boolean,
+    overrides: Map<String, Boolean>,
+): Boolean = overrides[groupKey] ?: defaultExpanded
+
+internal fun isDownloadFailedRow(row: OfflineDownload): Boolean =
+    row.state == OfflineDownload.FAILED || row.textError != null
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @HiltViewModel
@@ -99,15 +127,45 @@ fun DownloadsScreen(
     }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var deleting by remember { mutableStateOf<Set<String>?>(null) }
+    var expandedOverrides by rememberSaveable(
+        stateSaver = listSaver<Map<String, Boolean>, String>(
+            save = { map -> map.entries.map { (k, v) -> (if (v) "1:" else "0:") + k } },
+            restore = { encoded ->
+                buildMap {
+                    encoded.forEach { entry ->
+                        when {
+                            entry.startsWith("1:") -> put(entry.substring(2), true)
+                            entry.startsWith("0:") -> put(entry.substring(2), false)
+                        }
+                    }
+                }
+            },
+        ),
+    ) { mutableStateOf(emptyMap()) }
     LaunchedEffect(message) { message?.let { snackbar.showSnackbar(it); viewModel.message.value = null } }
     val visible = remember(scopedEntries, filter) { scopedEntries.filter { row -> when (filter) {
         1 -> row.state in setOf(OfflineDownload.QUEUED, OfflineDownload.RUNNING, OfflineDownload.PAUSED)
         2 -> row.state == OfflineDownload.COMPLETED
-        3 -> row.state == OfflineDownload.FAILED || row.textError != null
+        3 -> isDownloadFailedRow(row)
         else -> true
     } } }
-    val groups = remember(visible) { visible.groupBy { it.audioBookId + "/" + it.toneId } }
+    val groups = remember(visible) { visible.groupBy(::downloadGroupKey) }
     val downloadedBytes = remember(scopedEntries) { scopedEntries.sumOf { it.bytes } }
+    val globalActiveKeys = remember(scopedEntries) {
+        scopedEntries
+            .filter { it.state in setOf(OfflineDownload.QUEUED, OfflineDownload.RUNNING) }
+            .mapTo(mutableSetOf()) { it.key }
+    }
+    val globalPausedKeys = remember(scopedEntries) {
+        scopedEntries
+            .filter { it.state == OfflineDownload.PAUSED }
+            .mapTo(mutableSetOf()) { it.key }
+    }
+    val globalFailedKeys = remember(scopedEntries) {
+        scopedEntries
+            .filter(::isDownloadFailedRow)
+            .mapTo(mutableSetOf()) { it.key }
+    }
 
     val pageBg = MaterialTheme.colorScheme.background
     Scaffold(
@@ -264,6 +322,43 @@ fun DownloadsScreen(
                             TxChip(label = label, selected = filter == i, onClick = { filter = i })
                         }
                     }
+                    if (globalActiveKeys.isNotEmpty() || globalPausedKeys.isNotEmpty() || globalFailedKeys.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (globalActiveKeys.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { viewModel.pause(globalActiveKeys) },
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text("全部暂停", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            if (globalPausedKeys.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { viewModel.resume(globalPausedKeys) },
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text("全部继续", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            if (globalFailedKeys.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { viewModel.resume(globalFailedKeys) },
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text("重试失败", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     if (busy) {
                         LinearProgressIndicator(
@@ -289,31 +384,65 @@ fun DownloadsScreen(
             }
 
             groups.forEach { (groupKey, rows) ->
+                val defaultExpanded = groups.size == 1 && rows.size <= 10
+                val expanded = resolveGroupExpanded(groupKey, defaultExpanded, expandedOverrides)
                 item(key = "group:$groupKey") {
                     val keys = rows.mapTo(mutableSetOf()) { it.key }
                     val first = rows.first()
-                    val voiceLabel = if (first.toneId == "0") "真人演播" else "朗读音色 ${first.toneId}"
+                    val voiceLabel = downloadVoiceLabel(first)
                     val hasRunning = rows.any { it.state in setOf(OfflineDownload.QUEUED, OfflineDownload.RUNNING) }
                     val hasRetryable = rows.any {
                         it.state in setOf(OfflineDownload.PAUSED, OfflineDownload.FAILED) ||
                             (it.state == OfflineDownload.QUEUED && it.error != null) ||
                             it.textError != null
                     }
+                    val completedCount = rows.count { it.state == OfflineDownload.COMPLETED && it.textError == null }
+                    val failedCount = rows.count(::isDownloadFailedRow)
+                    val toggleExpand = {
+                        expandedOverrides = expandedOverrides + (groupKey to !expanded)
+                    }
 
                     Column(modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp)) {
-                        Text(
-                            first.bookTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            "$voiceLabel · ${rows.size} 章 · ${size(rows.sumOf { it.bytes })}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = toggleExpand),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    first.bookTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                val statusSummary = buildList {
+                                    add(voiceLabel)
+                                    add("${rows.size} 章")
+                                    if (completedCount > 0 && completedCount < rows.size) {
+                                        add("已完成 $completedCount")
+                                    }
+                                    if (failedCount > 0) {
+                                        add("失败 $failedCount")
+                                    }
+                                    add(size(rows.sumOf { it.bytes }))
+                                }.joinToString(" · ")
+                                Text(
+                                    statusSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (expanded) "收起章节" else "展开章节",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (hasRunning) {
                                 TextButton(onClick = { viewModel.pause(keys) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
@@ -342,58 +471,69 @@ fun DownloadsScreen(
                             ) {
                                 Text("删除下载", color = MaterialTheme.colorScheme.error)
                             }
-                        }
-                    }
-                }
-                itemsIndexed(rows, key = { _, row -> row.key }) { idx, row ->
-                    val isError = row.state == OfflineDownload.FAILED || row.error != null || row.textError != null
-                    Column(modifier = Modifier.fillMaxWidth().padding(start = 30.dp, end = 20.dp, top = 8.dp, bottom = 8.dp)) {
-                        Text(
-                            row.chapterTitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            when (row.state) {
-                                OfflineDownload.RUNNING -> "下载中 · ${size(row.bytes)}"
-                                OfflineDownload.QUEUED -> row.error ?: if (wifiOnly) "排队中 · 等待不计费网络" else "排队中 · 等待网络或前序任务"
-                                OfflineDownload.PAUSED -> "已暂停 · ${size(row.bytes)}"
-                                OfflineDownload.FAILED -> row.error ?: "下载失败"
-                                else -> "音频已下载 · " + if (row.textSaved) (if (row.textSynced) "正文与时间轴已保存" else "正文已保存 · 无同步时间轴") else row.textError ?: "正文未保存"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (row.state in setOf(OfflineDownload.PAUSED, OfflineDownload.FAILED) ||
-                                (row.state == OfflineDownload.QUEUED && row.error != null) ||
-                                row.textError != null
-                            ) {
-                                TextButton(
-                                    onClick = { viewModel.resume(setOf(row.key)) },
-                                    enabled = !busy,
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                ) { Text("继续 / 重试", style = MaterialTheme.typography.labelMedium) }
-                            }
                             TextButton(
-                                onClick = { deleting = setOf(row.key) },
-                                enabled = !busy,
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                onClick = toggleExpand,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                             ) {
                                 Text(
-                                    "删除",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    if (expanded) "收起" else "展开明细",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
-                        if (idx < rows.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    }
+                }
+                if (expanded) {
+                    itemsIndexed(rows, key = { _, row -> row.key }) { idx, row ->
+                        val isError = row.state == OfflineDownload.FAILED || row.error != null || row.textError != null
+                        Column(modifier = Modifier.fillMaxWidth().padding(start = 30.dp, end = 20.dp, top = 8.dp, bottom = 8.dp)) {
+                            Text(
+                                row.chapterTitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                when (row.state) {
+                                    OfflineDownload.RUNNING -> "下载中 · ${size(row.bytes)}"
+                                    OfflineDownload.QUEUED -> row.error ?: if (wifiOnly) "排队中 · 等待不计费网络" else "排队中 · 等待网络或前序任务"
+                                    OfflineDownload.PAUSED -> "已暂停 · ${size(row.bytes)}"
+                                    OfflineDownload.FAILED -> row.error ?: "下载失败"
+                                    else -> "音频已下载 · " + if (row.textSaved) (if (row.textSynced) "正文与时间轴已保存" else "正文已保存 · 无同步时间轴") else row.textError ?: "正文未保存"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (row.state in setOf(OfflineDownload.PAUSED, OfflineDownload.FAILED) ||
+                                    (row.state == OfflineDownload.QUEUED && row.error != null) ||
+                                    row.textError != null
+                                ) {
+                                    TextButton(
+                                        onClick = { viewModel.resume(setOf(row.key)) },
+                                        enabled = !busy,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                    ) { Text("继续 / 重试", style = MaterialTheme.typography.labelMedium) }
+                                }
+                                TextButton(
+                                    onClick = { deleting = setOf(row.key) },
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        "删除",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (idx < rows.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                )
+                            }
                         }
                     }
                 }
@@ -412,7 +552,7 @@ fun DownloadsScreen(
         TxAlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("删除 ${keys.size} 章下载？") },
-            text = { Text("涉及 ${entries.filter { it.key in keys }.map { it.audioBookId to it.toneId }.distinct().size} 组书籍音色。会先停止对应任务，再删除所选音频和离线正文。书籍、播放进度和书签会保留。") },
+            text = { Text("涉及 ${entries.filter { it.key in keys }.map(::downloadGroupKey).distinct().size} 组书籍音色。会先停止对应任务，再删除所选音频和离线正文。书籍、播放进度和书签会保留。") },
             confirmButton = {
                 TextButton(onClick = { viewModel.remove(keys); deleting = null }) {
                     Text(

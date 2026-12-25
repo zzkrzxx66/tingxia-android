@@ -38,7 +38,8 @@ class SleepFadeAndShakeController(
                 nowMs = SystemClock.elapsedRealtime(),
             )
             if (triggered) {
-                triggerShakeFeedback()
+                // Do not vibrate before the callback verifies shake-to-extend is enabled
+                // and applies to the currently active playback scope.
                 onShakeDetected()
             }
         }
@@ -99,6 +100,7 @@ class SleepFadeAndShakeController(
         private val requiredHits: Int = REQUIRED_CONSECUTIVE_HITS,
         private val hitWindowMs: Long = HIT_WINDOW_MS,
         private val cooldownMs: Long = COOLDOWN_MS,
+        private val minHitIntervalMs: Long = MIN_HIT_INTERVAL_MS,
     ) {
         private var consecutiveHits: Int = 0
         private var lastHitMs: Long = Long.MIN_VALUE
@@ -119,8 +121,17 @@ class SleepFadeAndShakeController(
                 }
                 return false
             }
-            if (lastHitMs != Long.MIN_VALUE && nowMs - lastHitMs <= hitWindowMs) {
-                consecutiveHits++
+            if (lastHitMs != Long.MIN_VALUE) {
+                val delta = nowMs - lastHitMs
+                if (delta < minHitIntervalMs) {
+                    // Ignore back-to-back samples belonging to the same single impact/bump peak.
+                    return false
+                }
+                if (delta <= hitWindowMs) {
+                    consecutiveHits++
+                } else {
+                    consecutiveHits = 1
+                }
             } else {
                 consecutiveHits = 1
             }
@@ -145,6 +156,7 @@ class SleepFadeAndShakeController(
         const val SHAKE_MAGNITUDE_THRESHOLD_MS2 = 16.5f
         const val SHAKE_NET_ACCELERATION_THRESHOLD_MS2 = 7.0f
         const val REQUIRED_CONSECUTIVE_HITS = 2
+        const val MIN_HIT_INTERVAL_MS = 120L
         const val HIT_WINDOW_MS = 800L
         const val COOLDOWN_MS = 2_000L
 

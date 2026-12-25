@@ -52,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,7 +121,7 @@ private const val MinSpeedHundredths = 50
 private const val MaxSpeedHundredths = 300
 private const val NormalSpeedHundredths = 100
 private const val SpeedStepHundredths = 5
-private val SliderScaleTicks = listOf("0.5x", "1.0x", "1.5x", "2.0x", "3.0x")
+internal val SliderScaleTicks = listOf("0.5x", "1.0x", "1.5x", "2.0x", "2.5x", "3.0x")
 
 internal fun speedToHundredths(speed: Float): Int =
     (speed * 100f).roundToInt().coerceIn(MinSpeedHundredths, MaxSpeedHundredths)
@@ -153,6 +154,32 @@ internal fun stepSpeedHundredths(
         else -> (current / step) * step + step
     }
     return next.coerceIn(range)
+}
+
+internal data class SpeedSyncResolution(
+    val nextShown: Int,
+    val nextLastSyncedSource: Int,
+    val nextLastCommitted: Int,
+)
+
+internal fun resolveExternalSpeedSync(
+    shown: Int,
+    sourceHundredths: Int,
+    lastSyncedSource: Int,
+    lastCommitted: Int,
+    draggingSlider: Boolean,
+): SpeedSyncResolution {
+    if (sourceHundredths == lastSyncedSource) {
+        return SpeedSyncResolution(shown, lastSyncedSource, lastCommitted)
+    }
+    if (draggingSlider || sourceHundredths == lastCommitted) {
+        return SpeedSyncResolution(shown, sourceHundredths, lastCommitted)
+    }
+    return SpeedSyncResolution(
+        nextShown = sourceHundredths,
+        nextLastSyncedSource = sourceHundredths,
+        nextLastCommitted = sourceHundredths,
+    )
 }
 
 /**
@@ -302,16 +329,41 @@ fun PlayerSpeedPopup(
     BackHandler(onBack = onDismiss)
     var forBook by remember { mutableStateOf(true) }
     val sourceSpeed = if (forBook) currentSpeed else globalSpeed
-    var shown by remember(forBook, sourceSpeed) { mutableIntStateOf(speedToHundredths(sourceSpeed)) }
+    val sourceHundredths = speedToHundredths(sourceSpeed)
+    var shown by remember(forBook) { mutableIntStateOf(sourceHundredths) }
+    var lastSyncedSource by remember(forBook) { mutableIntStateOf(sourceHundredths) }
+    var lastCommitted by remember(forBook) { mutableIntStateOf(sourceHundredths) }
+    var draggingSlider by remember { mutableStateOf(false) }
+    var skipDisposeCommit by remember { mutableStateOf(false) }
     val animations = rememberAnimationsEnabled()
     val fontScale = LocalDensity.current.fontScale
 
-    fun commit(valueHundredths: Int) {
-        if (valueHundredths != speedToHundredths(sourceSpeed)) {
-            onSpeedSelected(valueHundredths / 100f, forBook)
+    LaunchedEffect(forBook, sourceHundredths, draggingSlider) {
+        val resolved = resolveExternalSpeedSync(
+            shown = shown,
+            sourceHundredths = sourceHundredths,
+            lastSyncedSource = lastSyncedSource,
+            lastCommitted = lastCommitted,
+            draggingSlider = draggingSlider,
+        )
+        shown = resolved.nextShown
+        lastSyncedSource = resolved.nextLastSyncedSource
+        lastCommitted = resolved.nextLastCommitted
+    }
+
+    fun commitFor(targetForBook: Boolean, valueHundredths: Int) {
+        val targetSource = speedToHundredths(if (targetForBook) currentSpeed else globalSpeed)
+        val alreadyCommitted = targetForBook == forBook && valueHundredths == lastCommitted
+        if (targetForBook == forBook) {
+            lastCommitted = valueHundredths
+        }
+        if (!alreadyCommitted && (targetForBook == forBook || valueHundredths != targetSource)) {
+            onSpeedSelected(valueHundredths / 100f, targetForBook)
         }
     }
-    ApplyWhenSettled(shown) { commit(it) }
+    ApplyWhenSettled(forBook to shown) { (targetForBook, value) ->
+        if (!skipDisposeCommit) commitFor(targetForBook, value)
+    }
 
     val speedText = formatHundredthsSpeed(shown)
     val speedName = stringResource(R.string.playback_speed_title)
@@ -335,7 +387,7 @@ fun PlayerSpeedPopup(
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     onClick = {
                         shown = NormalSpeedHundredths
-                        commit(NormalSpeedHundredths)
+                        commitFor(forBook, NormalSpeedHundredths)
                     },
                 )
             }
@@ -352,7 +404,13 @@ fun PlayerSpeedPopup(
                 stringResource(R.string.speed_for_global),
             ),
             selectedIndex = if (forBook) 0 else 1,
-            onSelect = { forBook = it == 0 },
+            onSelect = { idx ->
+                val nextForBook = idx == 0
+                if (nextForBook != forBook) {
+                    commitFor(forBook, shown)
+                    forBook = nextForBook
+                }
+            },
         )
 
         // Tactile precision tuner well
@@ -417,8 +475,14 @@ fun PlayerSpeedPopup(
 
                 TxStudioSlider(
                     value = shown.toFloat(),
-                    onValueChange = { raw -> shown = snapSpeedHundredths(raw) },
-                    onValueChangeFinished = { commit(shown) },
+                    onValueChange = { raw ->
+                        draggingSlider = true
+                        shown = snapSpeedHundredths(raw)
+                    },
+                    onValueChangeFinished = {
+                        draggingSlider = false
+                        commitFor(forBook, shown)
+                    },
                     valueRange = MinSpeedHundredths.toFloat()..MaxSpeedHundredths.toFloat(),
                     steps = (MaxSpeedHundredths - MinSpeedHundredths) / SpeedStepHundredths - 1,
                     activeColor = scheme.primary,
@@ -481,7 +545,7 @@ fun PlayerSpeedPopup(
                                     .pressable(
                                         onClick = {
                                             shown = presetHundredths
-                                            commit(presetHundredths)
+                                            commitFor(forBook, presetHundredths)
                                         },
                                         role = Role.Button,
                                     )
@@ -511,6 +575,7 @@ fun PlayerSpeedPopup(
         if (forBook && usesBookSpeedOverride) {
             TextButton(
                 onClick = {
+                    skipDisposeCommit = true
                     onUseGlobalSpeed()
                     onDismiss()
                 },

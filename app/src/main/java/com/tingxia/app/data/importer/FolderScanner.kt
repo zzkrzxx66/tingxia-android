@@ -70,7 +70,7 @@ class FolderScanner @Inject constructor(
             queryAudioFile(uri)
         }
             .filter { isAudio(it.name, it.mimeType) }
-            .sortedWith { a, b -> naturalCompare(a.name, b.name) }
+            .let { sortedNaturallyBy(it) { file -> file.name } }
         require(files.isNotEmpty()) { "未找到支持的音频文件" }
         val completed = AtomicInteger(0)
         val semaphore = Semaphore(METADATA_CONCURRENCY)
@@ -177,19 +177,19 @@ class FolderScanner @Inject constructor(
             }
         }
 
-        audioFiles.sortWith { a, b -> naturalCompare(a.relativePath, b.relativePath) }
+        val sortedAudioFiles = sortedNaturallyBy(audioFiles) { it.relativePath }
 
         val completed = AtomicInteger(0)
         val semaphore = Semaphore(METADATA_CONCURRENCY)
         val chapters = coroutineScope {
-            audioFiles.map { file ->
+            sortedAudioFiles.map { file ->
                 async {
                     semaphore.withPermit {
                         coroutineContext.ensureActive()
                         val duration = metadataReader.readDurationMs(file.uri)
                         synchronized(completed) {
                             val done = completed.incrementAndGet()
-                            onProgress(ScanProgress(done, file.relativePath, audioFiles.size))
+                            onProgress(ScanProgress(done, file.relativePath, sortedAudioFiles.size))
                         }
                         expandEmbeddedChapters(file, duration) { start, end, title ->
                             ScannedChapter(
@@ -256,11 +256,13 @@ class FolderScanner @Inject constructor(
         val embedded = runCatching {
             embeddedChapterReader.readChapters(file.uri, file.mimeType, file.name)
         }.getOrNull() ?: return null
+        val validIntervals = clampEmbeddedIntervals(embedded, fileDurationMs)
+        if (validIntervals.size < 2) return null
         val base = stripExtension(file.name)
-        val chapters = embedded.mapIndexed { i, c ->
+        val chapters = validIntervals.mapIndexed { i, c ->
             val title = c.title?.takeIf { it.isNotBlank() }
                 ?: "$base ${i + 1}"
-            make(c.startMs, c.endMs.coerceAtMost(fileDurationMs.takeIf { it > 0 } ?: c.endMs), title)
+            make(c.startMs, c.endMs, title)
         }
         return chapters.takeIf { it.isNotEmpty() }
     }
@@ -352,6 +354,7 @@ class FolderScanner @Inject constructor(
             Log.w(TAG, "skip unreadable subdirectory: $relativePrefix", e)
             return
         } ?: return
+        val subdirs = mutableListOf<Pair<String, String>>()
         try {
             cursor.use { c ->
                 val idIdx = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
@@ -368,7 +371,7 @@ class FolderScanner @Inject constructor(
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                     visitor(name, docUri, docId, mime, size, isDir, relativePath)
                     if (isDir && visitedDirectories.add(docId)) {
-                        traverse(treeUri, docId, relativePath, visitedDirectories, depth + 1, visitor)
+                        subdirs += docId to relativePath
                     }
                 }
             }
@@ -379,6 +382,11 @@ class FolderScanner @Inject constructor(
         } catch (e: Exception) {
             if (depth == 0) throw e
             Log.w(TAG, "skip unreadable subdirectory during scan: $relativePrefix", e)
+            return
+        }
+        // Recurse only after closing the parent SAF Cursor so deep trees never hold up to 64 Cursors open at once.
+        for ((docId, relativePath) in subdirs) {
+            traverse(treeUri, docId, relativePath, visitedDirectories, depth + 1, visitor)
         }
     }
 
@@ -416,24 +424,65 @@ class FolderScanner @Inject constructor(
             return if (i > 0) name.substring(0, i) else name
         }
 
-        fun naturalCompare(a: String, b: String): Int {
-            val ra = tokenize(a)
-            val rb = tokenize(b)
-            val n = minOf(ra.size, rb.size)
-            for (i in 0 until n) {
-                val xa = ra[i]
-                val xb = rb[i]
-                val cmp = if (xa is Long && xb is Long) {
-                    xa.compareTo(xb)
+        /**
+         * Filters and clamps embedded chapter intervals against [fileDurationMs] so corrupted
+         * markers starting at or past EOF never produce negative durations.
+         */
+        internal fun clampEmbeddedIntervals(
+            embedded: List<EmbeddedChapterReader.EmbeddedChapter>,
+            fileDurationMs: Long,
+        ): List<EmbeddedChapterReader.EmbeddedChapter> {
+            val hasKnownDuration = fileDurationMs > 0L
+            return embedded.mapNotNull { chapter ->
+                val start = chapter.startMs.coerceAtLeast(0L)
+                if (hasKnownDuration && start >= fileDurationMs) return@mapNotNull null
+                val end = if (hasKnownDuration) {
+                    chapter.endMs.coerceAtMost(fileDurationMs)
                 } else {
-                    xa.toString().compareTo(xb.toString(), ignoreCase = true)
+                    chapter.endMs
                 }
-                if (cmp != 0) return cmp
+                if (end <= start) return@mapNotNull null
+                chapter.copy(startMs = start, endMs = end)
             }
-            val tokenCount = ra.size.compareTo(rb.size)
-            if (tokenCount != 0) return tokenCount
-            val folded = a.compareTo(b, ignoreCase = true)
-            return if (folded != 0) folded else a.compareTo(b)
+        }
+
+        private class NaturalSortKey(
+            val raw: String,
+            val tokens: List<Any>,
+        ) : Comparable<NaturalSortKey> {
+            override fun compareTo(other: NaturalSortKey): Int {
+                val n = minOf(tokens.size, other.tokens.size)
+                for (i in 0 until n) {
+                    val xa = tokens[i]
+                    val xb = other.tokens[i]
+                    val cmp = if (xa is Long && xb is Long) {
+                        xa.compareTo(xb)
+                    } else {
+                        xa.toString().compareTo(xb.toString(), ignoreCase = true)
+                    }
+                    if (cmp != 0) return cmp
+                }
+                val tokenCount = tokens.size.compareTo(other.tokens.size)
+                if (tokenCount != 0) return tokenCount
+                val folded = raw.compareTo(other.raw, ignoreCase = true)
+                return if (folded != 0) folded else raw.compareTo(other.raw)
+            }
+        }
+
+        /** Sorts [items] in natural numeric order while tokenizing each key only once (O(N) tokenization). */
+        fun <T> sortedNaturallyBy(items: List<T>, selector: (T) -> String): List<T> {
+            if (items.size <= 1) return items
+            return items
+                .map { item ->
+                    val key = selector(item)
+                    item to NaturalSortKey(key, tokenize(key))
+                }
+                .sortedBy { it.second }
+                .map { it.first }
+        }
+
+        fun naturalCompare(a: String, b: String): Int {
+            return NaturalSortKey(a, tokenize(a)).compareTo(NaturalSortKey(b, tokenize(b)))
         }
 
         private fun tokenize(s: String): List<Any> {
@@ -490,7 +539,7 @@ class MetadataReader @Inject constructor(
                 .take(10)
                 .joinToString("") { "%02x".format(it) }
             val file = dir.resolve("cover_$digest.jpg")
-            if (!file.exists()) {
+            if (!file.isFile || file.length() <= 0L) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(art, 0, art.size, bounds)
                 var sample = 1
@@ -503,12 +552,34 @@ class MetadataReader @Inject constructor(
                     art.size,
                     BitmapFactory.Options().apply { inSampleSize = sample },
                 ) ?: return null
-                file.outputStream().buffered().use { output ->
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, output)
+                val temp = java.io.File.createTempFile("cover_${digest}_", ".tmp", dir)
+                var committed = false
+                try {
+                    val written = try {
+                        temp.outputStream().buffered().use { output ->
+                            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, output)
+                        } && temp.length() > 0L
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    if (!written) return null
+                    if (temp.renameTo(file)) {
+                        committed = true
+                    } else if (file.isFile && file.length() > 0L) {
+                        // Another thread already wrote a valid cached cover.
+                    } else {
+                        file.delete()
+                        if (temp.renameTo(file)) {
+                            committed = true
+                        } else {
+                            return null
+                        }
+                    }
+                } finally {
+                    if (!committed) temp.delete()
                 }
-                bitmap.recycle()
             }
-            file.absolutePath
+            if (file.isFile && file.length() > 0L) file.absolutePath else null
         } catch (_: Exception) {
             null
         } finally {

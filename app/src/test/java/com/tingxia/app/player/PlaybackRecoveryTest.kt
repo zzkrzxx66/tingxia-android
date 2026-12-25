@@ -26,9 +26,22 @@ class PlaybackRecoveryTest {
     }
 
     @Test
-    fun resumePlan_fallsBackToFirstChapterAndClampsPosition() {
+    fun resumePlan_fallsBackToFirstChapterAndResetsPositionWhenChapterMissing() {
         val plan = createPlaybackResumePlan(
             book = book(currentChapterId = 999, positionMs = 9_000, speed = null),
+            chapters = listOf(chapter(10, 0, 1_000)),
+            defaultSpeed = 1.25f,
+        )
+
+        assertEquals(0, plan?.startIndex)
+        assertEquals(0L, plan?.startPositionMs)
+        assertEquals(1.25f, plan?.speed)
+    }
+
+    @Test
+    fun resumePlan_clampsPositionWithinMatchedChapter() {
+        val plan = createPlaybackResumePlan(
+            book = book(currentChapterId = 10, positionMs = 9_000, speed = null),
             chapters = listOf(chapter(10, 0, 1_000)),
             defaultSpeed = 1.25f,
         )

@@ -24,8 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +36,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,17 +46,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -66,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,17 +90,13 @@ import com.tingxia.app.ui.chapters.chapterGroupItems
 import com.tingxia.app.ui.components.AppIcons
 import com.tingxia.app.ui.components.BookCover
 import com.tingxia.app.ui.components.EmptyState
-import com.tingxia.app.ui.components.ListSectionCard
-import com.tingxia.app.ui.components.SectionCard
 import com.tingxia.app.ui.components.SkipOffsetsDialog
 import com.tingxia.app.ui.components.formatDuration
 import com.tingxia.app.ui.components.formatWordCount
 import com.tingxia.app.ui.designsystem.LocalDockHeight
 import com.tingxia.app.ui.designsystem.TxAlertDialog
 import com.tingxia.app.ui.designsystem.TxCheckCircle
-import com.tingxia.app.ui.designsystem.TxDropdownDivider
-import com.tingxia.app.ui.designsystem.TxDropdownMenu
-import com.tingxia.app.ui.designsystem.TxDropdownMenuItem
+import com.tingxia.app.ui.designsystem.TxMediaHairlineDivider
 import com.tingxia.app.ui.designsystem.TxModalSheet
 import com.tingxia.app.ui.designsystem.TxProgressBar
 import com.tingxia.app.ui.designsystem.TxSheetActionRow
@@ -118,24 +113,21 @@ import com.tingxia.app.ui.theme.COVER_RATIO_AUDIO
 import com.tingxia.app.ui.theme.CoverCorner
 import com.tingxia.app.ui.theme.LocalAppDarkTheme
 import com.tingxia.app.ui.theme.bookCoverShape
-import com.tingxia.app.ui.theme.contrastInk
 import com.tingxia.app.ui.theme.rememberCoverAccent
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.HideImage
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
@@ -146,10 +138,32 @@ import androidx.compose.material.icons.rounded.Sync
 // Lazy items placed before the chapter rows: the book header and the sticky tab/toolbar block.
 private const val CHAPTER_ITEMS_OFFSET = 2
 
+internal fun resolveNextDownloadStartIndex(
+    chapters: List<Chapter>,
+    currentChapterId: Long?,
+): Int {
+    if (chapters.isEmpty()) return 0
+    val current = currentChapterId?.let { id -> chapters.firstOrNull { it.id == id } }
+    return current?.index ?: chapters.firstOrNull { it.completionState != 2 }?.index ?: 0
+}
+
+internal fun typicalChapterDurationMs(
+    chapters: List<Chapter>,
+    activeChapterId: Long?,
+): Long {
+    val activeDuration = activeChapterId?.let { id ->
+        chapters.firstOrNull { it.id == id }?.durationMs
+    }?.takeIf { it > 0L }
+    if (activeDuration != null) return activeDuration
+    val positive = chapters.mapNotNull { it.durationMs.takeIf { d -> d > 0L } }
+    if (positive.isEmpty()) return 0L
+    val sorted = positive.sorted()
+    return sorted[sorted.size / 2]
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalFoundationApi::class,
-    ExperimentalLayoutApi::class,
 )
 @Composable
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -191,11 +205,11 @@ fun BookDetailScreen(
     var editChapterTitle by remember { mutableStateOf("") }
     var editBookmark by remember { mutableStateOf<Bookmark?>(null) }
     var editBookmarkNote by remember { mutableStateOf("") }
-    var bookmarkMenuFor by remember { mutableStateOf<Bookmark?>(null) }
     var editSkipOffsets by remember { mutableStateOf(false) }
-    var autoPlayDialog by remember { mutableStateOf(false) }
     var downloadDialog by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var pendingDeleteCacheChapter by remember { mutableStateOf<Chapter?>(null) }
+    var pendingScrollChapterId by remember(bookId) { mutableStateOf<Long?>(null) }
+    var selectedTab by remember(bookId) { mutableIntStateOf(0) }
     val checkingUpdate by viewModel.checkingUpdate.collectAsStateWithLifecycle()
     val decisionVersion by viewModel.decisionVersion.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -225,25 +239,32 @@ fun BookDetailScreen(
         if (uri != null) viewModel.updateBookCover(uri)
     }
 
+    var effectiveQuery by remember(bookId) { mutableStateOf(controls.query) }
+    LaunchedEffect(controls.query, chapters.size) {
+        if (controls.query.isBlank() || chapters.size <= 200) {
+            effectiveQuery = controls.query
+        } else {
+            delay(120L)
+            effectiveQuery = controls.query
+        }
+    }
+
     // Chapter rows are one lazy item each (真惰性), grouped into sticky 100-chapter blocks.
     // The 选集 strip and the jump-to-current scroll both address the flat lazy index.
-    val chapterGroups = remember(chapters, controls.query, controls.filter, controls.order) {
+    val chapterGroups = remember(chapters, effectiveQuery, controls.filter, controls.order) {
         ChapterPicker.group(
             visible = ChapterPicker.visible(
                 chapters = chapters,
-                query = controls.query,
+                query = effectiveQuery,
                 filter = controls.filter,
                 order = controls.order,
             ),
-            grouped = ChapterPicker.shouldGroup(controls.query, controls.filter),
+            grouped = ChapterPicker.shouldGroup(effectiveQuery, controls.filter),
         )
     }
     val visibleChapters = remember(chapterGroups) { chapterGroups.flatMap { it.chapters } }
-
-    // The "n 章未读" badge is a pointer to the chapter list; once that list is on screen
-    // it has served its purpose.
-    LaunchedEffect(selectedTab, book?.remoteNewChapterCount) {
-        if (selectedTab == 0) viewModel.markNewChaptersSeen()
+    val cachedChapterCount = remember(chapters, book?.isRemote) {
+        if (book?.isRemote == true) chapters.count { it.isCached } else null
     }
 
     // Jump straight to the chapter in progress on first load; long books otherwise
@@ -251,6 +272,17 @@ fun BookDetailScreen(
     // lazy index is known, so no row-height estimate is involved any more.
     // Runs once per book, never again, so the user's own scrolling is never yanked back.
     val listState = rememberLazyListState()
+    // Clear "n 章未读" badge only after explicit interaction: scrolling into chapters, tapping
+    // the update badge / a chapter, or leaving the detail screen — not immediately on entry.
+    LaunchedEffect(bookId, listState) {
+        snapshotFlow { listState.isScrollInProgress && listState.firstVisibleItemIndex >= CHAPTER_ITEMS_OFFSET }
+            .filter { it }
+            .first()
+        viewModel.markNewChaptersSeen()
+    }
+    DisposableEffect(bookId) {
+        onDispose { viewModel.markNewChaptersSeen() }
+    }
     // scrollToItem parks an item at the very top of the viewport, which here sits *under* the
     // pinned tab/toolbar block and the status bar — so the chapter it aimed at ended up hidden
     // and the first readable row was some later chapter. A negative offset leaves room for both.
@@ -262,10 +294,10 @@ fun BookDetailScreen(
     // (a tall book header can fill the viewport on its own), and blocking on the measurement would
     // mean no jump at all.
     var controlsHeightPx by remember { mutableIntStateOf(with(density) { 136.dp.roundToPx() }) }
-    var controlsMeasured by remember { mutableStateOf(false) }
+    var controlsMeasured by remember(bookId) { mutableStateOf(false) }
     val stickyOffsetPx = { -(controlsHeightPx + statusBarPx + pinnedTopBarPx) }
-    var scrolledToCurrent by remember { mutableStateOf(false) }
-    var offsetCorrected by remember { mutableStateOf(false) }
+    var scrolledToCurrent by remember(bookId) { mutableStateOf(false) }
+    var offsetCorrected by remember(bookId) { mutableStateOf(false) }
     LaunchedEffect(chapterGroups, book?.currentChapterId, book?.lastPlayedAt, controlsMeasured) {
         if (chapters.isEmpty()) return@LaunchedEffect
         // Wait for the book flow before declaring failure: marking the jump as done
@@ -324,6 +356,14 @@ fun BookDetailScreen(
         scope.launch {
             listState.animateScrollToItem(CHAPTER_ITEMS_OFFSET + target, stickyOffsetPx())
         }
+    }
+
+    LaunchedEffect(pendingScrollChapterId, selectedTab, chapterGroups) {
+        val targetId = pendingScrollChapterId ?: return@LaunchedEffect
+        if (selectedTab != 0) return@LaunchedEffect
+        val target = ChapterPicker.flatIndexOf(chapterGroups, targetId) ?: return@LaunchedEffect
+        scrollToChapterIndex(target)
+        pendingScrollChapterId = null
     }
 
     // Long books meant flicking upward for a dozen swipes to reach the header again.
@@ -497,12 +537,32 @@ fun BookDetailScreen(
                         book?.let { current ->
                             if (current.remoteNewChapterCount > 0) {
                                 Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = stringResource(R.string.book_new_chapters, current.remoteNewChapterCount),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
+                                Surface(
+                                    onClick = {
+                                        viewModel.markNewChaptersSeen()
+                                        selectedTab = 0
+                                        val newestId = chapters.maxByOrNull { it.index }?.id
+                                        if (newestId != null) {
+                                            if (ChapterPicker.flatIndexOf(chapterGroups, newestId) == null && controls.hasNarrowing) {
+                                                if (controls.query.isNotBlank()) viewModel.setChapterQuery("")
+                                                if (controls.filter != com.tingxia.app.data.model.ChapterFilter.ALL) {
+                                                    viewModel.setChapterFilter(com.tingxia.app.data.model.ChapterFilter.ALL)
+                                                }
+                                            }
+                                            pendingScrollChapterId = newestId
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    contentColor = MaterialTheme.colorScheme.primary,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.book_new_chapters, current.remoteNewChapterCount),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(18.dp))
@@ -523,9 +583,12 @@ fun BookDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
-                            onClick = onContinue,
+                            onClick = {
+                                viewModel.markNewChaptersSeen()
+                                onContinue()
+                            },
                             modifier = Modifier.weight(1f).height(44.dp),
-                            enabled = book?.needsReauth != true && !reauthing && !rescanning,
+                            enabled = chapters.isNotEmpty() && book?.needsReauth != true && !reauthing && !rescanning,
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.onBackground,
@@ -684,7 +747,7 @@ fun BookDetailScreen(
                             )
                             add(
                                 QuickActionSpec(
-                                    icon = Icons.Rounded.FastForward,
+                                    icon = AppIcons.SkipTrim,
                                     label = stringResource(R.string.quick_skip),
                                     active = hasSkip,
                                     onClick = { editSkipOffsets = true },
@@ -888,11 +951,7 @@ fun BookDetailScreen(
                                     controls = controls,
                                     visibleCount = visibleChapters.size,
                                     totalCount = chapters.size,
-                                    cachedCount = if (book?.isRemote == true) {
-                                        chapters.count { it.isCached }
-                                    } else {
-                                        null
-                                    },
+                                    cachedCount = cachedChapterCount,
                                     groups = chapterGroups,
                                     onQueryChange = { viewModel.setChapterQuery(it) },
                                     onToggleSearch = { viewModel.toggleChapterSearch() },
@@ -904,7 +963,7 @@ fun BookDetailScreen(
                                         if (target != null) scrollToChapterIndex(target)
                                     },
                                     onJumpToGroup = { index ->
-                                        val first = chapterGroups[index].chapters.firstOrNull()?.id
+                                        val first = chapterGroups.getOrNull(index)?.chapters?.firstOrNull()?.id
                                         val target = first?.let { ChapterPicker.flatIndexOf(chapterGroups, it) }
                                         if (target != null) {
                                             scrollToChapterIndex((target - 1).coerceAtLeast(0))
@@ -942,18 +1001,20 @@ fun BookDetailScreen(
                         if (controls.selectionMode) {
                             viewModel.toggleChapterSelection(chapter.id)
                         } else {
+                            viewModel.markNewChaptersSeen()
                             onPlayChapter(chapter.id)
                         }
                     },
                     onChapterLongClick = { viewModel.startChapterSelection(it.id) },
                     onCacheClick = { chapter ->
                         if (chapter.isCached) {
-                            viewModel.clearChapterCache(chapter)
+                            pendingDeleteCacheChapter = chapter
                         } else {
                             viewModel.cacheChapter(chapter)
                         }
                     },
                     rowPadding = PaddingValues(horizontal = 20.dp),
+                    confirmCacheDelete = false,
                 )
                 if (visibleChapters.isEmpty()) {
                     item(key = "chapters-empty") {
@@ -976,43 +1037,19 @@ fun BookDetailScreen(
                     )
                 }
             } else {
-                item(key = "bookmark-card") {
-                    ListSectionCard(
-                        rowCount = bookmarks.size,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                        dividerStartIndent = 34.dp,
-                    ) { index ->
-                        val bm = bookmarks[index]
-                        Box {
-                            BookmarkRow(
-                                bookmark = bm,
-                                onClick = { onPlayBookmark(bm.chapterId, bm.positionMs) },
-                                onLongClick = { bookmarkMenuFor = bm },
-                            )
-                            TxDropdownMenu(
-                                expanded = bookmarkMenuFor?.id == bm.id,
-                                onDismissRequest = { bookmarkMenuFor = null },
-                            ) {
-                                TxDropdownMenuItem(
-                                    text = stringResource(R.string.edit_bookmark_note),
-                                    leadingIcon = Icons.Outlined.Edit,
-                                    onClick = {
-                                        bookmarkMenuFor = null
-                                        editBookmark = bm
-                                        editBookmarkNote = bm.note.orEmpty()
-                                    },
-                                )
-                                TxDropdownDivider()
-                                TxDropdownMenuItem(
-                                    text = stringResource(R.string.delete_bookmark),
-                                    leadingIcon = Icons.Outlined.Delete,
-                                    destructive = true,
-                                    onClick = {
-                                        bookmarkMenuFor = null
-                                        viewModel.deleteBookmark(bm.id)
-                                    },
-                                )
-                            }
+                itemsIndexed(bookmarks, key = { _, bm -> "bookmark-${bm.id}" }) { index, bm ->
+                    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                        BookmarkRow(
+                            bookmark = bm,
+                            onClick = { onPlayBookmark(bm.chapterId, bm.positionMs) },
+                            onEdit = {
+                                editBookmark = bm
+                                editBookmarkNote = bm.note.orEmpty()
+                            },
+                            onDelete = { viewModel.deleteBookmark(bm.id) },
+                        )
+                        if (index < bookmarks.lastIndex) {
+                            TxMediaHairlineDivider(startIndent = 36.dp, endIndent = 4.dp)
                         }
                     }
                 }
@@ -1288,6 +1325,7 @@ fun BookDetailScreen(
             state = voiceSwitchState,
             onPick = { removeOldVoice = false; pendingTone = it },
             onDismiss = viewModel::closeVoiceSwitch,
+            onRetry = viewModel::openVoiceSwitch,
         )
     }
 
@@ -1501,10 +1539,15 @@ fun BookDetailScreen(
                     TxSheetActionRow(
                         icon = AppIcons.Download,
                         title = "下载接下来 20 章",
-                        subtitle = "从当前未听完章节向后缓存",
+                        subtitle = "从当前章节起向后缓存",
+                        enabled = chapters.isNotEmpty(),
                         showChevron = false,
                         onClick = {
-                            viewModel.downloadChapters(chapters.firstOrNull { it.completionState != 2 }?.index ?: 0, 20)
+                            val startIdx = resolveNextDownloadStartIndex(
+                                chapters = chapters,
+                                currentChapterId = activeChapterId ?: book?.currentChapterId,
+                            )
+                            viewModel.downloadChapters(startIdx, 20)
                             downloadDialog = false
                         },
                     )
@@ -1513,6 +1556,7 @@ fun BookDetailScreen(
                         icon = AppIcons.CheckCircleThin,
                         title = "下载全部章节",
                         trailingText = "共 ${chapters.size} 章",
+                        enabled = chapters.isNotEmpty(),
                         showChevron = false,
                         onClick = {
                             viewModel.downloadChapters()
@@ -1532,33 +1576,6 @@ fun BookDetailScreen(
                 }
             }
         }
-    }
-
-    if (autoPlayDialog) {
-        TxAlertDialog(
-            onDismissRequest = { autoPlayDialog = false },
-            title = { Text(stringResource(R.string.auto_play_next)) },
-            text = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        stringResource(R.string.auto_play_next_summary),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    TxSwitch(
-                        checked = book?.autoPlayNext ?: true,
-                        onCheckedChange = viewModel::setAutoPlayNext,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { autoPlayDialog = false }) { Text(stringResource(R.string.apply)) }
-            },
-        )
     }
 
     if (editBook) {
@@ -1595,9 +1612,13 @@ fun BookDetailScreen(
     }
 
     if (editSkipOffsets) {
+        val previewDurationMs = remember(chapters, activeChapterId, book?.currentChapterId) {
+            typicalChapterDurationMs(chapters, activeChapterId ?: book?.currentChapterId)
+        }
         SkipOffsetsDialog(
             initialIntroMs = book?.skipIntroMs ?: 0L,
             initialOutroMs = book?.skipOutroMs ?: 0L,
+            durationMs = previewDurationMs,
             onDismiss = { editSkipOffsets = false },
             onSave = viewModel::setSkipOffsets,
             onApplyRecommendedSkip = if (book?.isXimalaya == true) viewModel::applyXimalayaRecommendedSkip else null,
@@ -1609,12 +1630,27 @@ fun BookDetailScreen(
             onDismissRequest = { editChapter = null },
             title = { Text(stringResource(R.string.edit_chapter_title)) },
             text = {
-                TxTextField(
-                    value = editChapterTitle,
-                    onValueChange = { editChapterTitle = it },
-                    label = stringResource(R.string.chapter_title),
-                    singleLine = true,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TxTextField(
+                        value = editChapterTitle,
+                        onValueChange = { editChapterTitle = it },
+                        label = stringResource(R.string.chapter_title),
+                        singleLine = true,
+                    )
+                    TextButton(
+                        onClick = {
+                            viewModel.updateChapterTitle(chapter.id, null)
+                            editChapter = null
+                            viewModel.clearChapterSelection()
+                        },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.restore_filename),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -1624,11 +1660,9 @@ fun BookDetailScreen(
                 }) { Text(stringResource(R.string.save)) }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    viewModel.updateChapterTitle(chapter.id, null)
-                    editChapter = null
-                    viewModel.clearChapterSelection()
-                }) { Text(stringResource(R.string.restore_filename)) }
+                TextButton(onClick = { editChapter = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
             },
         )
     }
@@ -1656,6 +1690,17 @@ fun BookDetailScreen(
             dismissButton = {
                 TextButton(onClick = { editBookmark = null }) { Text(stringResource(R.string.cancel)) }
             },
+        )
+    }
+
+    pendingDeleteCacheChapter?.let { target ->
+        com.tingxia.app.ui.components.DeleteDownloadsDialog(
+            chapters = 1,
+            onConfirm = {
+                pendingDeleteCacheChapter = null
+                viewModel.clearChapterCache(target)
+            },
+            onDismiss = { pendingDeleteCacheChapter = null },
         )
     }
 }
@@ -1715,72 +1760,6 @@ private fun BookQuickActionsRow(
 }
 
 @Composable
-private fun BookActionSheetGroup(
-    title: String,
-    content: @Composable () -> Unit,
-) {
-    Column {
-        Text(
-            title,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-        )
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-        content()
-    }
-}
-
-@Composable
-private fun BookActionSheetRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String? = null,
-    enabled: Boolean = true,
-    destructive: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val contentTint = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-        destructive -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = contentTint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun HeaderIconButton(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
@@ -1806,15 +1785,16 @@ private fun HeaderIconButton(
 private fun BookmarkRow(
     bookmark: Bookmark,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.small)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .padding(vertical = 10.dp, horizontal = 8.dp),
+                .combinedClickable(onClick = onClick, onLongClick = onEdit)
+                .padding(vertical = 10.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1842,6 +1822,30 @@ private fun BookmarkRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = stringResource(R.string.edit_bookmark_note),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = stringResource(R.string.delete_bookmark),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }

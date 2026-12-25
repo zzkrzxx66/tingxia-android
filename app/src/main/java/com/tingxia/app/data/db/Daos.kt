@@ -28,7 +28,11 @@ interface BookDao {
         WHERE (:query = '' OR title LIKE '%' || :query || '%' ESCAPE '\' OR IFNULL(author, '') LIKE '%' || :query || '%' ESCAPE '\')
           AND (
             :filter = 'ALL'
-            OR (:filter = 'NOT_STARTED' AND lastPlayedAt = 0)
+            OR (:filter = 'NOT_STARTED' AND lastPlayedAt = 0
+                AND (
+                  NOT EXISTS (SELECT 1 FROM chapters c WHERE c.bookId = books.id)
+                  OR EXISTS (SELECT 1 FROM chapters c WHERE c.bookId = books.id AND c.completionState != 2)
+                ))
             OR (:filter = 'IN_PROGRESS' AND lastPlayedAt > 0
                 AND EXISTS (SELECT 1 FROM chapters c WHERE c.bookId = books.id AND c.completionState != 2))
             OR (:filter = 'COMPLETED'
@@ -302,6 +306,18 @@ interface ChapterDao {
 
     @Query(
         """
+        UPDATE chapters SET
+            isCached = 0,
+            durationMs = 0,
+            uri = 'fqnovel://' || :audioBookId || '/' || COALESCE(remoteItemId, '') || '?toneId=' || :toneId,
+            stableKey = 'fqnovel:' || :audioBookId || ':' || :toneId || ':' || COALESCE(remoteItemId, '')
+        WHERE bookId = :bookId
+        """,
+    )
+    suspend fun switchFqTtsToneForBook(bookId: Long, audioBookId: String, toneId: String)
+
+    @Query(
+        """
         SELECT c.id AS chapterId, b.remoteAudioBookId AS audioBookId,
                c.remoteItemId AS itemId,
                COALESCE(NULLIF(TRIM(b.remoteToneId), ''), '0') AS toneId, c.isCached,
@@ -371,6 +387,24 @@ interface BookmarkDao {
         """
     )
     fun observeBookmarks(bookId: Long): Flow<List<BookmarkEntity>>
+
+    @Query(
+        """
+        SELECT b.id AS id,
+               b.bookId AS bookId,
+               b.chapterId AS chapterId,
+               b.positionMs AS positionMs,
+               b.note AS note,
+               b.createdAt AS createdAt,
+               COALESCE(NULLIF(TRIM(c.customTitle), ''), c.title) AS chapterTitle,
+               c.`index` AS chapterIndex
+        FROM bookmarks b
+        LEFT JOIN chapters c ON c.id = b.chapterId
+        WHERE b.bookId = :bookId
+        ORDER BY b.createdAt DESC
+        """,
+    )
+    fun observeBookmarksWithChapter(bookId: Long): Flow<List<BookmarkWithChapter>>
 
     @Query("SELECT * FROM bookmarks WHERE id = :id")
     suspend fun getBookmark(id: Long): BookmarkEntity?
@@ -477,3 +511,14 @@ data class ChapterTiming(val id: Long, val bookId: Long, val index: Int, val dur
     fun asChapter() = com.tingxia.app.data.model.Chapter(id = id, bookId = bookId, title = "", uri = "", index = index,
         durationMs = durationMs, fileName = "", clipStartMs = clipStartMs, clipEndMs = clipEndMs)
 }
+
+data class BookmarkWithChapter(
+    val id: Long,
+    val bookId: Long,
+    val chapterId: Long,
+    val positionMs: Long,
+    val note: String?,
+    val createdAt: Long,
+    val chapterTitle: String?,
+    val chapterIndex: Int?,
+)

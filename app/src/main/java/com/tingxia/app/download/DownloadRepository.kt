@@ -8,7 +8,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
+import androidx.room.withTransaction
 import androidx.work.*
+import com.tingxia.app.data.db.TingXiaDatabase
 import com.tingxia.app.data.model.BookSourceType
 import com.tingxia.app.data.remote.*
 import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
@@ -32,6 +34,7 @@ import javax.inject.Singleton
 @Singleton
 class DownloadRepository @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val database: TingXiaDatabase,
     private val dao: DownloadDao,
     private val books: BookRepository,
     private val cache: CacheManager,
@@ -81,6 +84,7 @@ class DownloadRepository @Inject constructor(
         val remoteBooks = books.getRemoteBooks()
         val existing = dao.all().mapTo(mutableSetOf()) { it.key }
         val chapterMaps = mutableMapOf<Long, Map<String?, com.tingxia.app.data.model.Chapter>>()
+        val backfillRows = mutableListOf<OfflineDownload>()
         for (key in cache.protectedKeys()) {
             if (key in existing) continue
             val xmly = XimalayaEndpoints.parseCacheKey(key)
@@ -110,10 +114,15 @@ class DownloadRepository @Inject constructor(
                 val chapters = chapterMaps[it.id] ?: books.getChapters(it.id).associateBy { ch -> ch.remoteItemId }.also { map -> chapterMaps[it.id] = map }
                 chapters[itemId]
             }
-            dao.insert(OfflineDownload(key, book?.id ?: 0, chapter?.id ?: 0,
+            backfillRows += OfflineDownload(key, book?.id ?: 0, chapter?.id ?: 0,
                 book?.title ?: "旧版下载 / 已移除的书籍", chapter?.displayTitle ?: "章节 $itemId", audioId, itemId, tone,
                 state = if (cache.isFullyCached(key)) OfflineDownload.COMPLETED else OfflineDownload.PAUSED,
-                bytes = cache.cachedBytes(key), saveText = false))
+                bytes = cache.cachedBytes(key), saveText = false)
+        }
+        if (backfillRows.isNotEmpty()) {
+            database.withTransaction {
+                backfillRows.forEach { dao.insert(it) }
+            }
         }
         initialized = true
     }
@@ -130,21 +139,41 @@ class DownloadRepository @Inject constructor(
             require(chapters.isNotEmpty()) { "没有可下载的章节" }
             val existing = dao.all().associateBy { it.key }
             var nextOrder = maxOf(System.currentTimeMillis(), (existing.values.maxOfOrNull { it.createdAt } ?: 0L) + 1)
+            val toInsert = mutableListOf<OfflineDownload>()
+            val toUpdate = mutableListOf<OfflineDownload>()
+            val isXmly = book.sourceType == BookSourceType.XIMALAYA
+            val tone = if (isXmly) "0" else FqEndpoints.normalizeTone(book.remoteToneId)
+            chapters.forEach { chapter ->
+                val key = cache.cacheKeyForBookChapter(book, chapter.remoteItemId!!)
+                val previous = existing[key]
+                val row = OfflineDownload(key, book.id, chapter.id, book.title, chapter.displayTitle,
+                    book.remoteAudioBookId.orEmpty(), chapter.remoteItemId, tone, saveText = saveText.value,
+                    createdAt = previous?.createdAt ?: nextOrder++)
+                if (previous == null) {
+                    toInsert += row
+                } else if (previous.state != OfflineDownload.RUNNING) {
+                    val textMeta = if (previous.state == OfflineDownload.COMPLETED && row.saveText) {
+                        textStore.inspect(key)
+                    } else {
+                        null
+                    }
+                    val complete = previous.state == OfflineDownload.COMPLETED && cache.isFullyCached(key) &&
+                        (!row.saveText || textMeta != null)
+                    toUpdate += row.copy(
+                        state = if (complete) OfflineDownload.COMPLETED else OfflineDownload.QUEUED,
+                        bytes = previous.bytes,
+                        textSaved = if (complete && textMeta != null) true else previous.textSaved,
+                        textSynced = if (complete && textMeta != null) textMeta.synced else previous.textSynced,
+                        error = null,
+                        textError = if (complete && textMeta != null) null else if (complete) previous.textError else null,
+                    )
+                }
+            }
             withContext(NonCancellable) {
-                chapters.forEach { chapter ->
-                    val isXmly = book.sourceType == BookSourceType.XIMALAYA
-                    val tone = if (isXmly) "0" else FqEndpoints.normalizeTone(book.remoteToneId)
-                    val key = cache.cacheKeyForBookChapter(book, chapter.remoteItemId!!)
-                    val previous = existing[key]
-                    val row = OfflineDownload(key, book.id, chapter.id, book.title, chapter.displayTitle,
-                        book.remoteAudioBookId.orEmpty(), chapter.remoteItemId, tone, saveText = saveText.value,
-                        createdAt = previous?.createdAt ?: nextOrder++)
-                    if (previous == null) dao.insert(row)
-                    else if (previous.state != OfflineDownload.RUNNING) {
-                        val complete = previous.state == OfflineDownload.COMPLETED && cache.isFullyCached(key) &&
-                            (!row.saveText || textStore.read(key) != null)
-                        dao.update(row.copy(state = if (complete) OfflineDownload.COMPLETED else OfflineDownload.QUEUED,
-                            bytes = previous.bytes, textSaved = previous.textSaved, textSynced = previous.textSynced))
+                if (toInsert.isNotEmpty() || toUpdate.isNotEmpty()) {
+                    database.withTransaction {
+                        toInsert.forEach { dao.insert(it) }
+                        toUpdate.forEach { dao.update(it) }
                     }
                 }
                 if (dao.next() != null) schedule()
@@ -169,7 +198,12 @@ class DownloadRepository @Inject constructor(
         gate.mutate(matches = { false }) {
             val queued = dao.all().filter { it.state == OfflineDownload.QUEUED }
             if (queued.isEmpty()) return@mutate
-            queued.filter { it.error != null }.forEach { dao.update(it.copy(error = null)) }
+            val withError = queued.filter { it.error != null }
+            if (withError.isNotEmpty()) {
+                database.withTransaction {
+                    withError.forEach { dao.update(it.copy(error = null)) }
+                }
+            }
             schedule(replaceIfIdle = true)
         }
     }
@@ -185,8 +219,12 @@ class DownloadRepository @Inject constructor(
         if (appliedWifiOnly == target) return@withLock
         initialize()
         gate.mutate {
-            dao.all().filter { it.state == OfflineDownload.RUNNING }
-                .forEach { dao.update(it.copy(state = OfflineDownload.QUEUED)) }
+            val running = dao.all().filter { it.state == OfflineDownload.RUNNING }
+            if (running.isNotEmpty()) {
+                database.withTransaction {
+                    running.forEach { dao.update(it.copy(state = OfflineDownload.QUEUED)) }
+                }
+            }
             withContext(Dispatchers.IO) {
                 WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME).result.get()
             }
@@ -201,21 +239,34 @@ class DownloadRepository @Inject constructor(
     suspend fun pause(keys: Set<String>? = null) {
         initialize()
         gate.mutate(matches = { keys == null || it in keys }) {
-            dao.all().filter { (keys == null || it.key in keys) && it.state in setOf(OfflineDownload.QUEUED, OfflineDownload.RUNNING) }
-                .forEach { dao.update(it.copy(state = OfflineDownload.PAUSED)) }
+            val toPause = dao.all().filter {
+                (keys == null || it.key in keys) && it.state in setOf(OfflineDownload.QUEUED, OfflineDownload.RUNNING)
+            }
+            if (toPause.isNotEmpty()) {
+                database.withTransaction {
+                    toPause.forEach { dao.update(it.copy(state = OfflineDownload.PAUSED)) }
+                }
+            }
         }
     }
     suspend fun resume(keys: Set<String>) {
         initialize()
         gate.mutate(matches = { false }) {
             val rows = keys.mapNotNull { dao.get(it) }
-            rows.forEach { row ->
-                require(row.audioBookId.isNotBlank() && row.itemId.isNotBlank()) { "旧版记录缺少音源信息，请重新添加书籍" }
+            val (valid, invalid) = rows.partition { it.audioBookId.isNotBlank() && it.itemId.isNotBlank() }
+            if (valid.isEmpty() && invalid.isNotEmpty()) {
+                throw IllegalArgumentException("旧版记录缺少音源信息，请重新添加书籍")
             }
-            rows.forEach { row ->
-                if (row.state != OfflineDownload.RUNNING) {
-                    dao.update(row.copy(state = OfflineDownload.QUEUED, error = null))
+            val toResume = valid.filter { it.state != OfflineDownload.RUNNING }
+            if (toResume.isNotEmpty()) {
+                database.withTransaction {
+                    toResume.forEach { row ->
+                        dao.update(row.copy(state = OfflineDownload.QUEUED, error = null, textError = null))
+                    }
                 }
+            }
+            if (invalid.isNotEmpty()) {
+                message.value = "已跳过 ${invalid.size} 条缺少音源信息的旧版记录"
             }
             if (dao.next() != null) schedule(replaceIfIdle = true)
         }
@@ -231,13 +282,17 @@ class DownloadRepository @Inject constructor(
     private suspend fun removeLocked(keys: Set<String>) {
         if (keys.isEmpty()) return
         // Mark paused first so interrupted deletes remain visible and manageable.
-        keys.forEach { key ->
-            dao.get(key)?.let { dao.update(it.copy(state = OfflineDownload.PAUSED)) }
+        database.withTransaction {
+            keys.forEach { key ->
+                dao.get(key)?.let { dao.update(it.copy(state = OfflineDownload.PAUSED)) }
+            }
         }
         cache.remove(keys)
         keys.forEach { key ->
             textStore.remove(key)
-            dao.delete(key)
+        }
+        database.withTransaction {
+            keys.forEach { key -> dao.delete(key) }
         }
     }
     suspend fun clearTemporary() = gate.mutate(matches = { false }) { cache.clearTemporary() }
@@ -248,8 +303,12 @@ class DownloadRepository @Inject constructor(
             val audioId = books.getBook(bookId)?.remoteAudioBookId
             val liveIds = books.getRemoteBooks().mapTo(mutableSetOf()) { it.id }
             val rows = downloadsForBook(dao.all(), bookId, audioId, liveIds)
-            rows.filter { it.state in setOf(OfflineDownload.RUNNING, OfflineDownload.QUEUED) }
-                .forEach { dao.update(it.copy(state = OfflineDownload.PAUSED)) }
+            val active = rows.filter { it.state in setOf(OfflineDownload.RUNNING, OfflineDownload.QUEUED) }
+            if (active.isNotEmpty()) {
+                database.withTransaction {
+                    active.forEach { dao.update(it.copy(state = OfflineDownload.PAUSED)) }
+                }
+            }
             if (deleteDownloads) removeLocked(rows.mapTo(mutableSetOf()) { it.key })
             mutation()
         }
@@ -265,14 +324,20 @@ class DownloadRepository @Inject constructor(
     suspend fun refresh() {
         initialize()
         gate.mutate(matches = { false }) {
+            val updates = mutableListOf<OfflineDownload>()
             dao.all().filter { it.state != OfflineDownload.RUNNING }.forEach { row ->
                 val bytes = cache.cachedBytes(row.key)
-                val savedText = if (row.textSaved) textStore.read(row.key) else null
+                val savedText = if (row.textSaved) textStore.inspect(row.key) else null
                 val textSaved = savedText != null
                 val next = (if (row.state == OfflineDownload.COMPLETED && !cache.isFullyCached(row.key))
                     row.copy(state = OfflineDownload.PAUSED, bytes = bytes, error = "音频不完整，可继续下载") else row.copy(bytes = bytes)).copy(textSaved = textSaved, textSynced = savedText?.synced == true,
                         textError = if (row.textSaved && !textSaved) "离线正文已丢失，可重试下载" else row.textError)
-                if (row != next) dao.update(next)
+                if (row != next) updates += next
+            }
+            if (updates.isNotEmpty()) {
+                database.withTransaction {
+                    updates.forEach { dao.update(it) }
+                }
             }
         }
     }
@@ -309,6 +374,17 @@ class DownloadRepository @Inject constructor(
             val isXmly = XimalayaEndpoints.isXimalayaCacheKey(row.key)
             if (!cache.isFullyCached(row.key)) {
                 checkSpace()
+                when (checkNetworkState(requireValidated = false)) {
+                    NetworkCheckResult.NO_NETWORK -> {
+                        dao.update(row.copy(state = OfflineDownload.QUEUED, bytes = cache.cachedBytes(row.key), error = "等待网络恢复"))
+                        throw DeferredForNetwork()
+                    }
+                    NetworkCheckResult.METERED_BLOCKED -> {
+                        dao.update(row.copy(state = OfflineDownload.QUEUED, bytes = cache.cachedBytes(row.key), error = "当前为计费网络，等待 Wi-Fi 恢复"))
+                        throw DeferredForNetwork()
+                    }
+                    NetworkCheckResult.ALLOWED -> Unit
+                }
                 if (isXmly) {
                     val chapterDurationSec = books.getChapter(row.chapterId)?.durationMs
                         ?.takeIf { it > 0L }?.let { it / 1_000.0 } ?: 60.0
@@ -320,7 +396,13 @@ class DownloadRepository @Inject constructor(
                 }
                 cache.pin(row.key)
                 val source = CacheDataSource.Factory().setCache(cache.cache)
-                    .setUpstreamDataSourceFactory(cache.upstreamBookDataSourceFactory(connectTimeoutMs = 10_000, readTimeoutMs = 15_000))
+                    .setUpstreamDataSourceFactory(
+                        cache.upstreamBookDataSourceFactory(
+                            connectTimeoutMs = 10_000,
+                            readTimeoutMs = 15_000,
+                            isDownload = true,
+                        ),
+                    )
                     .createDataSource()
                 val uri = if (isXmly) {
                     XimalayaEndpoints.streamUri(row.audioBookId, row.itemId)
@@ -337,7 +419,7 @@ class DownloadRepository @Inject constructor(
                 finally { runCatching { source.close() } }
                 check(cache.isFullyCached(row.key)) { "音频未完整下载，请重试" }
             } else cache.pin(row.key)
-            val storedText = textStore.read(row.key)
+            val storedText = textStore.inspect(row.key)
             var textSaved = storedText != null
             var textSynced = storedText?.synced == true
             var textError: String? = null
@@ -377,16 +459,28 @@ class DownloadRepository @Inject constructor(
             throw cancelled
         } catch (error: LowDownloadSpace) {
             withContext(NonCancellable) {
-                dao.update(row.copy(state = OfflineDownload.FAILED, bytes = cache.cachedBytes(row.key), error = error.message))
-                dao.all().filter { it.state == OfflineDownload.QUEUED }.forEach { queued ->
-                    dao.update(queued.copy(state = OfflineDownload.PAUSED, error = error.message))
+                val bytes = cache.cachedBytes(row.key)
+                database.withTransaction {
+                    dao.update(row.copy(state = OfflineDownload.FAILED, bytes = bytes, error = error.message))
+                    dao.all().filter { it.state == OfflineDownload.QUEUED }.forEach { queued ->
+                        dao.update(queued.copy(state = OfflineDownload.PAUSED, error = error.message))
+                    }
                 }
             }
             throw StopQueueForSpace()
+        } catch (deferred: DeferredForNetwork) {
+            throw deferred
         } catch (error: Exception) {
-            if (!hasNetwork()) {
-                dao.update(row.copy(state = OfflineDownload.QUEUED, bytes = cache.cachedBytes(row.key), error = "等待网络恢复"))
-                throw error
+            when (checkNetworkState(requireValidated = true)) {
+                NetworkCheckResult.NO_NETWORK -> {
+                    dao.update(row.copy(state = OfflineDownload.QUEUED, bytes = cache.cachedBytes(row.key), error = "等待网络恢复"))
+                    throw error
+                }
+                NetworkCheckResult.METERED_BLOCKED -> {
+                    dao.update(row.copy(state = OfflineDownload.QUEUED, bytes = cache.cachedBytes(row.key), error = "当前为计费网络，等待 Wi-Fi 恢复"))
+                    throw error
+                }
+                NetworkCheckResult.ALLOWED -> Unit
             }
             val paidError = generateSequence(error as Throwable?) { it.cause }
                 .firstOrNull { it is XimalayaPaidTrackException } as? XimalayaPaidTrackException
@@ -398,19 +492,42 @@ class DownloadRepository @Inject constructor(
                     ?: "下载失败，请检查网络或音源后重试"))
         } finally {
             progress.value = null
-            withContext(NonCancellable) { cache.synchronizeCacheStatus() }
+            withContext(NonCancellable) { cache.synchronizeCacheKeys(setOf(row.key)) }
         }
     }
 
-    private fun hasNetwork(): Boolean {
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    private fun checkNetworkState(requireValidated: Boolean): NetworkCheckResult {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return NetworkCheckResult.NO_NETWORK
+        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return NetworkCheckResult.NO_NETWORK
+        return evaluateNetworkAvailability(
+            hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            isNotMetered = !manager.isActiveNetworkMetered,
+            wifiOnly = wifiOnly.value,
+            requireValidated = requireValidated,
+        )
     }
 
     private fun checkSpace() { if (StatFs(context.filesDir.path).availableBytes < 64L * 1024 * 1024) throw LowDownloadSpace() }
     private class LowDownloadSpace : java.io.IOException("剩余空间不足 64 MB，请清理后继续下载")
     private class StopQueueForSpace : Exception()
-    companion object { const val WORK_NAME = "offline-downloads" }
+    private class DeferredForNetwork : Exception()
+
+    internal enum class NetworkCheckResult { ALLOWED, NO_NETWORK, METERED_BLOCKED }
+
+    companion object {
+        const val WORK_NAME = "offline-downloads"
+
+        internal fun evaluateNetworkAvailability(
+            hasInternet: Boolean,
+            isValidated: Boolean,
+            isNotMetered: Boolean,
+            wifiOnly: Boolean,
+            requireValidated: Boolean = true,
+        ): NetworkCheckResult = when {
+            !hasInternet || (requireValidated && !isValidated) -> NetworkCheckResult.NO_NETWORK
+            wifiOnly && !isNotMetered -> NetworkCheckResult.METERED_BLOCKED
+            else -> NetworkCheckResult.ALLOWED
+        }
+    }
 }

@@ -76,6 +76,7 @@ object FqEndpoints {
         }
         val scheme = parsed.scheme?.lowercase()
         require(scheme == "http" || scheme == "https") { "unsupported download url scheme" }
+        require(parsed.userInfo == null) { "disallowed url credentials" }
         val host = parsed.host?.trim()?.lowercase()?.removePrefix("[")?.removeSuffix("]")?.trimEnd('.')
         require(!host.isNullOrBlank()) { "missing download host" }
         require(host != "localhost" && !host.endsWith(".localhost") && !host.endsWith(".local")) {

@@ -223,6 +223,9 @@ fun XimalayaCatalogScreen(
                     onLoadMore = viewModel::loadMoreAlbumTracks,
                     onLoadReplies = viewModel::loadReviewReplies,
                     onRetry = { viewModel.openAlbumById(albumState.albumId, albumState.previewAlbum) },
+                    onRetryEpisodes = viewModel::retryAlbumEpisodes,
+                    onOpenAccount = onOpenAccount,
+                    onNotify = onNotify,
                     onOpenAnchor = { uid -> viewModel.openAnchor(uid) },
                     onOpenSimilarAlbum = viewModel::openAlbum,
                     onOpenShelfBook = onOpenBook,
@@ -1399,15 +1402,21 @@ private fun XimalayaCloudLibraryView(
             }
         }
 
+        val currentListEmpty = when (cloud.tab) {
+            XmlyCloudTab.SUBSCRIPTIONS -> cloud.subscriptions.isEmpty()
+            XmlyCloudTab.UPDATES -> cloud.updates.isEmpty()
+            XmlyCloudTab.FAVORITES -> cloud.favorites.isEmpty()
+            XmlyCloudTab.HISTORY -> cloud.history.isEmpty()
+        }
         when {
-            cloud.loading -> {
+            cloud.loading && currentListEmpty -> {
                 item(key = "cloud_loading") {
                     Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 }
             }
-            cloud.error != null -> {
+            cloud.error != null && currentListEmpty -> {
                 item(key = "cloud_error") {
                     XmlyErrorCard(message = cloud.error, onRetry = onRefresh)
                 }
@@ -1612,6 +1621,9 @@ private fun XimalayaAlbumPage(
     onLoadMore: () -> Unit,
     onLoadReplies: (String) -> Unit,
     onRetry: () -> Unit,
+    onRetryEpisodes: () -> Unit,
+    onOpenAccount: () -> Unit,
+    onNotify: (String) -> Unit,
     onOpenAnchor: (String) -> Unit,
     onOpenSimilarAlbum: (Album) -> Unit,
     onOpenShelfBook: (Long) -> Unit,
@@ -1806,8 +1818,18 @@ private fun XimalayaAlbumPage(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             val firstPlayable = state.tracks.firstOrNull { signedIn || it.paid != true }
+                            val needsLoginToListen = !signedIn && firstPlayable == null && state.tracks.isNotEmpty()
                             Button(
-                                onClick = { firstPlayable?.let(onPlayTrack) ?: onAddToShelf() },
+                                onClick = {
+                                    when {
+                                        firstPlayable != null -> onPlayTrack(firstPlayable)
+                                        needsLoginToListen -> {
+                                            onNotify("该专辑为付费/听时内容，请先登录喜马拉雅账号")
+                                            onOpenAccount()
+                                        }
+                                        else -> onAddToShelf()
+                                    }
+                                },
                                 enabled = !state.importing && state.tracks.isNotEmpty(),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
@@ -1828,7 +1850,11 @@ private fun XimalayaAlbumPage(
                                 }
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = if (state.importing) "导入中…" else "立即收听",
+                                    text = when {
+                                        state.importing -> "导入中…"
+                                        needsLoginToListen -> "登录后收听"
+                                        else -> "立即收听"
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -1992,7 +2018,11 @@ private fun XimalayaAlbumPage(
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
 
-            if (displayedTracks.isEmpty() && !state.loading && !state.searchingEpisodes) {
+            if (state.error != null && displayedTracks.isEmpty() && !state.loading && !state.searchingEpisodes) {
+                item(key = "episodes_error") {
+                    XmlyErrorCard(message = state.error, onRetry = onRetryEpisodes)
+                }
+            } else if (displayedTracks.isEmpty() && !state.loading && !state.searchingEpisodes) {
                 item(key = "episodes_empty") {
                     XmlyEmptyBox(
                         if (state.searchResults != null) "未在专辑内找到匹配章节"

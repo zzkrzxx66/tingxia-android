@@ -23,9 +23,11 @@ fun chapterClip(
 ): ChapterClip {
     val windowStart = clipStartMs?.coerceAtLeast(0L) ?: 0L
     val windowEnd = clipEndMs?.takeIf { it > windowStart }
+    // Chapter.durationMs is the chapter's own length (relative to its window start),
+    // not the absolute end offset in a multi-chapter container file.
     val windowDuration = when {
         windowEnd != null -> windowEnd - windowStart
-        durationMs > 0L -> (durationMs - windowStart).coerceAtLeast(0L)
+        durationMs > 0L -> durationMs
         else -> 0L
     }
     val intro = skipIntroMs.coerceAtLeast(0L)
@@ -41,13 +43,17 @@ fun chapterClip(
 
     val minimumPlayableMs = minOf(MINIMUM_PLAYABLE_MS, windowDuration)
     val start = windowStart + intro.coerceAtMost(windowDuration - minimumPlayableMs)
-    val end = if (windowEnd != null || durationMs > 0L) {
-        val resolvedEnd = windowEnd ?: durationMs
-        (resolvedEnd - outro).coerceIn(start + minimumPlayableMs, resolvedEnd)
-    } else {
-        // Unknown duration and no embedded window: leave the end open and rely on
-        // the media end (intro still applies).
-        null
+    val end = when {
+        windowEnd != null -> (windowEnd - outro).coerceIn(start + minimumPlayableMs, windowEnd)
+        outro > 0L -> {
+            val resolvedEnd = windowStart + windowDuration
+            (resolvedEnd - outro).coerceIn(start + minimumPlayableMs, resolvedEnd)
+        }
+        else -> {
+            // Keep end open when only skipping intro (no outro skip and no embedded window end)
+            // so VBR or slightly underestimated remote chapter durations are never truncated.
+            null
+        }
     }
     return ChapterClip(startMs = start, endMs = end)
 }

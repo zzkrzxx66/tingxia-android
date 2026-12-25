@@ -15,13 +15,15 @@ internal class CacheStatusSynchronizer(
 ) {
     private val mutex = Mutex()
 
-    suspend fun refresh() = mutex.withLock {
+    suspend fun refresh(filterKeys: Set<String>? = null) = mutex.withLock {
+        if (filterKeys != null && filterKeys.isEmpty()) return@withLock
         entries().forEach { entry ->
             val key = if (entry.sourceType == XimalayaEndpoints.SOURCE_TYPE) {
                 XimalayaEndpoints.cacheKey(entry.audioBookId, entry.itemId)
             } else {
                 FqEndpoints.cacheKey(entry.audioBookId, entry.itemId, entry.toneId)
             }
+            if (filterKeys != null && key !in filterKeys) return@forEach
             val cached = isFullyCached(key) && isProtected(key)
             if (cached != entry.isCached) update(entry, cached)
         }

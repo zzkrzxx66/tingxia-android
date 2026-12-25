@@ -7,14 +7,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -43,9 +39,8 @@ import com.tingxia.app.ui.chapters.chapterGroupItems
 import com.tingxia.app.ui.designsystem.TxModalSheet
 import com.tingxia.app.ui.designsystem.TxSheetCloseButton
 import com.tingxia.app.ui.designsystem.txSheetSurfaceColor
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import androidx.compose.material.icons.rounded.Close
-import com.tingxia.app.ui.components.AppIcons
 
 /**
  * The player's 选集 drawer: pick another chapter without leaving playback.
@@ -83,21 +78,35 @@ fun ChapterPickerSheet(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val controls = state.controls
+    var pendingDeleteCacheChapter by remember { mutableStateOf<Chapter?>(null) }
+
+    var effectiveQuery by remember { mutableStateOf(controls.query) }
+    LaunchedEffect(controls.query, state.chapters.size) {
+        if (controls.query.isBlank() || state.chapters.size <= 200) {
+            effectiveQuery = controls.query
+        } else {
+            delay(120L)
+            effectiveQuery = controls.query
+        }
+    }
 
     // Grouping is derived, not stored: recomputing 1000 rows on every recomposition would be
     // wasteful, so it is keyed on the inputs that actually change it.
-    val groups = remember(state.chapters, controls.query, controls.filter, controls.order) {
+    val groups = remember(state.chapters, effectiveQuery, controls.filter, controls.order) {
         ChapterPicker.group(
             visible = ChapterPicker.visible(
                 chapters = state.chapters,
-                query = controls.query,
+                query = effectiveQuery,
                 filter = controls.filter,
                 order = controls.order,
             ),
-            grouped = ChapterPicker.shouldGroup(controls.query, controls.filter),
+            grouped = ChapterPicker.shouldGroup(effectiveQuery, controls.filter),
         )
     }
     val visibleChapters = remember(groups) { groups.flatMap { it.chapters } }
+    val cachedCount = remember(state.chapters, state.isRemote) {
+        if (state.isRemote) state.chapters.count { it.isCached } else null
+    }
     // Which 选集 chip reads as active: the block the list is actually parked on.
     val activeGroupIndex by remember(groups) {
         derivedStateOf {
@@ -111,11 +120,13 @@ fun ChapterPickerSheet(
         }
     }
 
-    var locateRequested by remember { mutableStateOf(true) }
-    LaunchedEffect(groups, currentChapterId, locateRequested) {
-        if (!locateRequested) return@LaunchedEffect
-        val target = currentChapterId?.let { ChapterPicker.flatIndexOf(groups, it) } ?: return@LaunchedEffect
-        listState.scrollToItem(target)
+    var locateRequested by remember(state.visible) { mutableStateOf(true) }
+    LaunchedEffect(groups, currentChapterId, locateRequested, state.chapters.size) {
+        if (!locateRequested || state.chapters.isEmpty() || currentChapterId == null) return@LaunchedEffect
+        val target = ChapterPicker.flatIndexOf(groups, currentChapterId)
+        if (target != null) {
+            listState.scrollToItem(target)
+        }
         locateRequested = false
     }
 
@@ -124,8 +135,12 @@ fun ChapterPickerSheet(
         scope.launch { listState.animateScrollToItem(target) }
     }
 
-    androidx.activity.compose.BackHandler(enabled = controls.selectionMode) { onClearSelection() }
-    TxModalSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    TxModalSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shouldDismissOnBackPress = !controls.selectionMode,
+    ) {
+        androidx.activity.compose.BackHandler(enabled = controls.selectionMode) { onClearSelection() }
         val scheme = MaterialTheme.colorScheme
         val headerColor = txSheetSurfaceColor()
 
@@ -166,16 +181,6 @@ fun ChapterPickerSheet(
                         )
                     }
                 }
-                if (currentChapterId != null) {
-                    IconButton(onClick = ::locate, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = AppIcons.LocateCurrent,
-                            contentDescription = "定位当前章节",
-                            tint = scheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
                 TxSheetCloseButton(
                     onClick = onDismiss,
                     contentDescription = stringResource(R.string.cancel),
@@ -198,7 +203,7 @@ fun ChapterPickerSheet(
                     controls = controls,
                     visibleCount = visibleChapters.size,
                     totalCount = state.chapters.size,
-                    cachedCount = if (state.isRemote) state.chapters.count { it.isCached } else null,
+                    cachedCount = cachedCount,
                     groups = groups,
                     onQueryChange = onQueryChange,
                     onToggleSearch = onToggleSearch,
@@ -206,10 +211,8 @@ fun ChapterPickerSheet(
                     onFilterChange = onFilterChange,
                     onLocateCurrent = ::locate,
                     onJumpToGroup = { index ->
-                        val target = ChapterPicker.flatIndexOf(
-                            groups,
-                            groups[index].chapters.first().id,
-                        ) ?: return@ChapterToolbar
+                        val firstId = groups.getOrNull(index)?.chapters?.firstOrNull()?.id ?: return@ChapterToolbar
+                        val target = ChapterPicker.flatIndexOf(groups, firstId) ?: return@ChapterToolbar
                         scope.launch { listState.animateScrollToItem((target - 1).coerceAtLeast(0)) }
                     },
                     activeGroupIndex = activeGroupIndex,
@@ -257,11 +260,23 @@ fun ChapterPickerSheet(
                     },
                     onChapterLongClick = { onStartSelection(it.id) },
                     onCacheClick = { chapter ->
-                        if (chapter.isCached) onClearChapterCache(chapter) else onCacheChapter(chapter)
+                        if (chapter.isCached) pendingDeleteCacheChapter = chapter else onCacheChapter(chapter)
                     },
                     rowPadding = PaddingValues(horizontal = 12.dp),
+                    confirmCacheDelete = false,
                 )
             }
         }
+    }
+
+    pendingDeleteCacheChapter?.let { target ->
+        com.tingxia.app.ui.components.DeleteDownloadsDialog(
+            chapters = 1,
+            onConfirm = {
+                pendingDeleteCacheChapter = null
+                onClearChapterCache(target)
+            },
+            onDismiss = { pendingDeleteCacheChapter = null },
+        )
     }
 }

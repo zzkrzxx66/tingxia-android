@@ -6,7 +6,7 @@ import com.tingxia.app.data.db.ChapterDao
 import com.tingxia.app.data.model.Bookmark
 import com.tingxia.app.data.model.toModel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,19 +17,22 @@ class BookmarkRepository @Inject constructor(
     private val chapterDao: ChapterDao,
 ) {
     fun observeBookmarks(bookId: Long): Flow<List<Bookmark>> {
-        return combine(
-            bookmarkDao.observeBookmarks(bookId),
-            chapterDao.observeChapters(bookId),
-        ) { bookmarks, chapters ->
-            val byId = chapters.associateBy { it.id }
-            bookmarks.map { b ->
-                val ch = byId[b.chapterId]
-                b.toModel(
-                    chapterTitle = ch?.let { it.customTitle ?: it.title },
-                    chapterIndex = ch?.index,
-                )
+        return bookmarkDao.observeBookmarksWithChapter(bookId)
+            .map { rows ->
+                rows.map { row ->
+                    Bookmark(
+                        id = row.id,
+                        bookId = row.bookId,
+                        chapterId = row.chapterId,
+                        positionMs = row.positionMs,
+                        note = row.note,
+                        createdAt = row.createdAt,
+                        chapterTitle = row.chapterTitle,
+                        chapterIndex = row.chapterIndex,
+                    )
+                }
             }
-        }
+            .distinctUntilChanged()
     }
 
     suspend fun addBookmark(

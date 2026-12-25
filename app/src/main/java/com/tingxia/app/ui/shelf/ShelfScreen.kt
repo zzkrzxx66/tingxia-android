@@ -45,6 +45,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -119,11 +120,12 @@ fun ShelfScreen(
     onExternalSearchOpenChange: ((Boolean) -> Unit)? = null,
     onPlayBook: (Long) -> Unit = {},
     playingBookId: Long? = null,
-    miniPlayerBookId: Long? = playingBookId,
+    miniPlayerBookId: Long? = null,
     isPlaying: Boolean = false,
     viewModel: ShelfViewModel = hiltViewModel(),
 ) {
     val books by viewModel.books.collectAsStateWithLifecycle()
+    val booksLoaded by viewModel.booksLoaded.collectAsStateWithLifecycle()
     val remainingByBook by viewModel.remainingByBook.collectAsStateWithLifecycle()
     val recent by viewModel.recent.collectAsStateWithLifecycle()
     val hasReauthBooks by viewModel.hasReauthBooks.collectAsStateWithLifecycle()
@@ -153,6 +155,14 @@ fun ShelfScreen(
         error?.let {
             snackbar.showSnackbar(it)
             viewModel.clearError()
+        }
+    }
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) {
+            if (isListView) listState.scrollToItem(0) else gridState.scrollToItem(0)
+        } else {
+            focusManager.clearFocus()
+            keyboard?.hide()
         }
     }
 
@@ -263,10 +273,11 @@ fun ShelfScreen(
                     // it: tapping 已完成 on a shelf with nothing finished used to swap the whole grid
                     // for an empty state, leaving no way back to 全部. The "no match" message is a
                     // row inside the grid instead, underneath the chips.
-                    val spotlightBook = remember(books, recent, playingBookId) {
-                        books.firstOrNull { it.id == playingBookId } ?: recent
+                    val spotlightBook = remember(books, recent, playingBookId, miniPlayerBookId) {
+                        (books.firstOrNull { it.id == playingBookId } ?: recent)
+                            ?.takeIf { it.id != miniPlayerBookId }
                     }
-                    if (books.isEmpty() && !importing && recent == null &&
+                    if (booksLoaded && books.isEmpty() && !importing && recent == null &&
                         query.isBlank() && filter == ShelfFilter.ALL && !searchOpen
                     ) {
                         EmptyShelf(
@@ -336,7 +347,7 @@ fun ShelfScreen(
                                     onPlay = { onPlayBook(book.id) },
                                 )
                             }
-                            if (books.isEmpty() && !importing) {
+                            if (booksLoaded && books.isEmpty() && !importing) {
                                 item(key = "empty_filtered") {
                                     EmptyShelf(
                                         filtered = true,
@@ -412,7 +423,7 @@ fun ShelfScreen(
                                     onPlay = { onPlayBook(book.id) },
                                 )
                             }
-                            if (books.isEmpty() && !importing) {
+                            if (booksLoaded && books.isEmpty() && !importing) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     EmptyShelf(
                                         filtered = true,
@@ -449,7 +460,7 @@ fun ShelfScreen(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Spacer(Modifier.width(12.dp))
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.importing), style = MaterialTheme.typography.titleSmall)
                                 importProgress?.let {
                                     Text(
@@ -464,6 +475,13 @@ fun ShelfScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(
+                                onClick = viewModel::cancelImport,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(stringResource(R.string.cancel))
                             }
                         }
                     }
@@ -644,6 +662,25 @@ private fun BookListItem(
                             .size(12.dp),
                     )
                 }
+            } else if (book.remoteNewChapterCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    contentColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp),
+                ) {
+                    Text(
+                        text = "+${book.remoteNewChapterCount}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.width(14.dp))
@@ -673,16 +710,15 @@ private fun BookListItem(
                 )
                 Spacer(Modifier.height(3.dp))
             }
-            val progressText = if (book.lastPlayedAt > 0 && book.totalDurationMs > 0) {
-                stringResource(
+            val progressText = when (classifyBookListProgress(book)) {
+                BookListProgressKind.PLAYED_WITH_DURATION -> stringResource(
                     R.string.shelf_continue_inline,
                     (book.progressFraction * 100).toInt(),
                     remainingMs?.let(::formatDuration) ?: "--:--",
                 )
-            } else if (book.totalDurationMs > 0) {
-                formatDuration(book.totalDurationMs)
-            } else {
-                stringResource(R.string.shelf_continue_title)
+                BookListProgressKind.PLAYED_UNKNOWN_DURATION -> stringResource(R.string.shelf_continue_title)
+                BookListProgressKind.UNPLAYED_WITH_DURATION -> formatDuration(book.totalDurationMs)
+                BookListProgressKind.UNPLAYED_UNKNOWN_DURATION -> stringResource(R.string.filter_not_started)
             }
             Text(
                 text = progressText,
@@ -738,7 +774,7 @@ private fun ContinueListeningSpotlight(
     val metaLine = buildList {
         if (isPlaying) add("播放中") else add("继续听")
         book.author?.takeIf { it.isNotBlank() }?.let(::add)
-        add("已听 $pct%")
+        if (book.totalDurationMs > 0L) add("已听 $pct%")
         remainingMs?.let { add("剩 ${formatDuration(it)}") }
     }.joinToString(" · ")
     val coverShape = RoundedCornerShape(CoverCorner.Grid)
@@ -988,4 +1024,18 @@ private fun Modifier.fullBleedHorizontal(horizontalPadding: Dp): Modifier = layo
     layout(placeable.width - padPx * 2, placeable.height) {
         placeable.place(-padPx, 0)
     }
+}
+
+internal enum class BookListProgressKind {
+    PLAYED_WITH_DURATION,
+    PLAYED_UNKNOWN_DURATION,
+    UNPLAYED_WITH_DURATION,
+    UNPLAYED_UNKNOWN_DURATION,
+}
+
+internal fun classifyBookListProgress(book: Book): BookListProgressKind = when {
+    book.lastPlayedAt > 0L && book.totalDurationMs > 0L -> BookListProgressKind.PLAYED_WITH_DURATION
+    book.lastPlayedAt > 0L -> BookListProgressKind.PLAYED_UNKNOWN_DURATION
+    book.totalDurationMs > 0L -> BookListProgressKind.UNPLAYED_WITH_DURATION
+    else -> BookListProgressKind.UNPLAYED_UNKNOWN_DURATION
 }

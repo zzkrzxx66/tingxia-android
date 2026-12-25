@@ -7,15 +7,24 @@ import com.tingxia.app.data.remote.FqEndpoints
 import com.tingxia.app.data.remote.FqMp4CencDecryptor
 import com.tingxia.app.data.remote.FqNovelApi
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.LinkedHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 /**
  * Caches short-lived FqNovel CDN playback info and parsed MP4 `moov` encryption headers so
@@ -45,9 +54,14 @@ class FqPlayInfoResolver private constructor(
     )
 
     private val cacheLock = Any()
+    private val prefsLock = Any()
     private val playInfoCache = object : LinkedHashMap<String, PlayInfoEntry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PlayInfoEntry>?): Boolean =
             size > MAX_PLAY_INFO_ENTRIES
+    }
+    private val keyGenerations = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+            size > MAX_GENERATION_ENTRIES
     }
     private val headerCache = object : LinkedHashMap<String, FqMp4CencDecryptor.PreparedMp4>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FqMp4CencDecryptor.PreparedMp4>?): Boolean =
@@ -65,8 +79,18 @@ class FqPlayInfoResolver private constructor(
     private val _loudnessUpdates = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val loudnessUpdates: SharedFlow<String> = _loudnessUpdates.asSharedFlow()
 
+    private class InflightFetch(
+        val generation: Long,
+        val deferred: CompletableDeferred<FqAudioPlayInfo>,
+        var job: Job? = null,
+        var waiters: Int = 0,
+    )
+
+    // Runs single-flight fetches independently so cancelling one caller (e.g. lookahead warm)
+    // never propagates CancellationException to other concurrent callers awaiting the same track.
+    private val fetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inflightMutex = Mutex()
-    private val inflightPlayInfo = mutableMapOf<String, CompletableDeferred<FqAudioPlayInfo>>()
+    private val inflightPlayInfo = mutableMapOf<String, InflightFetch>()
 
     suspend fun resolve(
         audioBookId: String,
@@ -80,55 +104,103 @@ class FqPlayInfoResolver private constructor(
             cachedPlayInfo(key)?.let { return it }
         }
 
-        var owner = false
-        val deferred = inflightMutex.withLock {
+        val entry = inflightMutex.withLock {
             if (allowCache) {
                 cachedPlayInfo(key)?.let { return it }
             }
-            val existing = inflightPlayInfo[key]
-            if (existing != null && allowCache) {
-                existing
-            } else {
-                owner = true
-                CompletableDeferred<FqAudioPlayInfo>().also { inflightPlayInfo[key] = it }
-            }
-        }
-        if (!owner) {
-            return deferred.await()
-        }
-
-        return try {
-            val fetched = api.audioPlayInfo(audioBookId, itemId, normalizedTone, download = false)
-            val ttlMs = computeTtlMs(fetched.indateSec)
-            synchronized(cacheLock) {
-                playInfoCache[key] = PlayInfoEntry(fetched, System.currentTimeMillis() + ttlMs)
-                fetched.loudnessLufs?.let { lufs ->
-                    chapterLoudnessCache[key] = lufs
-                    val vKey = voiceKey(audioBookId, normalizedTone)
-                    voiceLoudnessCache[vKey] = lufs
-                    loudnessPrefs?.edit()?.putFloat(vKey, lufs.toFloat())?.apply()
+            val currentGen = synchronized(cacheLock) {
+                val cur = keyGenerations[key] ?: 0L
+                if (!allowCache) {
+                    val next = cur + 1L
+                    keyGenerations[key] = next
+                    next
+                } else {
+                    cur
                 }
             }
-            if (fetched.loudnessLufs != null) {
-                _loudnessUpdates.tryEmit(key)
+            val existing = inflightPlayInfo[key]
+            if (existing != null && !existing.deferred.isCompleted && allowCache && existing.generation == currentGen) {
+                existing.waiters++
+                existing
+            } else {
+                val created = InflightFetch(
+                    generation = currentGen,
+                    deferred = CompletableDeferred(),
+                    waiters = 1,
+                )
+                inflightPlayInfo[key] = created
+                created.job = fetchScope.launch {
+                    try {
+                        val fetched = api.audioPlayInfo(audioBookId, itemId, normalizedTone, download = false)
+                        val ttlMs = computeTtlMs(fetched.indateSec)
+                        var loudnessToPersist: Pair<String, Double>? = null
+                        var activeVoiceSnapshot: Set<String> = emptySet()
+                        var emittedLoudness = false
+                        synchronized(cacheLock) {
+                            val latestGen = keyGenerations[key] ?: 0L
+                            if (latestGen == created.generation) {
+                                playInfoCache[key] = PlayInfoEntry(fetched, System.currentTimeMillis() + ttlMs)
+                            }
+                            fetched.loudnessLufs?.let { lufs ->
+                                chapterLoudnessCache[key] = lufs
+                                val vKey = voiceKey(audioBookId, normalizedTone)
+                                val previous = voiceLoudnessCache[vKey]
+                                voiceLoudnessCache[vKey] = lufs
+                                emittedLoudness = true
+                                if (previous == null || abs(previous - lufs) >= LOUDNESS_PERSIST_EPSILON) {
+                                    loudnessToPersist = vKey to lufs
+                                    activeVoiceSnapshot = voiceLoudnessCache.keys.toSet()
+                                }
+                            }
+                        }
+                        loudnessToPersist?.let { (vKey, lufs) ->
+                            persistVoiceLoudness(vKey, lufs, activeVoiceSnapshot)
+                        }
+                        if (emittedLoudness) {
+                            _loudnessUpdates.tryEmit(key)
+                        }
+                        created.deferred.complete(fetched)
+                    } catch (t: Throwable) {
+                        created.deferred.completeExceptionally(t)
+                    } finally {
+                        withContext(NonCancellable) {
+                            inflightMutex.withLock {
+                                if (inflightPlayInfo[key] === created) {
+                                    inflightPlayInfo.remove(key)
+                                }
+                            }
+                        }
+                    }
+                }
+                created
             }
-            deferred.complete(fetched)
-            fetched
-        } catch (t: Throwable) {
-            deferred.completeExceptionally(t)
-            throw t
+        }
+        return try {
+            entry.deferred.await()
         } finally {
-            inflightMutex.withLock {
-                if (inflightPlayInfo[key] === deferred) {
-                    inflightPlayInfo.remove(key)
+            withContext(NonCancellable) {
+                inflightMutex.withLock {
+                    entry.waiters--
+                    if (entry.waiters <= 0 && !entry.deferred.isCompleted) {
+                        entry.job?.cancel()
+                        if (inflightPlayInfo[key] === entry) {
+                            inflightPlayInfo.remove(key)
+                        }
+                    }
                 }
             }
         }
     }
 
     /** Lookahead pre-warming: pre-fetches short-lived playinfo into memory without blocking playback. */
-    suspend fun warm(audioBookId: String, itemId: String, toneId: String): Boolean =
-        runCatching { resolve(audioBookId, itemId, toneId, allowCache = true) }.isSuccess
+    suspend fun warm(audioBookId: String, itemId: String, toneId: String): Boolean = try {
+        resolve(audioBookId, itemId, toneId, allowCache = true)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
 
     fun cachedDurationMs(audioBookId: String, itemId: String, toneId: String): Long {
         val key = cacheKey(audioBookId, itemId, FqEndpoints.normalizeTone(toneId))
@@ -143,14 +215,19 @@ class FqPlayInfoResolver private constructor(
         val normalizedTone = FqEndpoints.normalizeTone(toneId)
         val key = cacheKey(audioBookId, itemId, normalizedTone)
         val vKey = voiceKey(audioBookId, normalizedTone)
-        val lufs = synchronized(cacheLock) {
-            chapterLoudnessCache[key]
-                ?: voiceLoudnessCache[vKey]
-                ?: loudnessPrefs?.takeIf { it.contains(vKey) }?.getFloat(vKey, Float.NaN)
-                    ?.toDouble()
-                    ?.takeIf { it.isFinite() && it in -45.0..0.0 }
-                    ?.also { voiceLoudnessCache[vKey] = it }
+        val cached = synchronized(cacheLock) {
+            chapterLoudnessCache[key] ?: voiceLoudnessCache[vKey]
         }
+        val lufs = cached ?: loudnessPrefs
+            ?.takeIf { it.contains(vKey) }
+            ?.getFloat(vKey, Float.NaN)
+            ?.toDouble()
+            ?.takeIf { it.isFinite() && it in -45.0..0.0 }
+            ?.also { persisted ->
+                synchronized(cacheLock) {
+                    voiceLoudnessCache[vKey] = persisted
+                }
+            }
         return BookLoudnessProcessor.computeGain(lufs)
     }
 
@@ -174,6 +251,7 @@ class FqPlayInfoResolver private constructor(
     fun invalidate(audioBookId: String, itemId: String, toneId: String) {
         val key = cacheKey(audioBookId, itemId, FqEndpoints.normalizeTone(toneId))
         synchronized(cacheLock) {
+            keyGenerations[key] = (keyGenerations[key] ?: 0L) + 1L
             playInfoCache.remove(key)
             headerCache.remove(key)
         }
@@ -188,6 +266,37 @@ class FqPlayInfoResolver private constructor(
                 return null
             }
             return entry.info
+        }
+    }
+
+    /**
+     * Persists voice loudness off [cacheLock] while keeping `fq_audio_loudness` bounded to
+     * [MAX_PERSISTED_LOUDNESS_ENTRIES] and skipping redundant writes when loudness barely changed.
+     */
+    private fun persistVoiceLoudness(vKey: String, lufs: Double, activeVoiceKeys: Set<String>) {
+        val prefs = loudnessPrefs ?: return
+        val value = lufs.toFloat()
+        synchronized(prefsLock) {
+            if (prefs.contains(vKey)) {
+                val existing = prefs.getFloat(vKey, Float.NaN)
+                if (existing.isFinite() && abs(existing - value) < LOUDNESS_PERSIST_EPSILON) {
+                    return
+                }
+            }
+            val editor = prefs.edit()
+            editor.putFloat(vKey, value)
+            val allKeys = prefs.all.keys
+            if (allKeys.size >= MAX_PERSISTED_LOUDNESS_ENTRIES && vKey !in allKeys) {
+                val overflow = (allKeys.size + 1) - MAX_PERSISTED_LOUDNESS_ENTRIES
+                val inactive = allKeys.filter { it != vKey && it !in activeVoiceKeys }
+                val toRemove = if (inactive.size >= overflow) {
+                    inactive.take(overflow)
+                } else {
+                    inactive + allKeys.filter { it != vKey && it in activeVoiceKeys }.take(overflow - inactive.size)
+                }
+                toRemove.forEach { editor.remove(it) }
+            }
+            editor.apply()
         }
     }
 
@@ -206,8 +315,11 @@ class FqPlayInfoResolver private constructor(
     private companion object {
         const val LOUDNESS_PREFS_NAME = "fq_audio_loudness"
         const val MAX_PLAY_INFO_ENTRIES = 256
+        const val MAX_GENERATION_ENTRIES = 512
         const val MAX_VOICE_LOUDNESS_ENTRIES = 64
+        const val MAX_PERSISTED_LOUDNESS_ENTRIES = 256
         const val MAX_HEADER_ENTRIES = 8
+        const val LOUDNESS_PERSIST_EPSILON = 0.05
         const val MIN_TTL_MS = 60_000L
         const val DEFAULT_TTL_MS = 20L * 60_000L
         const val MAX_TTL_MS = 30L * 60_000L

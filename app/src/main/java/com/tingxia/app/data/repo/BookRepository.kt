@@ -37,6 +37,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -247,6 +248,9 @@ class BookRepository @Inject constructor(
     suspend fun findChapterIdByRemoteItemId(bookId: Long, remoteItemId: String): Long? =
         chapterDao.findIdByRemoteItemId(bookId, remoteItemId)
 
+    suspend fun getRemoteItemIds(bookId: Long): Set<String> =
+        chapterDao.remoteItemIds(bookId).toHashSet()
+
     suspend fun applyXimalayaUpdate(
         bookId: Long,
         detail: XmlyAlbumDetail,
@@ -283,11 +287,12 @@ class BookRepository @Inject constructor(
         val now = System.currentTimeMillis()
         val known = chapterDao.remoteItemIds(bookId).toHashSet()
         var nextIndex = chapterDao.maxIndex(bookId) + 1
-        val fresh = tracks
+        val orderedTracks = tracks
             .filter { includePaid || !it.paid }
             .distinctBy { it.id }
-            .filter { it.id !in known }
             .sortedBy { it.orderNo ?: Int.MAX_VALUE }
+        val fresh = orderedTracks
+            .filter { it.id !in known }
         if (fresh.isNotEmpty()) {
             chapterDao.insertAll(
                 fresh.map { track ->
@@ -299,7 +304,13 @@ class BookRepository @Inject constructor(
             if (newTotal > 0L) bookDao.updateTotalDuration(bookId, newTotal)
             invalidateOffsetIndex(bookId)
         }
-        val latestTitle = tracks.lastOrNull()?.title ?: book.remoteLastChapterTitle
+        val latestTitle = orderedTracks
+            .filter { it.orderNo != null }
+            .maxByOrNull { it.orderNo!! }
+            ?.title
+            ?: fresh.lastOrNull()?.title
+            ?: orderedTracks.lastOrNull()?.title
+            ?: book.remoteLastChapterTitle
         bookDao.updateRemoteFacts(
             bookId = bookId,
             score = album.score?.let { String.format(java.util.Locale.ROOT, "%.1f", it) } ?: book.remoteScore,
@@ -494,36 +505,32 @@ class BookRepository @Inject constructor(
         if (existingTargetId != null && existingTargetId != bookId) {
             throw IllegalStateException("书架中已存在该音色的同一本书，请直接前往书架打开")
         }
-        bookDao.updateRemoteToneId(bookId, toneId)
         bookDao.updateBook(
-            bookDao.getBook(bookId)!!.copy(rootUri = targetRootUri),
+            book.copy(
+                remoteToneId = toneId,
+                rootUri = targetRootUri,
+                totalDurationMs = 0L,
+            ),
         )
-        // The old voice's audio is a different recording; drop the cache flags so the
-        // chapter list stops claiming those chapters are available offline.
-        chapterDao.clearCachedFlagForBook(bookId)
-        bookDao.updateTotalDuration(bookId, 0L)
+        // The old voice's audio is a different recording; reset cache flags, durations,
+        // stream URIs, and stable keys in a single SQL statement.
+        chapterDao.switchFqTtsToneForBook(bookId, audioBookId, toneId)
         invalidateOffsetIndex(bookId)
-        val updatedChapters = chapterDao.getChapters(bookId).map { chapter ->
-            chapter.copy(
-                durationMs = 0L,
-                uri = "fqnovel://$audioBookId/${chapter.remoteItemId}?toneId=$toneId",
-                stableKey = "fqnovel:$audioBookId:$toneId:${chapter.remoteItemId}",
-            )
-        }
-        if (updatedChapters.isNotEmpty()) {
-            chapterDao.updateAll(updatedChapters)
-        }
         true
     }
 
     suspend fun recordRemoteChapterDuration(bookId: Long, chapterId: Long, durationMs: Long, toneId: String? = null) {
         if (durationMs <= 0L) return
-        database.withTransaction {
-            val book = bookDao.getBook(bookId) ?: return@withTransaction
+        val updated = database.withTransaction {
+            val book = bookDao.getBook(bookId) ?: return@withTransaction false
             // Embedded-chapter (m4b) durations are already the clip-window length;
             // overwriting them with the whole-file duration would corrupt progress.
-            if (book.sourceType != "FQNOVEL") return@withTransaction
-            if (toneId != null && (book.remoteToneId ?: "0") != toneId) return@withTransaction
+            if (book.sourceType != "FQNOVEL" && book.sourceType != XimalayaEndpoints.SOURCE_TYPE) {
+                return@withTransaction false
+            }
+            if (book.sourceType == "FQNOVEL" && toneId != null && (book.remoteToneId ?: "0") != toneId) {
+                return@withTransaction false
+            }
             if (chapterDao.setDurationIfUnknown(bookId, chapterId, durationMs) > 0) {
                 bookDao.updateTotalDuration(
                     bookId,
@@ -533,9 +540,14 @@ class BookRepository @Inject constructor(
                         chapterDao.hasUnknownDurations(bookId),
                     ),
                 )
+                true
+            } else {
+                false
             }
         }
-        invalidateOffsetIndex(bookId)
+        if (updated) {
+            invalidateOffsetIndex(bookId)
+        }
     }
 
     suspend fun importFolder(
@@ -560,7 +572,12 @@ class BookRepository @Inject constructor(
 
         val root = treeUri.toString()
         bookDao.findIdByRootUri(root)?.let { existingId ->
-            return bookDao.getBook(existingId)!!.toModel()
+            val existingBook = bookDao.getBook(existingId)!!
+            if (existingBook.needsReauth) {
+                bookDao.setNeedsReauth(existingId, false)
+                return existingBook.copy(needsReauth = false).toModel()
+            }
+            return existingBook.toModel()
         }
 
         return try {
@@ -615,15 +632,17 @@ class BookRepository @Inject constructor(
                 bookDao.getBook(bookId)!!.toModel()
             }
         } catch (e: Exception) {
-            val count = bookDao.countByRootUri(root)
-            if (
-                SafPermissionPolicy.shouldReleaseAfterFailedTake(
-                    rootUri = root,
-                    permissionWasNewlyTaken = permissionTaken && !alreadyHeld,
-                    booksUsingRoot = count,
-                )
-            ) {
-                releaseUriPermission(treeUri)
+            withContext(NonCancellable) {
+                val count = bookDao.countByRootUri(root)
+                if (
+                    SafPermissionPolicy.shouldReleaseAfterFailedTake(
+                        rootUri = root,
+                        permissionWasNewlyTaken = permissionTaken && !alreadyHeld,
+                        booksUsingRoot = count,
+                    )
+                ) {
+                    releaseUriPermission(treeUri)
+                }
             }
             throw e
         }
@@ -639,26 +658,54 @@ class BookRepository @Inject constructor(
         try {
             distinctUris.forEach { uri ->
                 val held = isUriPermissionHeld(uri)
+                var taken = false
                 try {
                     context.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                     )
-                    if (!held) newlyTaken += uri
+                    taken = true
                 } catch (_: SecurityException) {
                     if (!held) throw PersistablePermissionException()
                 }
+                if (!held && !isUriPermissionHeld(uri)) {
+                    if (taken && chapterDao.countByUriExcludingBook(uri.toString(), -1L) == 0) {
+                        releaseUriPermission(uri)
+                    }
+                    throw PersistablePermissionException()
+                }
+                if (!held) newlyTaken += uri
             }
             val scanned = folderScanner.scanFiles(distinctUris, onProgress)
-            bookDao.findIdByRootUri(scanned.rootUri)?.let { existingId ->
-                newlyTaken.forEach { releaseUriPermission(it) }
-                return bookDao.getBook(existingId)!!.toModel()
-            }
             val usedUris = scanned.chapters.mapTo(HashSet()) { it.uri }
-            newlyTaken.filter { it.toString() !in usedUris }.forEach { releaseUriPermission(it) }
+            bookDao.findIdByRootUri(scanned.rootUri)?.let { existingId ->
+                val existingBook = bookDao.getBook(existingId)!!
+                val existingChapterUris = chapterDao.getChapters(existingId).mapTo(HashSet()) { it.uri }
+                newlyTaken
+                    .filter {
+                        it.toString() !in existingChapterUris &&
+                            chapterDao.countByUriExcludingBook(it.toString(), existingId) == 0
+                    }
+                    .forEach { releaseUriPermission(it) }
+                if (existingBook.needsReauth) {
+                    bookDao.setNeedsReauth(existingId, false)
+                    return existingBook.copy(needsReauth = false).toModel()
+                }
+                return existingBook.toModel()
+            }
+            newlyTaken
+                .filter {
+                    it.toString() !in usedUris &&
+                        chapterDao.countByUriExcludingBook(it.toString(), -1L) == 0
+                }
+                .forEach { releaseUriPermission(it) }
             return insertScannedBook(scanned)
         } catch (error: Exception) {
-            newlyTaken.forEach { releaseUriPermission(it) }
+            withContext(NonCancellable) {
+                newlyTaken
+                    .filter { chapterDao.countByUriExcludingBook(it.toString(), -1L) == 0 }
+                    .forEach { releaseUriPermission(it) }
+            }
             throw error
         }
     }
@@ -714,6 +761,8 @@ class BookRepository @Inject constructor(
         onProgress: (ScanProgress) -> Unit = {},
     ): RescanPreview {
         val book = bookDao.getBook(bookId) ?: error("书籍不存在")
+        require(book.sourceType == "LOCAL") { "在线书籍不支持本地目录重扫" }
+        require(!book.rootUri.startsWith("multi://")) { "多文件导入的书籍不支持目录重扫" }
         if (!canAccessUri(Uri.parse(book.rootUri))) {
             bookDao.setNeedsReauth(bookId, true)
             error("目录权限失效，请重新授权")
@@ -725,7 +774,7 @@ class BookRepository @Inject constructor(
         }
         val plan = RescanPlanner.plan(bookId, existing, scanned.chapters)
         val removedIds = plan.removed.map { it.id }
-        val affected = if (removedIds.isEmpty()) 0 else bookmarkDao.countForChapters(removedIds)
+        val affected = countBookmarksForChaptersChunked(removedIds)
         return RescanPreview(
             bookId = bookId,
             plan = plan,
@@ -750,28 +799,25 @@ class BookRepository @Inject constructor(
             plan.finalChaptersPreview.distinctBy(::scannedIdentity).size ==
                 plan.finalChaptersPreview.size,
         ) { "扫描结果包含重复章节" }
-        val current = chapterDao.getChapters(bookId).map { it.toModel() }
-        if (expectedBaseFingerprint != null && chapterFingerprint(current) != expectedBaseFingerprint) {
-            throw StaleRescanPreviewException()
+        val (result, previousCoverPath) = applyRescanInternal(
+            bookId = bookId,
+            plan = plan,
+            acceptedWeak = acceptedWeak,
+            acceptedAmbiguous = acceptedAmbiguous,
+            rejectedWeak = rejectedWeak,
+            rejectedAmbiguous = rejectedAmbiguous,
+            expectedBaseFingerprint = expectedBaseFingerprint,
+            buildReplacementBook = { existingBook ->
+                scannedCoverPath
+                    ?.takeUnless { isManualCover(existingBook.coverPath) }
+                    ?.takeIf { it != existingBook.coverPath }
+                    ?.let { existingBook.copy(coverPath = it) }
+            },
+        )
+        if (result.book.coverPath != previousCoverPath) {
+            deleteLocalCoverIfOwned(previousCoverPath)
         }
-        val existingBook = bookDao.getBook(bookId) ?: error("书籍不存在")
-        val replacement = scannedCoverPath
-            ?.takeUnless { isManualCover(existingBook.coverPath) }
-            ?.takeIf { it != existingBook.coverPath }
-            ?.let {
-            existingBook.copy(coverPath = it)
-        }
-        return applyRescanInternal(
-            bookId,
-            plan,
-            acceptedWeak,
-            acceptedAmbiguous,
-            rejectedWeak,
-            rejectedAmbiguous,
-            replacement,
-        ).also { result ->
-            if (result.book.coverPath != existingBook.coverPath) deleteLocalCoverIfOwned(existingBook.coverPath)
-        }
+        return result
     }
 
     private suspend fun applyRescanInternal(
@@ -781,50 +827,51 @@ class BookRepository @Inject constructor(
         acceptedAmbiguous: Map<String, Long>,
         rejectedWeak: Set<Long>,
         rejectedAmbiguous: Set<String>,
-        replacementBook: BookEntity? = null,
-    ): RescanApplyResult {
-        val book = bookDao.getBook(bookId) ?: error("书籍不存在")
-        val existing = chapterDao.getChapters(bookId).map { it.toModel() }
-        // Recompute plan with decisions to be safe
-        val finalPlan = if (acceptedWeak.isEmpty() && acceptedAmbiguous.isEmpty() && rejectedWeak.isEmpty() && rejectedAmbiguous.isEmpty()) {
-            plan
-        } else {
-            RescanPlanner.plan(
-                bookId = bookId,
-                existing = existing,
-                scanned = plan.finalChaptersPreview,
-                acceptedWeak = acceptedWeak,
-                acceptedAmbiguous = acceptedAmbiguous,
-                rejectedWeak = rejectedWeak,
-                rejectedAmbiguous = rejectedAmbiguous,
-            )
-        }
-        if (finalPlan.weakMatches.isNotEmpty() || finalPlan.ambiguous.isNotEmpty()) {
-            error("仍有未确认的弱匹配或歧义章节")
-        }
-
-        val strong = finalPlan.autoMatches
-        val removedIds = finalPlan.removed.map { it.id }.toSet()
-        val added = finalPlan.added
-        val scannedOrder = finalPlan.finalChaptersPreview
-
+        expectedBaseFingerprint: String? = null,
+        buildReplacementBook: ((BookEntity) -> BookEntity?)? = null,
+    ): Pair<RescanApplyResult, String?> {
         return database.withTransaction {
-            replacementBook?.let { bookDao.updateBook(it) }
+            val book = bookDao.getBook(bookId) ?: error("书籍不存在")
+            val previousCoverPath = book.coverPath
             val oldEntities = chapterDao.getChapters(bookId)
+            val existing = oldEntities.map { it.toModel() }
+            if (expectedBaseFingerprint != null && chapterFingerprint(existing) != expectedBaseFingerprint) {
+                throw StaleRescanPreviewException()
+            }
+            val hasDecisions = acceptedWeak.isNotEmpty() || acceptedAmbiguous.isNotEmpty() ||
+                rejectedWeak.isNotEmpty() || rejectedAmbiguous.isNotEmpty()
+            val finalPlan = if (!hasDecisions && expectedBaseFingerprint != null) {
+                plan
+            } else {
+                RescanPlanner.plan(
+                    bookId = bookId,
+                    existing = existing,
+                    scanned = plan.finalChaptersPreview,
+                    acceptedWeak = acceptedWeak,
+                    acceptedAmbiguous = acceptedAmbiguous,
+                    rejectedWeak = rejectedWeak,
+                    rejectedAmbiguous = rejectedAmbiguous,
+                )
+            }
+            if (finalPlan.weakMatches.isNotEmpty() || finalPlan.ambiguous.isNotEmpty()) {
+                error("仍有未确认的弱匹配或歧义章节")
+            }
+
+            val strong = finalPlan.autoMatches
+            val removedIds = finalPlan.removed.map { it.id }.toSet()
+            val added = finalPlan.added
+            val scannedOrder = finalPlan.finalChaptersPreview
+
+            buildReplacementBook?.invoke(book)?.let { bookDao.updateBook(it) }
             val oldById = oldEntities.associateBy { it.id }
 
-            // 1) Move retained indices to temporary negative values
-            val keptIds = strong.keys
-            oldEntities.filter { it.id in keptIds }.forEach { ch ->
-                chapterDao.updateIndex(ch.id, -(ch.index + 1))
-            }
-
-            // 2) Delete removed
+            // 1) Delete removed rows in chunks to stay below SQLite's 999 bind parameter limit.
             if (removedIds.isNotEmpty()) {
-                chapterDao.deleteByIds(removedIds.toList())
+                removedIds.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+                    chapterDao.deleteByIds(chunk)
+                }
             }
 
-            // 3) Update matched rows (content) with temporary still-negative or update fields first
             val finalIndexByOldId = mutableMapOf<Long, Int>()
             val oldIdByScannedKey = strong.entries.associate { (oldId, scanned) ->
                 scannedIdentity(scanned) to oldId
@@ -836,33 +883,43 @@ class BookRepository @Inject constructor(
                 }
             }
 
+            // 2) Batch-update matched rows with updated fields and unique temporary negative indices
+            //    so final index assignments and new inserts never collide with (bookId, index).
+            val minIndexBase = oldEntities.minOfOrNull { it.index }?.coerceAtMost(0) ?: 0
+            val tempUpdatedMatched = ArrayList<ChapterEntity>(strong.size)
+            val finalUpdatedMatched = ArrayList<ChapterEntity>(strong.size)
+            var tempCursor = 0
             strong.forEach { (oldId, sc) ->
                 val old = oldById[oldId] ?: return@forEach
-                val newIndex = finalIndexByOldId[oldId] ?: sc.index
-                chapterDao.update(
-                    old.copy(
-                        title = sc.title,
-                        uri = sc.uri,
-                        // keep temp negative index for now if still negative
-                        index = -(old.index + 1),
-                        durationMs = sc.durationMs,
-                        fileName = sc.fileName,
-                        relativePath = sc.relativePath,
-                        fileSize = sc.fileSize,
-                        documentId = sc.documentId,
-                        mimeType = sc.mimeType,
-                        stableKey = sc.stableKey,
-                        clipStartMs = sc.clipStartMs,
-                        clipEndMs = sc.clipEndMs,
-                    ),
+                val tempIndex = minIndexBase - 1 - tempCursor++
+                val updated = old.copy(
+                    title = sc.title,
+                    uri = sc.uri,
+                    index = tempIndex,
+                    durationMs = sc.durationMs,
+                    fileName = sc.fileName,
+                    relativePath = sc.relativePath,
+                    fileSize = sc.fileSize,
+                    documentId = sc.documentId,
+                    mimeType = sc.mimeType,
+                    stableKey = sc.stableKey,
+                    clipStartMs = sc.clipStartMs,
+                    clipEndMs = sc.clipEndMs,
                 )
+                tempUpdatedMatched += updated
+                val targetIndex = finalIndexByOldId[oldId] ?: sc.index
+                finalUpdatedMatched += updated.copy(index = targetIndex)
+            }
+            if (tempUpdatedMatched.isNotEmpty()) {
+                chapterDao.updateAll(tempUpdatedMatched)
             }
 
-            // 4) Insert added with final indices
+            // 3) Batch-insert added chapters directly at their final indices.
+            val addedEntities = mutableListOf<ChapterEntity>()
             scannedOrder.forEachIndexed { newIndex, sc ->
                 val matchedOld = oldIdByScannedKey[scannedIdentity(sc)]
                 if (matchedOld == null) {
-                    chapterDao.insert(
+                    addedEntities +=
                         ChapterEntity(
                             bookId = bookId,
                             title = sc.title,
@@ -877,14 +934,16 @@ class BookRepository @Inject constructor(
                             stableKey = sc.stableKey,
                             clipStartMs = sc.clipStartMs,
                             clipEndMs = sc.clipEndMs,
-                        ),
-                    )
+                        )
                 }
             }
+            if (addedEntities.isNotEmpty()) {
+                chapterDao.insertAll(addedEntities)
+            }
 
-            // 5) Write final indices for matched
-            finalIndexByOldId.forEach { (oldId, newIndex) ->
-                chapterDao.updateIndex(oldId, newIndex)
+            // 4) Batch-write final indices for matched chapters.
+            if (finalUpdatedMatched.isNotEmpty()) {
+                chapterDao.updateAll(finalUpdatedMatched)
             }
 
             // Build final chapter models
@@ -902,7 +961,7 @@ class BookRepository @Inject constructor(
                 newPos = if (newDur > 0L) book.currentPositionMs.coerceIn(0L, newDur) else book.currentPositionMs
             } else {
                 val replacement = RescanPlanner.chooseReplacementChapterId(
-                    oldChapters = oldEntities.map { it.toModel() },
+                    oldChapters = existing,
                     removedIds = removedIds,
                     currentChapterId = oldCurrent,
                     survivingOldIdToNewIndex = finalIndexByOldId,
@@ -931,7 +990,7 @@ class BookRepository @Inject constructor(
                 currentChapterId = newCurrentId,
                 currentPositionMs = newPos,
                 removedChapterIds = removedIds,
-            )
+            ) to previousCoverPath
         }.also { invalidateOffsetIndex(bookId) }
     }
 
@@ -989,7 +1048,7 @@ class BookRepository @Inject constructor(
                 rejectedWeak.isEmpty() && rejectedAmbiguous.isEmpty()
             ) {
                 val removedIds = plan.removed.map { it.id }
-                val affected = if (removedIds.isEmpty()) 0 else bookmarkDao.countForChapters(removedIds)
+                val affected = countBookmarksForChaptersChunked(removedIds)
                 throw ReauthDecisionRequiredException(
                     RescanPreview(
                         bookId = bookId,
@@ -1000,42 +1059,47 @@ class BookRepository @Inject constructor(
                     ),
                 )
             }
-            val replacementCover = if (isManualCover(existing.coverPath)) {
-                existing.coverPath
-            } else {
-                scanned.coverPath ?: existing.coverPath?.takeUnless {
-                    oldRoot != scanned.rootUri && it.startsWith("content:")
-                }
-            }
-            val replacement = existing.copy(
-                rootUri = scanned.rootUri,
-                needsReauth = false,
-                coverPath = replacementCover,
-            )
-            val result = applyRescanInternal(
+            val effectiveFingerprint = expectedBaseFingerprint ?: chapterFingerprint(oldChapters)
+            val (result, previousCoverPath) = applyRescanInternal(
                 bookId = bookId,
                 plan = plan,
                 acceptedWeak = acceptedWeak,
                 acceptedAmbiguous = acceptedAmbiguous,
                 rejectedWeak = rejectedWeak,
                 rejectedAmbiguous = rejectedAmbiguous,
-                replacementBook = replacement,
+                expectedBaseFingerprint = effectiveFingerprint,
+                buildReplacementBook = { currentBook ->
+                    val replacementCover = if (isManualCover(currentBook.coverPath)) {
+                        currentBook.coverPath
+                    } else {
+                        scanned.coverPath ?: currentBook.coverPath?.takeUnless {
+                            oldRoot != scanned.rootUri && it.startsWith("content:")
+                        }
+                    }
+                    currentBook.copy(
+                        rootUri = scanned.rootUri,
+                        needsReauth = false,
+                        coverPath = replacementCover,
+                    )
+                },
             )
             if (oldRoot != scanned.rootUri) {
                 maybeReleaseRootUri(oldRoot, excludeBookId = bookId)
             }
-            if (result.book.coverPath != existing.coverPath) deleteLocalCoverIfOwned(existing.coverPath)
+            if (result.book.coverPath != previousCoverPath) deleteLocalCoverIfOwned(previousCoverPath)
             result.book
         } catch (e: Exception) {
-            val count = bookDao.countByRootUri(newRoot)
-            if (
-                SafPermissionPolicy.shouldReleaseAfterFailedTake(
-                    rootUri = newRoot,
-                    permissionWasNewlyTaken = permissionTaken && !alreadyHeld,
-                    booksUsingRoot = count,
-                )
-            ) {
-                releaseUriPermission(treeUri)
+            withContext(NonCancellable) {
+                val count = bookDao.countByRootUri(newRoot)
+                if (
+                    SafPermissionPolicy.shouldReleaseAfterFailedTake(
+                        rootUri = newRoot,
+                        permissionWasNewlyTaken = permissionTaken && !alreadyHeld,
+                        booksUsingRoot = count,
+                    )
+                ) {
+                    releaseUriPermission(treeUri)
+                }
             }
             throw e
         }
@@ -1045,6 +1109,7 @@ class BookRepository @Inject constructor(
         val book = bookDao.getBook(bookId) ?: return
         val root = book.rootUri
         val coverPath = book.coverPath
+        val backupCoverPath = OnlineMetaSyncPolicy.decode(book.metaSyncBackup)?.coverPath
         val fileUris = if (root.startsWith("multi://")) {
             chapterDao.getChapters(bookId).map { it.uri }.distinct()
         } else {
@@ -1062,6 +1127,9 @@ class BookRepository @Inject constructor(
             }
         }
         deleteLocalCoverIfOwned(coverPath)
+        if (backupCoverPath != coverPath) {
+            deleteLocalCoverIfOwned(backupCoverPath)
+        }
     }
 
     suspend fun saveProgress(bookId: Long, chapterId: Long, positionMs: Long) {
@@ -1094,7 +1162,17 @@ class BookRepository @Inject constructor(
     /** Batch completion toggle for a multi-select action. */
     suspend fun setChaptersCompleted(chapterIds: Collection<Long>, completed: Boolean) {
         if (chapterIds.isEmpty()) return
-        chapterDao.setCompletedForIds(chapterIds.toList(), completed)
+        val completedAt = System.currentTimeMillis()
+        val chunks = chapterIds.distinct().chunked(SQLITE_BIND_CHUNK_SIZE)
+        if (chunks.size == 1) {
+            chapterDao.setCompletedForIds(chunks.first(), completed, completedAt)
+        } else {
+            database.withTransaction {
+                chunks.forEach { chunk ->
+                    chapterDao.setCompletedForIds(chunk, completed, completedAt)
+                }
+            }
+        }
     }
 
     suspend fun updateBookMetadata(bookId: Long, title: String, author: String?) {
@@ -1161,8 +1239,8 @@ class BookRepository @Inject constructor(
 
     /** Undo [applyOnlineMeta], restoring the pre-sync author, cover, blurb and chapter titles. */
     suspend fun clearOnlineMeta(bookId: Long) {
-        database.withTransaction {
-            val book = bookDao.getBook(bookId) ?: return@withTransaction
+        val orphanedBackupCover = database.withTransaction {
+            val book = bookDao.getBook(bookId) ?: return@withTransaction null
             val backup = OnlineMetaSyncPolicy.decode(book.metaSyncBackup)
             // Only take the cover back if the synced online artwork is still in place; a cover the
             // user picked after the sync stays.
@@ -1171,9 +1249,9 @@ class BookRepository @Inject constructor(
                 book.copy(
                     author = backup?.author,
                     coverPath = if (coverStillFromSync) backup?.coverPath else book.coverPath,
-                    description = null,
-                    category = null,
-                    wordCount = 0L,
+                    description = backup?.description,
+                    category = backup?.category,
+                    wordCount = backup?.wordCount ?: 0L,
                     metaSyncSourceId = null,
                     metaSyncedAt = 0L,
                     metaSyncBackup = null,
@@ -1182,6 +1260,10 @@ class BookRepository @Inject constructor(
             backup?.chapterCustomTitles?.forEach { (chapterId, title) ->
                 chapterDao.updateCustomTitle(chapterId, title)
             }
+            if (!coverStillFromSync && backup?.coverPath != book.coverPath) backup?.coverPath else null
+        }
+        if (orphanedBackupCover != null) {
+            deleteLocalCoverIfOwned(orphanedBackupCover)
         }
     }
 
@@ -1355,9 +1437,17 @@ class BookRepository @Inject constructor(
     private fun isManualCover(coverPath: String?): Boolean =
         coverPath?.let { java.io.File(it).name.startsWith("manual_cover_") } == true
 
+    private suspend fun countBookmarksForChaptersChunked(chapterIds: Collection<Long>): Int {
+        if (chapterIds.isEmpty()) return 0
+        return chapterIds.distinct().chunked(SQLITE_BIND_CHUNK_SIZE).sumOf { chunk ->
+            bookmarkDao.countForChapters(chunk)
+        }
+    }
+
     private companion object {
         const val MAX_MANUAL_COVER_BYTES = 15L * 1024L * 1024L
         const val MAX_SKIP_OFFSET_MS = 300_000L
+        const val SQLITE_BIND_CHUNK_SIZE = 500
     }
 }
 

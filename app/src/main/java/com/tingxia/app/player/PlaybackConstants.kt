@@ -1,13 +1,29 @@
 package com.tingxia.app.player
 
+import kotlin.math.round
+
 object PlaybackSpeeds {
+    const val MIN = 0.50f
+    const val MAX = 3.00f
+    const val STEP = 0.05f
+
     val ALL = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
 
+    fun normalize(speed: Float): Float {
+        if (!speed.isFinite()) return 1.0f
+        val clamped = speed.coerceIn(MIN, MAX)
+        val steps = round((clamped - MIN) / STEP).toInt()
+        val snapped = MIN + steps * STEP
+        return (round(snapped * 100f) / 100f).coerceIn(MIN, MAX)
+    }
+
     fun label(speed: Float): String {
-        return if (speed == speed.toInt().toFloat()) {
-            "${speed.toInt()}x"
-        } else {
-            "${speed}x"
+        val safe = if (speed.isFinite()) speed.coerceIn(MIN, MAX) else 1.0f
+        val hundredths = round(safe * 100f).toInt()
+        return when {
+            hundredths % 100 == 0 -> "${hundredths / 100}x"
+            hundredths % 10 == 0 -> "${hundredths / 100}.${(hundredths % 100) / 10}x"
+            else -> "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')}x"
         }
     }
 }

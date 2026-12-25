@@ -1,7 +1,9 @@
 package com.tingxia.app.ximalaya
 
+import androidx.media3.common.util.UnstableApi
 import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
 import com.tingxia.app.data.repo.ChapterTextRepository
+import com.tingxia.app.player.XimalayaBookDataSource
 import io.github.marckuku.listentime.core.account.AccountRecord
 import io.github.marckuku.listentime.core.account.AccountSnapshot
 import io.github.marckuku.listentime.core.account.AccountSnapshotCodec
@@ -14,6 +16,7 @@ import io.github.marckuku.listentime.core.account.UsageStore
 import io.github.marckuku.listentime.core.model.Credentials
 import io.github.marckuku.listentime.core.model.Quota
 import io.github.marckuku.listentime.core.model.XmlyException
+import io.github.marckuku.listentime.core.protocol.LoginFailure
 import io.github.marckuku.listentime.core.protocol.XmlyCrypto
 import io.github.marckuku.listentime.core.protocol.validatePlaybackUrl
 import kotlinx.coroutines.runBlocking
@@ -196,5 +199,136 @@ class XimalayaIntegrationTest {
         assertTrue(XimalayaErrorMapper.messageFor(XmlyException("login_expired")).contains("失效"))
         assertEquals("1 小时 30 分钟", XimalayaErrorMapper.formatQuotaSeconds(5400L, newDevice = false))
         assertEquals("新设备畅听", XimalayaErrorMapper.formatQuotaSeconds(0L, newDevice = true))
+    }
+
+    @Test
+    fun errorMapper_coversAllExtendedProtocolAndLedgerCodes() {
+        assertTrue(XimalayaErrorMapper.messageForCode("invalid_quota").contains("系统时间"))
+        assertTrue(XimalayaErrorMapper.messageFor(LoginFailure("nonce_rejected", upstreamCode = 403)).contains("403"))
+        val extendedCodes = listOf(
+            "invalid_quota",
+            "nonce_rejected",
+            "invalid_device",
+            "closed",
+            "invalid_ledger",
+            "task_mismatch",
+            "invalid_duration",
+            "invalid_speed",
+            "confirmation_required",
+            "confirmation_changed",
+            "invalid_retry",
+            "invalid_encoding",
+            "protocol",
+            "invalid_sort",
+            "invalid_album",
+            "invalid_catalogue",
+            "invalid_introduction",
+            "invalid_similar",
+            "invalid_comments",
+            "invalid_history",
+            "invalid_library",
+            "invalid_discovery",
+            "invalid_browse",
+            "invalid_ranking",
+            "invalid_experience",
+            "invalid_anchor",
+            "invalid_profile",
+            "invalid_transcript",
+            "invalid_skip_recommendation",
+            "repeated_page",
+            "duplicate_page",
+            "history_limit",
+            "history_unconfirmed",
+            "comment_limit",
+        )
+        for (code in extendedCodes) {
+            val mapped = XimalayaErrorMapper.messageForCode(code)
+            assertFalse("Expected explicit mapping for $code, got: $mapped", mapped.startsWith("喜马拉雅操作失败（"))
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test
+    fun ximalayaBookDataSource_normalizesExplicitPort80AndRejectsUntrustedOrPreviewRedirects() {
+        assertEquals(
+            "https://audiopay.cos.tx.xmcdn.com/storages/full.m4a",
+            XimalayaBookDataSource.normalizeXimalayaCdnUrl("http://audiopay.cos.tx.xmcdn.com:80/storages/full.m4a"),
+        )
+        assertEquals(
+            "https://aod.cos.tx.xmcdn.com/storages/track.mp3",
+            XimalayaBookDataSource.validateXimalayaUrl("//aod.cos.tx.xmcdn.com/storages/track.mp3"),
+        )
+
+        var untrustedCode: String? = null
+        try {
+            XimalayaBookDataSource.validateXimalayaUrl("https://evil.example.com/audio.mp3")
+        } catch (e: XmlyException) {
+            untrustedCode = e.code
+        }
+        assertEquals("invalid_media", untrustedCode)
+
+        var previewCode: String? = null
+        try {
+            XimalayaBookDataSource.validateXimalayaUrl("https://aod.cos.tx.xmcdn.com/storages/demo_preview_30.mp3")
+        } catch (e: XmlyException) {
+            previewCode = e.code
+        }
+        assertEquals("preview_only", previewCode)
+    }
+
+    @Test
+    fun credentials_sameDeviceTokenRotationPreservesIdentityButChangesCacheIdentity() {
+        val oldCreds = Credentials("12345678&old_token", "dev-abc-123")
+        val newCreds = Credentials("12345678&new_token", "dev-abc-123")
+        assertEquals(oldCreds.identity, newCreds.identity)
+        assertTrue(oldCreds.cacheIdentity != newCreds.cacheIdentity)
+    }
+
+    @Test
+    fun autoClaimPolicy_beijingMidnightRolloverAndAntiRiskBackoff() {
+        val zone = XimalayaAutoClaimPolicy.BEIJING_ZONE
+        // 2026-12-25 23:59:50 Asia/Shanghai
+        val beforeMidnightMs = java.time.ZonedDateTime.of(2026, 12, 25, 23, 59, 50, 0, zone).toInstant().toEpochMilli()
+        val minWait = XimalayaAutoClaimPolicy.millisUntilNextBeijingMidnightWindow(beforeMidnightMs, jitterFraction = 0.0)
+        val maxWait = XimalayaAutoClaimPolicy.millisUntilNextBeijingMidnightWindow(beforeMidnightMs, jitterFraction = 1.0)
+        assertEquals(18_000L, minWait) // 10s to midnight + 8s minimum offset
+        assertEquals(38_000L, maxWait) // 10s to midnight + 8s + 20s jitter
+
+        // No-growth backoff caps right after Beijing midnight and auto-clears once the new day starts.
+        val recordedDay = XimalayaAutoClaimPolicy.beijingDayKey(beforeMidnightMs)
+        val untilMs = XimalayaAutoClaimPolicy.computeNoGrowthBackoffUntilMs(beforeMidnightMs)
+        assertTrue(XimalayaAutoClaimPolicy.isNoGrowthBackedOff(recordedDay, untilMs, beforeMidnightMs + 5_000L))
+        val afterMidnightMs = java.time.ZonedDateTime.of(2026, 12, 26, 0, 0, 1, 0, zone).toInstant().toEpochMilli()
+        assertFalse(XimalayaAutoClaimPolicy.isNoGrowthBackedOff(recordedDay, untilMs, afterMidnightMs))
+
+        // Idle check skips fresh same-day balance >= 2h, but wakes when < 2h, stale, or after midnight rollover.
+        assertTrue(
+            XimalayaAutoClaimPolicy.shouldSkipIdleCheck(
+                remainingSeconds = 7_200L,
+                checkedAtMs = beforeMidnightMs - 5 * 60_000L,
+                nowMs = beforeMidnightMs,
+            ),
+        )
+        assertFalse(
+            XimalayaAutoClaimPolicy.shouldSkipIdleCheck(
+                remainingSeconds = 7_199L,
+                checkedAtMs = beforeMidnightMs - 5 * 60_000L,
+                nowMs = beforeMidnightMs,
+            ),
+        )
+        assertFalse(
+            XimalayaAutoClaimPolicy.shouldSkipIdleCheck(
+                remainingSeconds = 10_000L,
+                checkedAtMs = beforeMidnightMs,
+                nowMs = afterMidnightMs,
+            ),
+        )
+        assertFalse(
+            XimalayaAutoClaimPolicy.shouldSkipIdleCheck(
+                remainingSeconds = 10_000L,
+                checkedAtMs = beforeMidnightMs - 31 * 60_000L,
+                nowMs = beforeMidnightMs,
+            ),
+        )
     }
 }

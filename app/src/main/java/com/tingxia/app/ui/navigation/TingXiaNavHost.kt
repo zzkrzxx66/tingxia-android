@@ -55,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -203,9 +204,6 @@ fun TingXiaNavHost(
     )
     val activeBookId = bookSummary.first
     val isBookPlaying = bookSummary.second
-    val playerError by remember(playerViewModel) {
-        playerViewModel.state.map { it.lastError to it.errorCanSkip }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null to false)
     val downloadMessage by playerViewModel.downloadMessage.collectAsStateWithLifecycle()
     val toast by playerViewModel.toast.collectAsStateWithLifecycle()
     val musicSummary by remember(musicViewModel) {
@@ -215,9 +213,6 @@ fun TingXiaNavHost(
     )
     val hasMusicMedia = musicSummary.first
     val isMusicPlaying = musicSummary.second
-    val musicError by remember(musicViewModel) {
-        musicViewModel.playback.map { it.error }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
     val musicMessage by musicViewModel.message.collectAsStateWithLifecycle()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
@@ -254,11 +249,11 @@ fun TingXiaNavHost(
 
     val miniMode: ActiveAudioKind? = when {
         currentRoute == Routes.PLAYER || currentRoute == Routes.MUSIC_PLAYER -> null
-        // Smart deduplication: on 听书 shelf when actively showing the same audiobook in the top spotlight
-        currentRoute == Routes.BOOKS && !isMusicPlaying && activeBookId != null -> null
         // Actively playing audio always stays one tap away across all screens.
         isMusicPlaying -> ActiveAudioKind.MUSIC
         isBookPlaying -> ActiveAudioKind.BOOKS
+        // Smart deduplication when paused on 听书 shelf (top spotlight already represents the paused book).
+        currentRoute == Routes.BOOKS && activeBookId != null -> null
         // When paused, keep Books and Music clean and non-intrusive.
         inBooksContext -> if (activeBookId != null) ActiveAudioKind.BOOKS else null
         inMusicContext -> if (hasMusicMedia) ActiveAudioKind.MUSIC else null
@@ -276,7 +271,7 @@ fun TingXiaNavHost(
         if (currentRoute != Routes.DOWNLOADS) {
             downloadMessage?.let {
                 snackbar.showSnackbar(it)
-                playerViewModel.downloadMessage.value = null
+                playerViewModel.downloadMessage.compareAndSet(it, null)
             }
         }
     }
@@ -337,8 +332,20 @@ fun TingXiaNavHost(
 
     val playBookAction: (Long) -> Unit = { id ->
         val current = playerViewModel.state.value
-        if (current.bookId == id && current.isPlaying) {
-            playerViewModel.togglePlayPause()
+        val loadedAndHealthy = current.bookId == id &&
+            current.chapterId != null &&
+            current.lastError == null &&
+            !current.needsReauth &&
+            current.isConnected
+        if (loadedAndHealthy) {
+            if (current.isPlaying) {
+                playerViewModel.togglePlayPause()
+            } else {
+                startPlayback {
+                    playerViewModel.togglePlayPause()
+                    navController.navigate(Routes.PLAYER) { launchSingleTop = true }
+                }
+            }
         } else {
             startPlayback {
                 playerViewModel.playBook(id) { ok ->
@@ -390,11 +397,40 @@ fun TingXiaNavHost(
             }
         }
     }
-    LaunchedEffect(musicError) {
-        if (currentRoute != Routes.MUSIC_PLAYER) musicError?.let { snackbar.showSnackbar(it) }
+
+    var musicErrorSeq by remember { mutableLongStateOf(0L) }
+    var handledMusicErrorSeq by remember { mutableLongStateOf(0L) }
+    var latestMusicError by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    LaunchedEffect(musicViewModel) {
+        var prevError: String? = null
+        var prevId: String? = null
+        musicViewModel.playback.collect { st ->
+            val err = st.error
+            if (err != null && (err != prevError || st.currentId != prevId)) {
+                musicErrorSeq++
+                latestMusicError = musicErrorSeq to err
+            } else if (err == null) {
+                latestMusicError = null
+            }
+            prevError = err
+            prevId = st.currentId
+        }
+    }
+    LaunchedEffect(latestMusicError?.first, currentRoute) {
+        val event = latestMusicError ?: return@LaunchedEffect
+        if (currentRoute == Routes.MUSIC_PLAYER) {
+            handledMusicErrorSeq = event.first
+            return@LaunchedEffect
+        }
+        if (event.first <= handledMusicErrorSeq) return@LaunchedEffect
+        handledMusicErrorSeq = event.first
+        snackbar.showSnackbar(event.second)
     }
     LaunchedEffect(musicMessage) {
-        musicMessage?.let { snackbar.showSnackbar(it); musicViewModel.message.value = null }
+        musicMessage?.let {
+            snackbar.showSnackbar(it)
+            musicViewModel.message.compareAndSet(it, null)
+        }
     }
 
     DisposableEffect(Unit) {
@@ -402,30 +438,52 @@ fun TingXiaNavHost(
         onDispose { /* keep session alive for background play */ }
     }
 
-    LaunchedEffect(playerError.first) {
-        playerError.first?.let {
-            val result = snackbar.showSnackbar(
-                message = it,
-                actionLabel = if (playerError.second) skipChapterLabel else null,
-            )
-            playerViewModel.clearError()
-            if (result == SnackbarResult.ActionPerformed) playerViewModel.nextChapter()
+    var playerErrorSeq by remember { mutableLongStateOf(0L) }
+    var handledPlayerErrorSeq by remember { mutableLongStateOf(0L) }
+    var latestPlayerError by remember { mutableStateOf<Triple<Long, String, Boolean>?>(null) }
+    LaunchedEffect(playerViewModel) {
+        var prevError: String? = null
+        var prevChapterId: Long? = null
+        playerViewModel.state.collect { st ->
+            val err = st.lastError
+            if (err != null && (err != prevError || st.chapterId != prevChapterId)) {
+                playerErrorSeq++
+                latestPlayerError = Triple(playerErrorSeq, err, st.errorCanSkip)
+            } else if (err == null) {
+                latestPlayerError = null
+            }
+            prevError = err
+            prevChapterId = st.chapterId
         }
+    }
+    LaunchedEffect(latestPlayerError?.first, currentRoute) {
+        val event = latestPlayerError ?: return@LaunchedEffect
+        if (currentRoute == Routes.PLAYER) {
+            handledPlayerErrorSeq = event.first
+            return@LaunchedEffect
+        }
+        if (event.first <= handledPlayerErrorSeq) return@LaunchedEffect
+        handledPlayerErrorSeq = event.first
+        val result = snackbar.showSnackbar(
+            message = event.second,
+            actionLabel = if (event.third) skipChapterLabel else null,
+        )
+        if (result == SnackbarResult.ActionPerformed) playerViewModel.nextChapter()
     }
     LaunchedEffect(toast) {
         toast?.let {
             snackbar.showSnackbar(it)
-            playerViewModel.clearToast()
+            playerViewModel.clearToast(it)
         }
     }
 
     val density = LocalDensity.current
     val animationsEnabled = rememberAnimationsEnabled()
-    var dockHeight by remember { mutableStateOf(0.dp) }
+    var measuredMiniHeight by remember { mutableStateOf(0.dp) }
+    var measuredBottomBarHeight by remember { mutableStateOf(0.dp) }
     val showDock = showMini || atTopLevel
-    LaunchedEffect(showDock) {
-        if (!showDock) dockHeight = 0.dp
-    }
+    val dockHeight = (if (showMini) measuredMiniHeight else 0.dp) +
+        (if (atTopLevel) measuredBottomBarHeight else 0.dp)
     // Top-level tabs and Settings read LocalDockHeight directly so content scrolls cleanly
     // behind the floating Liquid Glass dock; other secondary routes keep safe inset clearance.
     val fullBleedBehindDock = atTopLevel ||
@@ -699,8 +757,19 @@ fun TingXiaNavHost(
                                 }
                             },
                             onContinue = {
-                                if (bookPlayback.first == bookId && bookPlayback.second) {
+                                val current = playerViewModel.state.value
+                                val loadedAndHealthy = current.bookId == bookId &&
+                                    current.chapterId != null &&
+                                    current.lastError == null &&
+                                    !current.needsReauth &&
+                                    current.isConnected
+                                if (loadedAndHealthy && current.isPlaying) {
                                     navController.navigate(Routes.PLAYER) { launchSingleTop = true }
+                                } else if (loadedAndHealthy) {
+                                    startPlayback {
+                                        playerViewModel.togglePlayPause()
+                                        navController.navigate(Routes.PLAYER) { launchSingleTop = true }
+                                    }
                                 } else {
                                     startPlayback {
                                         playerViewModel.playBook(bookId) { ok ->
@@ -735,119 +804,23 @@ fun TingXiaNavHost(
                             slideOutVertically(tween(240)) { it } + fadeOut(tween(180))
                         },
                     ) {
-                        val playerState by playerViewModel.state.collectAsStateWithLifecycle()
-                        val globalDefaultSpeed by playerViewModel.globalDefaultSpeed.collectAsStateWithLifecycle()
-                        val readingFontSize by playerViewModel.readingFontSize.collectAsStateWithLifecycle()
-                        val remainingBookMs by playerViewModel.remainingBookMs.collectAsStateWithLifecycle()
-                        val chapterPicker by playerViewModel.picker.collectAsStateWithLifecycle()
-                        val cachingIds by playerViewModel.cachingChapterIds.collectAsStateWithLifecycle()
-                        val textAvailable by playerViewModel.textAvailable.collectAsStateWithLifecycle()
-                        val playerChapterText by playerViewModel.chapterText.collectAsStateWithLifecycle()
-                        val isXimalayaBook by playerViewModel.isXimalayaBook.collectAsStateWithLifecycle()
-                        val ximalayaFavorited by playerViewModel.ximalayaTrackFavorited.collectAsStateWithLifecycle()
-                        val ximalayaComments by playerViewModel.ximalayaComments.collectAsStateWithLifecycle()
-                        val bookmarks by playerViewModel.bookmarks.collectAsStateWithLifecycle()
-                        val undoSeekPoint by playerViewModel.undoSeekPoint.collectAsStateWithLifecycle()
-                        val skipSilenceEnabled by playerViewModel.skipSilenceEnabled.collectAsStateWithLifecycle()
-                        val seekBackwardSeconds by playerViewModel.seekBackwardSeconds.collectAsStateWithLifecycle()
-                        val seekForwardSeconds by playerViewModel.seekForwardSeconds.collectAsStateWithLifecycle()
-                        val bookAudioEnhanceMode by playerViewModel.bookAudioEnhanceMode.collectAsStateWithLifecycle()
-                        val sleepFadeOutEnabled by playerViewModel.sleepFadeOutEnabled.collectAsStateWithLifecycle()
-                        val sleepShakeToExtend by playerViewModel.sleepShakeToExtend.collectAsStateWithLifecycle()
-                        val bookPlayerState = if (
-                            playerState.sleepMode == SleepTimerMode.EndOfChapter &&
-                            playerState.sleepScope != SleepTimerScope.BOOKS
-                        ) {
-                            playerState.copy(sleepMode = SleepTimerMode.Off, sleepRemainingMs = null)
-                        } else {
-                            playerState
-                        }
                         TxDarkStageTheme {
-                        FullPlayerScreen(
-                            state = bookPlayerState,
-                            onBack = { navController.popBackStack() },
-                            onToggle = { playerViewModel.togglePlayPause() },
-                            onSeek = { playerViewModel.seekTo(it) },
-                            onSeekBy = { playerViewModel.seekBy(it) },
-                            onPrev = { playerViewModel.previousChapter() },
-                            onNext = { playerViewModel.nextChapter() },
-                            onSpeed = { speed, forBook -> playerViewModel.setSpeed(speed, forBook) },
-                            globalDefaultSpeed = globalDefaultSpeed,
-                            readingFontSize = readingFontSize,
-                            onReadingFontSize = playerViewModel::setReadingFontSize,
-                            remainingBookMs = remainingBookMs,
-                            onSeekChapterPosition = playerViewModel::seekChapterPosition,
-                            onUseGlobalSpeed = { playerViewModel.useGlobalSpeed() },
-                            onSleep = { playerViewModel.setSleepMinutes(it, SleepTimerScope.BOOKS) },
-                            onSleepEndOfChapter = { playerViewModel.setSleepEndOfChapter(SleepTimerScope.BOOKS) },
-                            onExtendSleep = { playerViewModel.extendSleep() },
-                            onAddBookmark = { playerViewModel.addBookmark() },
-                            onSaveSkipOffsets = { intro, outro ->
-                                playerViewModel.setSkipOffsets(intro, outro)
-                            },
-                            onOpenChapters = { playerViewModel.openChapterPicker() },
-                            textAvailable = textAvailable,
-                            timeline = playerChapterText.timeline,
-                            timelineLoading = playerChapterText.loading,
-                            timelineError = playerChapterText.error,
-                            onEnsureTimeline = { playerViewModel.ensureChapterText() },
-                            onRetryTimeline = { playerViewModel.openChapterText() },
-                            isXimalayaBook = isXimalayaBook,
-                            ximalayaFavorited = ximalayaFavorited,
-                            onToggleXimalayaFavorite = { playerViewModel.toggleXimalayaTrackFavorite() },
-                            onOpenXimalayaComments = { playerViewModel.openXimalayaComments() },
-                            onApplyRecommendedSkip = { playerViewModel.applyXimalayaRecommendedSkip() },
-                            bookmarks = bookmarks,
-                            undoSeekPoint = undoSeekPoint,
-                            skipSilenceEnabled = skipSilenceEnabled,
-                            seekBackwardSeconds = seekBackwardSeconds,
-                            seekForwardSeconds = seekForwardSeconds,
-                            bookAudioEnhanceMode = bookAudioEnhanceMode,
-                            sleepFadeOutEnabled = sleepFadeOutEnabled,
-                            sleepShakeToExtend = sleepShakeToExtend,
-                            onAddBookmarkWithNote = playerViewModel::addBookmarkWithNote,
-                            onUpdateBookmarkNote = playerViewModel::updateBookmarkNote,
-                            onDeleteBookmark = playerViewModel::deleteBookmark,
-                            onJumpToBookmark = playerViewModel::jumpToBookmark,
-                            onUndoSeek = playerViewModel::undoSeek,
-                            onDismissUndoSeek = playerViewModel::dismissUndoSeek,
-                            onToggleSkipSilence = playerViewModel::setSkipSilenceEnabled,
-                            onBookAudioEnhanceMode = playerViewModel::setBookAudioEnhanceMode,
-                        )
-                        XimalayaCommentsSheet(
-                            state = ximalayaComments,
-                            onDismiss = { playerViewModel.closeXimalayaComments() },
-                            onRetry = { playerViewModel.openXimalayaComments() },
-                            onLoadMore = { playerViewModel.loadMoreXimalayaComments() },
-                            onPostComment = { playerViewModel.postXimalayaComment(it) },
-                            onToggleLike = { playerViewModel.toggleXimalayaCommentLike(it) },
-                            onDeleteComment = { playerViewModel.deleteXimalayaComment(it) },
-                        )
-                        ChapterPickerSheet(
-                            state = chapterPicker,
-                            currentChapterId = playerState.chapterId,
-                            currentProgressFraction = playerState.durationMs
-                                .takeIf { it > 0L }
-                                ?.let { playerState.positionMs.toFloat() / it.toFloat() },
-                            currentIsPlaying = playerState.isPlaying,
-                            currentIsLoading = playerState.isPreparing || playerState.isBuffering,
-                            cachingChapterIds = cachingIds,
-                            onDismiss = { playerViewModel.closeChapterPicker() },
-                            onQueryChange = { playerViewModel.setPickerQuery(it) },
-                            onToggleSearch = { playerViewModel.togglePickerSearch() },
-                            onToggleOrder = { playerViewModel.togglePickerOrder() },
-                            onFilterChange = { playerViewModel.setPickerFilter(it) },
-                            onPlayChapter = { playerViewModel.playChapter(it) },
-                            onStartSelection = { playerViewModel.startSelection(it) },
-                            onToggleSelection = { playerViewModel.toggleSelection(it) },
-                            onClearSelection = { playerViewModel.clearSelection() },
-                            onSelectAllVisible = { playerViewModel.selectAllVisible(it) },
-                            onCacheSelection = { playerViewModel.cacheSelection() },
-                            onClearCacheSelection = { playerViewModel.clearCacheForSelection() },
-                            onMarkSelection = { playerViewModel.markSelection(it) },
-                            onCacheChapter = { playerViewModel.cacheChapter(it) },
-                            onClearChapterCache = { playerViewModel.clearChapterCache(it) },
-                        )
+                            FullPlayerRoute(
+                                playerViewModel = playerViewModel,
+                                onBack = { navController.popBackStack() },
+                                onOpenBookDetail = { bookId ->
+                                    val prev = navController.previousBackStackEntry
+                                    if (prev?.destination?.route == Routes.BOOK &&
+                                        prev.arguments?.getLong("bookId") == bookId
+                                    ) {
+                                        navController.popBackStack()
+                                    } else {
+                                        navController.navigate(Routes.book(bookId)) { launchSingleTop = true }
+                                    }
+                                },
+                            )
+                            PlayerCommentsOverlay(playerViewModel = playerViewModel)
+                            PlayerChapterPickerOverlay(playerViewModel = playerViewModel)
                         }
                     }
                     composable(
@@ -907,8 +880,7 @@ fun TingXiaNavHost(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { dockHeight = with(density) { it.height.toDp() } },
+                    .fillMaxWidth(),
             ) {
                 AnimatedVisibility(
                     visible = showMini,
@@ -920,7 +892,14 @@ fun TingXiaNavHost(
                     } else ExitTransition.None,
                 ) {
                     Box(
-                        modifier = if (!atTopLevel) Modifier.navigationBarsPadding() else Modifier,
+                        modifier = Modifier
+                            .onSizeChanged { size ->
+                                val h = with(density) { size.height.toDp() }
+                                if (h > 0.dp && h != measuredMiniHeight) {
+                                    measuredMiniHeight = h
+                                }
+                            }
+                            .then(if (!atTopLevel) Modifier.navigationBarsPadding() else Modifier),
                     ) {
                         MiniPlayerDock(
                             miniMode = miniMode,
@@ -935,10 +914,147 @@ fun TingXiaNavHost(
                     currentRoute = currentRoute ?: initialTab,
                     onSelect = navigateTab,
                     visible = atTopLevel,
+                    onMeasuredHeight = { h ->
+                        if (h > 0.dp && h != measuredBottomBarHeight) {
+                            measuredBottomBarHeight = h
+                        }
+                    },
                 )
             }
         }
     }
+}
+
+@Composable
+private fun FullPlayerRoute(
+    playerViewModel: PlayerViewModel,
+    onBack: () -> Unit,
+    onOpenBookDetail: (Long) -> Unit,
+) {
+    val playerState by playerViewModel.state.collectAsStateWithLifecycle()
+    val globalDefaultSpeed by playerViewModel.globalDefaultSpeed.collectAsStateWithLifecycle()
+    val readingFontSize by playerViewModel.readingFontSize.collectAsStateWithLifecycle()
+    val remainingBookMs by playerViewModel.remainingBookMs.collectAsStateWithLifecycle()
+    val textAvailable by playerViewModel.textAvailable.collectAsStateWithLifecycle()
+    val playerChapterText by playerViewModel.chapterText.collectAsStateWithLifecycle()
+    val isXimalayaBook by playerViewModel.isXimalayaBook.collectAsStateWithLifecycle()
+    val ximalayaFavorited by playerViewModel.ximalayaTrackFavorited.collectAsStateWithLifecycle()
+    val bookmarks by playerViewModel.bookmarks.collectAsStateWithLifecycle()
+    val undoSeekPoint by playerViewModel.undoSeekPoint.collectAsStateWithLifecycle()
+    val skipSilenceEnabled by playerViewModel.skipSilenceEnabled.collectAsStateWithLifecycle()
+    val seekBackwardSeconds by playerViewModel.seekBackwardSeconds.collectAsStateWithLifecycle()
+    val seekForwardSeconds by playerViewModel.seekForwardSeconds.collectAsStateWithLifecycle()
+    val bookAudioEnhanceMode by playerViewModel.bookAudioEnhanceMode.collectAsStateWithLifecycle()
+    val sleepFadeOutEnabled by playerViewModel.sleepFadeOutEnabled.collectAsStateWithLifecycle()
+    val sleepShakeToExtend by playerViewModel.sleepShakeToExtend.collectAsStateWithLifecycle()
+    val bookPlayerState = if (
+        playerState.sleepMode == SleepTimerMode.EndOfChapter &&
+        playerState.sleepScope != SleepTimerScope.BOOKS
+    ) {
+        playerState.copy(sleepMode = SleepTimerMode.Off, sleepRemainingMs = null)
+    } else {
+        playerState
+    }
+    val activeBookId = bookPlayerState.bookId
+    FullPlayerScreen(
+        state = bookPlayerState,
+        onBack = onBack,
+        onToggle = { playerViewModel.togglePlayPause() },
+        onSeek = { playerViewModel.seekTo(it) },
+        onSeekBy = { playerViewModel.seekBy(it) },
+        onPrev = { playerViewModel.previousChapter() },
+        onNext = { playerViewModel.nextChapter() },
+        onSpeed = { speed, forBook -> playerViewModel.setSpeed(speed, forBook) },
+        globalDefaultSpeed = globalDefaultSpeed,
+        readingFontSize = readingFontSize,
+        onReadingFontSize = playerViewModel::setReadingFontSize,
+        remainingBookMs = remainingBookMs,
+        onSeekChapterPosition = playerViewModel::seekChapterPosition,
+        onUseGlobalSpeed = { playerViewModel.useGlobalSpeed() },
+        onSleep = { playerViewModel.setSleepMinutes(it, SleepTimerScope.BOOKS) },
+        onSleepEndOfChapter = { playerViewModel.setSleepEndOfChapter(SleepTimerScope.BOOKS) },
+        onExtendSleep = { playerViewModel.extendSleep() },
+        onAddBookmark = { playerViewModel.addBookmark() },
+        onSaveSkipOffsets = { intro, outro ->
+            playerViewModel.setSkipOffsets(intro, outro)
+        },
+        onOpenChapters = { playerViewModel.openChapterPicker() },
+        textAvailable = textAvailable,
+        timeline = playerChapterText.timeline,
+        timelineLoading = playerChapterText.loading,
+        timelineError = playerChapterText.error,
+        onEnsureTimeline = { playerViewModel.ensureChapterText() },
+        onRetryTimeline = { playerViewModel.openChapterText() },
+        isXimalayaBook = isXimalayaBook,
+        ximalayaFavorited = ximalayaFavorited,
+        onToggleXimalayaFavorite = { playerViewModel.toggleXimalayaTrackFavorite() },
+        onOpenXimalayaComments = { playerViewModel.openXimalayaComments() },
+        onApplyRecommendedSkip = { playerViewModel.applyXimalayaRecommendedSkip() },
+        bookmarks = bookmarks,
+        undoSeekPoint = undoSeekPoint,
+        skipSilenceEnabled = skipSilenceEnabled,
+        seekBackwardSeconds = seekBackwardSeconds,
+        seekForwardSeconds = seekForwardSeconds,
+        bookAudioEnhanceMode = bookAudioEnhanceMode,
+        sleepFadeOutEnabled = sleepFadeOutEnabled,
+        sleepShakeToExtend = sleepShakeToExtend,
+        onAddBookmarkWithNote = playerViewModel::addBookmarkWithNote,
+        onUpdateBookmarkNote = playerViewModel::updateBookmarkNote,
+        onDeleteBookmark = playerViewModel::deleteBookmark,
+        onJumpToBookmark = playerViewModel::jumpToBookmark,
+        onUndoSeek = playerViewModel::undoSeek,
+        onDismissUndoSeek = playerViewModel::dismissUndoSeek,
+        onToggleSkipSilence = playerViewModel::setSkipSilenceEnabled,
+        onBookAudioEnhanceMode = playerViewModel::setBookAudioEnhanceMode,
+        onRetry = { playerViewModel.retryPlayback() },
+        onOpenBookDetail = activeBookId?.let { id -> { onOpenBookDetail(id) } },
+    )
+}
+
+@Composable
+private fun PlayerCommentsOverlay(playerViewModel: PlayerViewModel) {
+    val ximalayaComments by playerViewModel.ximalayaComments.collectAsStateWithLifecycle()
+    XimalayaCommentsSheet(
+        state = ximalayaComments,
+        onDismiss = { playerViewModel.closeXimalayaComments() },
+        onRetry = { playerViewModel.openXimalayaComments() },
+        onLoadMore = { playerViewModel.loadMoreXimalayaComments() },
+        onPostComment = { playerViewModel.postXimalayaComment(it) },
+        onToggleLike = { playerViewModel.toggleXimalayaCommentLike(it) },
+        onDeleteComment = { playerViewModel.deleteXimalayaComment(it) },
+        onClearActionError = { playerViewModel.clearXimalayaCommentActionError() },
+    )
+}
+
+@Composable
+private fun PlayerChapterPickerOverlay(playerViewModel: PlayerViewModel) {
+    val chapterPicker by playerViewModel.picker.collectAsStateWithLifecycle()
+    if (!chapterPicker.visible) return
+    val cachingIds by playerViewModel.cachingChapterIds.collectAsStateWithLifecycle()
+    val playback by playerViewModel.pickerPlaybackSnapshot.collectAsStateWithLifecycle()
+    ChapterPickerSheet(
+        state = chapterPicker,
+        currentChapterId = playback.chapterId,
+        currentProgressFraction = playback.progressFraction,
+        currentIsPlaying = playback.isPlaying,
+        currentIsLoading = playback.isLoading,
+        cachingChapterIds = cachingIds,
+        onDismiss = { playerViewModel.closeChapterPicker() },
+        onQueryChange = { playerViewModel.setPickerQuery(it) },
+        onToggleSearch = { playerViewModel.togglePickerSearch() },
+        onToggleOrder = { playerViewModel.togglePickerOrder() },
+        onFilterChange = { playerViewModel.setPickerFilter(it) },
+        onPlayChapter = { playerViewModel.playChapter(it) },
+        onStartSelection = { playerViewModel.startSelection(it) },
+        onToggleSelection = { playerViewModel.toggleSelection(it) },
+        onClearSelection = { playerViewModel.clearSelection() },
+        onSelectAllVisible = { playerViewModel.selectAllVisible(it) },
+        onCacheSelection = { playerViewModel.cacheSelection() },
+        onClearCacheSelection = { playerViewModel.clearCacheForSelection() },
+        onMarkSelection = { playerViewModel.markSelection(it) },
+        onCacheChapter = { playerViewModel.cacheChapter(it) },
+        onClearChapterCache = { playerViewModel.clearChapterCache(it) },
+    )
 }
 
 /**
@@ -968,13 +1084,14 @@ private fun MiniPlayerDock(
             )
         }
         ActiveAudioKind.BOOKS -> {
-            val playerState by playerViewModel.state.collectAsStateWithLifecycle()
             MiniPlayerBar(
-                state = playerState,
+                metaFlow = playerViewModel.miniBookMeta,
+                stateFlow = playerViewModel.state,
                 onToggle = { playerViewModel.togglePlayPause() },
                 onOpen = onOpenBookPlayer,
                 onNext = { playerViewModel.nextChapter() },
                 onPrevious = { playerViewModel.previousChapter() },
+                onRetry = { playerViewModel.retryPlayback() },
             )
         }
         null -> Unit
@@ -997,7 +1114,9 @@ private fun MainBottomBar(
     currentRoute: String,
     onSelect: (String) -> Unit,
     visible: Boolean,
+    onMeasuredHeight: (androidx.compose.ui.unit.Dp) -> Unit = {},
 ) {
+    val density = LocalDensity.current
     val tabs = remember {
         listOf(
             MainNavTab(Routes.BOOKS, "听书", AppIcons.Headphones, AppIcons.HeadphonesFilled),
@@ -1034,6 +1153,9 @@ private fun MainBottomBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .onSizeChanged { size ->
+                    onMeasuredHeight(with(density) { size.height.toDp() })
+                }
                 .navigationBarsPadding()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 10.dp),

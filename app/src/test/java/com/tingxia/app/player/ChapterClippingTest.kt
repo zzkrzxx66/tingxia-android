@@ -146,4 +146,38 @@ class ChapterClippingTest {
         assertEquals(40_000L, absolute)
         assertEquals(10_000L, absoluteToClipRelative(absolute, newClip, 60_000L))
     }
+
+    @Test
+    fun introOnlyWithoutOutroOrWindowEnd_keepsEndOpen() {
+        val clip = chapterClip(durationMs = 180_000L, skipIntroMs = 12_000L, skipOutroMs = 0L)
+
+        assertEquals(12_000L, clip.startMs)
+        assertNull("Intro-only clip must not truncate VBR or underestimated remote chapters", clip.endMs)
+        assertNull(clip.playableDurationMs)
+    }
+
+    @Test
+    fun embeddedOpenEndWindow_usesRelativeDurationFromWindowStart() {
+        // Last m4b chapter starting at 120s with 60s relative duration and no explicit clipEndMs.
+        val withOutro = chapterClip(
+            durationMs = 60_000L,
+            skipIntroMs = 5_000L,
+            skipOutroMs = 10_000L,
+            clipStartMs = 120_000L,
+            clipEndMs = null,
+        )
+        assertEquals(125_000L, withOutro.startMs)
+        assertEquals(170_000L, withOutro.endMs)
+        assertEquals(45_000L, withOutro.playableDurationMs)
+
+        val introOnly = chapterClip(
+            durationMs = 60_000L,
+            skipIntroMs = 5_000L,
+            skipOutroMs = 0L,
+            clipStartMs = 120_000L,
+            clipEndMs = null,
+        )
+        assertEquals(125_000L, introOnly.startMs)
+        assertNull(introOnly.endMs)
+    }
 }

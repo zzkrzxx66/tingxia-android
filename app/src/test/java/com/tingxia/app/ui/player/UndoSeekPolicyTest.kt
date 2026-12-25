@@ -119,4 +119,53 @@ class UndoSeekPolicyTest {
         assertEquals(120, SeekOffsets.clampSeconds(121))
         assertEquals(120, SeekOffsets.clampSeconds(600))
     }
+
+    @Test
+    fun resolvePreviousChapterUndo_alignsWithActualChapterSwitchOrRestart() {
+        assertEquals(
+            PreviousChapterUndoKind.NONE,
+            resolvePreviousChapterUndo(
+                hasChapter = false,
+                chapterIndex = 3,
+                beforePositionMs = 20_000L,
+                didSwitchChapter = true,
+            ),
+        )
+        assertEquals(
+            PreviousChapterUndoKind.PREVIOUS_CHAPTER,
+            resolvePreviousChapterUndo(
+                hasChapter = true,
+                chapterIndex = 2,
+                beforePositionMs = 1_500L,
+                didSwitchChapter = true,
+            ),
+        )
+        assertEquals(
+            PreviousChapterUndoKind.NONE,
+            resolvePreviousChapterUndo(
+                hasChapter = true,
+                chapterIndex = 0,
+                beforePositionMs = 1_500L,
+                didSwitchChapter = true,
+            ),
+        )
+        assertEquals(
+            PreviousChapterUndoKind.NONE,
+            resolvePreviousChapterUndo(
+                hasChapter = true,
+                chapterIndex = 2,
+                beforePositionMs = 2_900L,
+                didSwitchChapter = false,
+            ),
+        )
+        assertEquals(
+            PreviousChapterUndoKind.RESTART_CHAPTER,
+            resolvePreviousChapterUndo(
+                hasChapter = true,
+                chapterIndex = 2,
+                beforePositionMs = 12_000L,
+                didSwitchChapter = false,
+            ),
+        )
+    }
 }

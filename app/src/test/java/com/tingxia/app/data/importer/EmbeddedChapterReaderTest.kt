@@ -172,6 +172,166 @@ class EmbeddedChapterReaderTest {
         assertNull(parseBytes(singleMoov))
     }
 
+    @Test
+    fun parsesNeroChplV1_withFourByteReservedAndFourByteCountAtOffset12() {
+        val mvhd = box("mvhd", mvhdV0(timescale = 1_000, duration = 180_000))
+        val chpl = box(
+            "chpl",
+            chplV1FourByteReservedAndCount(
+                listOf(
+                    0L to "序章",
+                    45_000L to "第一章",
+                    110_000L to "第二章",
+                ),
+            ),
+        )
+        val moov = box("moov", concat(mvhd, box("udta", chpl)))
+        val chapters = parseBytes(moov)
+        assertNotNull(chapters)
+        assertEquals(3, chapters!!.size)
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("序章", 0L, 45_000L), chapters[0])
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("第一章", 45_000L, 110_000L), chapters[1])
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("第二章", 110_000L, 180_000L), chapters[2])
+    }
+
+    @Test
+    fun parsesNeroChplV1_withNonZeroReservedAndOneByteCountAtOffset8() {
+        val mvhd = box("mvhd", mvhdV0(timescale = 1_000, duration = 120_000))
+        val chpl = box(
+            "chpl",
+            chplV1NonZeroReservedOneByteCount(
+                listOf(
+                    0L to "Ch 1",
+                    60_000L to "Ch 2",
+                ),
+            ),
+        )
+        val moov = box("moov", concat(mvhd, box("udta", chpl)))
+        val chapters = parseBytes(moov)
+        assertNotNull(chapters)
+        assertEquals(2, chapters!!.size)
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("Ch 1", 0L, 60_000L), chapters[0])
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("Ch 2", 60_000L, 120_000L), chapters[1])
+    }
+
+    @Test
+    fun parsesQuickTimeChapterTrack_withPositiveElstStartTrimSkipsAndClampsBoundaries() {
+        val sample1 = qtTextSampleUtf8("Trimmed Intro")
+        val sample2 = qtTextSampleUtf8("Straddling Ch1")
+        val sample3 = qtTextSampleUtf8("Normal Ch2")
+
+        val ftyp = box("ftyp", "M4B \u0000\u0000\u0000\u0000M4B ".toByteArray(Charsets.US_ASCII))
+        val mdat = box("mdat", concat(sample1, sample2, sample3))
+        val baseOffset = ftyp.size + 8
+        val sampleOffsets = listOf(
+            baseOffset,
+            baseOffset + sample1.size,
+            baseOffset + sample1.size + sample2.size,
+        )
+        val audioTrak = box(
+            "trak",
+            concat(
+                box("tkhd", tkhdV0(trackId = 1)),
+                box("tref", box("chap", uint32Bytes(2))),
+            ),
+        )
+        val chapterStbl = box(
+            "stbl",
+            concat(
+                // Raw media timeline: [0, 10s), [10s, 40s), [40s, 80s)
+                box("stts", sttsBox(listOf(10_000, 30_000, 40_000))),
+                box("stsc", stscBox(listOf(1 to 1))),
+                box("stsz", stszBox(listOf(sample1.size, sample2.size, sample3.size))),
+                box("stco", stcoBox(sampleOffsets)),
+            ),
+        )
+        // Positive media_time = 15_000ms trims first 15s:
+        // sample1 [-15s, -5s) -> skipped; sample2 [-5s, 25s) -> clamped [0, 25s); sample3 [25s, 65s)
+        val edts = box("edts", box("elst", elstV0(listOf(65_000 to 15_000))))
+        val chapterTrak = box(
+            "trak",
+            concat(
+                box("tkhd", tkhdV0(trackId = 2)),
+                edts,
+                box(
+                    "mdia",
+                    concat(
+                        box("mdhd", mdhdV0(timescale = 1_000, duration = 80_000)),
+                        box("hdlr", hdlrBox("text")),
+                        box("minf", chapterStbl),
+                    ),
+                ),
+            ),
+        )
+        val moov = box("moov", concat(box("mvhd", mvhdV0(1_000, 65_000)), audioTrak, chapterTrak))
+
+        val chapters = parseBytes(concat(ftyp, mdat, moov))
+        assertNotNull(chapters)
+        assertEquals(2, chapters!!.size)
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("Straddling Ch1", 0L, 25_000L), chapters[0])
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("Normal Ch2", 25_000L, 65_000L), chapters[1])
+    }
+
+    @Test
+    fun parsesQuickTimeChapterTrack_withElstEmptyDelayAndPositiveStartTrimDropsPhantomChapter() {
+        val sample1 = qtTextSampleUtf8("Trimmed Before MediaStart")
+        val sample2 = qtTextSampleUtf8("Straddling MediaStart")
+        val sample3 = qtTextSampleUtf8("After MediaStart")
+
+        val ftyp = box("ftyp", "M4B \u0000\u0000\u0000\u0000M4B ".toByteArray(Charsets.US_ASCII))
+        val mdat = box("mdat", concat(sample1, sample2, sample3))
+        val baseOffset = ftyp.size + 8
+        val sampleOffsets = listOf(
+            baseOffset,
+            baseOffset + sample1.size,
+            baseOffset + sample1.size + sample2.size,
+        )
+        val audioTrak = box(
+            "trak",
+            concat(
+                box("tkhd", tkhdV0(trackId = 1)),
+                box("tref", box("chap", uint32Bytes(2))),
+            ),
+        )
+        val chapterStbl = box(
+            "stbl",
+            concat(
+                // Raw media timeline: [0, 12s), [12s, 40s), [40s, 80s)
+                box("stts", sttsBox(listOf(12_000, 28_000, 40_000))),
+                box("stsc", stscBox(listOf(1 to 1))),
+                box("stsz", stszBox(listOf(sample1.size, sample2.size, sample3.size))),
+                box("stco", stcoBox(sampleOffsets)),
+            ),
+        )
+        // 2-entry elst: 10s empty delay (media_time = -1) + positive start trim (media_time = 15s).
+        // sample1 ends at media 12s (< 15s, rawEnd=7s <= emptyDelay=10s) -> MUST be skipped (no phantom chapter).
+        // sample2 [12s, 40s) -> raw [7s, 35s), clamped to [10s, 35s).
+        // sample3 [40s, 80s) -> [35s, 75s).
+        val edts = box("edts", box("elst", elstV0(listOf(10_000 to -1, 65_000 to 15_000))))
+        val chapterTrak = box(
+            "trak",
+            concat(
+                box("tkhd", tkhdV0(trackId = 2)),
+                edts,
+                box(
+                    "mdia",
+                    concat(
+                        box("mdhd", mdhdV0(timescale = 1_000, duration = 80_000)),
+                        box("hdlr", hdlrBox("text")),
+                        box("minf", chapterStbl),
+                    ),
+                ),
+            ),
+        )
+        val moov = box("moov", concat(box("mvhd", mvhdV0(1_000, 75_000)), audioTrak, chapterTrak))
+
+        val chapters = parseBytes(concat(ftyp, mdat, moov))
+        assertNotNull(chapters)
+        assertEquals(2, chapters!!.size)
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("Straddling MediaStart", 10_000L, 35_000L), chapters[0])
+        assertEquals(EmbeddedChapterReader.EmbeddedChapter("After MediaStart", 35_000L, 75_000L), chapters[1])
+    }
+
     private fun parseBytes(bytes: ByteArray): List<EmbeddedChapterReader.EmbeddedChapter>? {
         val file = File.createTempFile("tingxia_m4b_", ".m4b")
         return try {
@@ -228,6 +388,54 @@ class EmbeddedChapterReaderTest {
                 val utf8 = title.toByteArray(Charsets.UTF_8)
                 d.writeByte(utf8.size)
                 d.write(utf8)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun chplV1FourByteReservedAndCount(entries: List<Pair<Long, String>>): ByteArray {
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).use { d ->
+            d.writeByte(1) // version
+            d.writeByte(0); d.writeByte(0); d.writeByte(0) // flags
+            d.writeInt(0) // 4-byte reserved
+            d.writeInt(entries.size) // 4-byte count at offset 8
+            for ((startMs, title) in entries) {
+                d.writeLong(startMs * 10_000L)
+                val utf8 = title.toByteArray(Charsets.UTF_8)
+                d.writeByte(utf8.size)
+                d.write(utf8)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun chplV1NonZeroReservedOneByteCount(entries: List<Pair<Long, String>>): ByteArray {
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).use { d ->
+            d.writeByte(1) // version
+            d.writeByte(0); d.writeByte(0); d.writeByte(0) // flags
+            d.writeInt(0x0000_0102) // non-zero 4-byte reserved
+            d.writeByte(entries.size) // 1-byte count at offset 8
+            for ((startMs, title) in entries) {
+                d.writeLong(startMs * 10_000L)
+                val utf8 = title.toByteArray(Charsets.UTF_8)
+                d.writeByte(utf8.size)
+                d.write(utf8)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun elstV0(entries: List<Pair<Int, Int>>): ByteArray {
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).use { d ->
+            d.writeInt(0) // version 0 + flags
+            d.writeInt(entries.size)
+            for ((segDuration, mediaTime) in entries) {
+                d.writeInt(segDuration)
+                d.writeInt(mediaTime)
+                d.writeInt(0x0001_0000) // media_rate = 1.0
             }
         }
         return out.toByteArray()

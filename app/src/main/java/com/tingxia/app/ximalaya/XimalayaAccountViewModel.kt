@@ -31,6 +31,7 @@ class XimalayaAccountViewModel @Inject constructor(
 
     val accountsState: StateFlow<AccountsState> = session.accountsState
     val avatars: StateFlow<Map<String, String>> = session.avatars
+    val autoClaimStatus: StateFlow<AutoClaimRuntimeStatus> = session.autoClaimStatus
     val historySyncEnabled: StateFlow<Boolean> = preferences.ximalayaHistorySyncEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
@@ -56,6 +57,8 @@ class XimalayaAccountViewModel @Inject constructor(
     var smsCode by mutableStateOf("")
         private set
     var phoneMakePrimary by mutableStateOf(true)
+    var phoneRecoveryIdentity by mutableStateOf<String?>(null)
+        private set
     var geetestChecking by mutableStateOf(false)
         private set
     var pendingProof by mutableStateOf<GeetestProof?>(null)
@@ -116,11 +119,15 @@ class XimalayaAccountViewModel @Inject constructor(
 
     fun resumeRewards(identity: String) = launchExclusive {
         session.accountRepository.resumeRewards(identity)
+        session.nudgeAutoTopUp(identity, resetBackoff = true)
         _message.value = "已恢复该账号的听时领取"
     }
 
     fun setAutoClaim(enabled: Boolean) = launchExclusive {
         session.accountRepository.setAutoClaim(enabled)
+        if (enabled) {
+            session.nudgeAutoTopUp(resetBackoff = true)
+        }
         _message.value = if (enabled) "已开启自动补领听时" else "已关闭自动补领听时"
     }
 
@@ -198,19 +205,27 @@ class XimalayaAccountViewModel @Inject constructor(
         pendingProof = null
     }
 
-    fun confirmSmsSend() {
+    fun confirmSmsSend(recoveryIdentity: String? = phoneRecoveryIdentity) {
         val proof = pendingProof ?: return
         pendingProof = null
         launchExclusive {
+            session.ensureReady()
             session.login.clear()
             challenge = null
             smsCode = ""
-            challenge = session.login.sendSms(mobile, proof)
+            val recoveryDeviceId = if (recoveryIdentity != null) {
+                phoneRecoveryIdentity = recoveryIdentity
+                session.accountRepository.credentials(recoveryIdentity)?.deviceId
+                    ?: throw XmlyException("missing_account", definitive = true)
+            } else {
+                ""
+            }
+            challenge = session.login.sendSms(mobile, proof, deviceId = recoveryDeviceId)
             _message.value = "短信验证码已发送"
         }
     }
 
-    fun verifySmsAndLogin() {
+    fun verifySmsAndLogin(recoveryIdentity: String? = phoneRecoveryIdentity) {
         val pending = challenge
         if (pending == null && verifiedCandidate == null) return
         launchExclusive {
@@ -222,15 +237,22 @@ class XimalayaAccountViewModel @Inject constructor(
                     mobile = ""
                 }
                 session.changeAccount {
-                    session.accountRepository.importCredentials(creds, makePrimary = phoneMakePrimary)
+                    session.accountRepository.importCredentials(
+                        credentials = creds,
+                        makePrimary = phoneMakePrimary,
+                        recoveryIdentity = recoveryIdentity,
+                    )
                 }
                 verifiedCandidate = null
+                phoneRecoveryIdentity = null
                 importCompleted = true
-                _message.value = "喜马拉雅手机号登录成功"
+                _message.value = if (recoveryIdentity != null) "账号登录已恢复" else "喜马拉雅手机号登录成功"
             } catch (e: XmlyException) {
                 if (e.code == "challenge_invalid" || e.code == "challenge_expired") {
                     challenge = null
                     smsCode = ""
+                } else if (e.code == "credential_mismatch") {
+                    verifiedCandidate = null
                 }
                 throw e
             }
@@ -247,7 +269,7 @@ class XimalayaAccountViewModel @Inject constructor(
         }
     }
 
-    fun resetPhoneForm() {
+    fun resetPhoneForm(recoveryIdentity: String? = null) {
         activeJob?.cancel()
         session.login.clear()
         mobile = ""
@@ -256,6 +278,7 @@ class XimalayaAccountViewModel @Inject constructor(
         verifiedCandidate = null
         pendingProof = null
         geetestChecking = false
+        phoneRecoveryIdentity = recoveryIdentity
         _error.value = null
         importCompleted = false
     }

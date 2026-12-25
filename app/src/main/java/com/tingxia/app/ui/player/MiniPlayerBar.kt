@@ -7,8 +7,8 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tingxia.app.R
 import com.tingxia.app.player.PlayerUiState
 import com.tingxia.app.ui.components.BookCover
@@ -77,10 +79,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
+import kotlin.math.abs
 
 /** Frozen snapshot of one MiniPlayer slot so outgoing & neighbor peek items stay crisp mid-slide. */
 @Immutable
@@ -136,6 +142,7 @@ fun UnifiedCarouselMiniPlayer(
     onTrailingClick: (() -> Unit)? = onNext,
     modifier: Modifier = Modifier,
     coverSlot: (@Composable (MiniCarouselItem) -> Unit)? = null,
+    previousRestartsCurrent: () -> Boolean = { false },
 ) {
     val animated = rememberAnimationsEnabled()
     val density = LocalDensity.current
@@ -147,6 +154,7 @@ fun UnifiedCarouselMiniPlayer(
     val latestOpen by rememberUpdatedState(onOpen)
     val latestNext by rememberUpdatedState(onNext)
     val latestPrevious by rememberUpdatedState(onPrevious)
+    val latestPreviousRestartsCurrent by rememberUpdatedState(previousRestartsCurrent)
     val latestSpec by rememberUpdatedState<() -> FiniteAnimationSpec<Float>> {
         if (animated) TxMotion.defaultEffects() else snap()
     }
@@ -157,7 +165,7 @@ fun UnifiedCarouselMiniPlayer(
     }
     val peek: MiniCarouselItem? = when (side) {
         1 -> nextItem
-        -1 -> previousItem
+        -1 -> if (latestPreviousRestartsCurrent()) null else previousItem
         else -> null
     }
 
@@ -213,88 +221,128 @@ fun UnifiedCarouselMiniPlayer(
             .clip(capsuleShape)
             .background(barBg)
             .border(0.6.dp, barBorder, capsuleShape)
-            .pointerInput(density) {
-                val openThreshold = with(density) { MiniOpenThreshold.toPx() }
-                var dragged = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { dragged = 0f },
-                    onDragCancel = { dragged = 0f },
-                    onDragEnd = {
-                        if (dragged < -openThreshold) latestOpen()
-                        dragged = 0f
-                    },
-                ) { change, amount ->
-                    dragged += amount
-                    if (dragged < 0f) change.consume()
-                }
-            }
             .pointerInput(canSwipe, density) {
-                if (!canSwipe) return@pointerInput
+                val openThreshold = with(density) { MiniOpenThreshold.toPx() }
                 val threshold = with(density) { MiniSwipeThreshold.toPx() }
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        bar.generation++
-                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            runCatching { bar.enter.stop() }
-                            bar.drag = bar.enter.value
-                            runCatching { bar.enter.snapTo(0f) }
-                        }
-                    },
-                    onDragCancel = { settleMiniCarousel(bar, scope, latestSpec) },
-                    onDragEnd = {
-                        val travelled = bar.drag
-                        val forward = when {
-                            travelled < -threshold && latestNext != null -> true
-                            travelled > threshold && latestPrevious != null -> false
-                            else -> null
-                        }
-                        val width = bar.width.toFloat()
-                        if (forward == null || width <= 0f) {
-                            settleMiniCarousel(bar, scope, latestSpec)
-                            return@detectHorizontalDragGestures
-                        }
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        bar.drag = 0f
-                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            val mine = ++bar.generation
-                            bar.direction = if (forward) -1 else 1
-                            bar.outgoing = latestItem
-                            bar.exit.snapTo(travelled)
-                            bar.enter.snapTo(-bar.direction * width + travelled)
-                            bar.own = true
-                            val before = latestKey
-                            try {
-                                if (forward) latestNext?.invoke() else latestPrevious?.invoke()
-                                withTimeoutOrNull(SwipeSwapTimeoutMs) {
-                                    while (latestKey == before) delay(FrameMs)
-                                }
-                                if (mine != bar.generation) return@launch
-                                if (latestKey == before) {
-                                    bar.exit.animateTo(0f, latestSpec())
-                                } else {
-                                    bar.shownKey = latestKey
-                                    bar.shown = latestItem
-                                    coroutineScope {
-                                        launch { bar.exit.animateTo(bar.direction * width, latestSpec()) }
-                                        launch { bar.enter.animateTo(0f, latestSpec()) }
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var totalX = 0f
+                    var totalY = 0f
+                    // 0 = undecided, 1 = horizontal carousel drag, 2 = vertical expand drag
+                    var axis = 0
+                    var horizontalStarted = false
+                    var pointerUp = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                pointerUp = true
+                                break
+                            }
+                            val delta = change.positionChange()
+                            if (delta == Offset.Zero) continue
+                            totalX += delta.x
+                            totalY += delta.y
+                            if (axis == 0) {
+                                if (abs(totalX) > touchSlop || abs(totalY) > touchSlop) {
+                                    axis = if (canSwipe && abs(totalX) >= abs(totalY)) {
+                                        1
+                                    } else if (totalY < 0f && abs(totalY) > abs(totalX)) {
+                                        2
+                                    } else {
+                                        break
+                                    }
+                                    if (axis == 1) {
+                                        horizontalStarted = true
+                                        bar.generation++
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            runCatching { bar.enter.stop() }
+                                            bar.drag = bar.enter.value
+                                            runCatching { bar.enter.snapTo(0f) }
+                                        }
                                     }
                                 }
-                            } finally {
-                                bar.own = false
-                                if (mine == bar.generation) {
-                                    bar.outgoing = null
-                                    bar.exit.snapTo(0f)
-                                    bar.enter.snapTo(0f)
+                            }
+                            when (axis) {
+                                1 -> {
+                                    change.consume()
+                                    val proposing = bar.drag + delta.x
+                                    val damp = (proposing < 0f && latestNext == null) ||
+                                        (proposing > 0f && latestPrevious == null)
+                                    bar.drag += if (damp) delta.x * 0.22f else delta.x
+                                }
+                                2 -> {
+                                    if (totalY < 0f) change.consume()
                                 }
                             }
                         }
-                    },
-                ) { change, amount ->
-                    change.consume()
-                    val proposing = bar.drag + amount
-                    val damp = (proposing < 0f && latestNext == null) ||
-                        (proposing > 0f && latestPrevious == null)
-                    bar.drag += if (damp) amount * 0.22f else amount
+                    } finally {
+                        if (!pointerUp && horizontalStarted) {
+                            settleMiniCarousel(bar, scope, latestSpec)
+                        }
+                    }
+                    if (!pointerUp) return@awaitEachGesture
+                    when (axis) {
+                        2 -> {
+                            if (totalY < -openThreshold) latestOpen()
+                        }
+                        1 -> {
+                            val travelled = bar.drag
+                            val forward = when {
+                                travelled < -threshold && latestNext != null -> true
+                                travelled > threshold && latestPrevious != null -> false
+                                else -> null
+                            }
+                            val width = bar.width.toFloat()
+                            if (forward == null || width <= 0f) {
+                                settleMiniCarousel(bar, scope, latestSpec)
+                            } else if (!forward && latestPreviousRestartsCurrent()) {
+                                // Right-swipe while position > 3s restarts current chapter without
+                                // changing item key: fire action and snap back immediately.
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                latestPrevious?.invoke()
+                                settleMiniCarousel(bar, scope, latestSpec)
+                            } else {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                bar.drag = 0f
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    val mine = ++bar.generation
+                                    bar.direction = if (forward) -1 else 1
+                                    bar.outgoing = latestItem
+                                    bar.exit.snapTo(travelled)
+                                    bar.enter.snapTo(-bar.direction * width + travelled)
+                                    bar.own = true
+                                    val before = latestKey
+                                    try {
+                                        if (forward) latestNext?.invoke() else latestPrevious?.invoke()
+                                        kotlinx.coroutines.withTimeoutOrNull(SwipeSwapTimeoutMs) {
+                                            while (latestKey == before) delay(FrameMs)
+                                        }
+                                        if (mine != bar.generation) return@launch
+                                        if (latestKey == before) {
+                                            bar.exit.animateTo(0f, latestSpec())
+                                        } else {
+                                            bar.shownKey = latestKey
+                                            bar.shown = latestItem
+                                            coroutineScope {
+                                                launch { bar.exit.animateTo(bar.direction * width, latestSpec()) }
+                                                launch { bar.enter.animateTo(0f, latestSpec()) }
+                                            }
+                                        }
+                                    } finally {
+                                        bar.own = false
+                                        if (mine == bar.generation) {
+                                            bar.outgoing = null
+                                            bar.exit.snapTo(0f)
+                                            bar.enter.snapTo(0f)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             .quietClickable(role = Role.Button, onClick = onOpen),
@@ -545,6 +593,79 @@ private fun MiniPlayProgressButton(
     }
 }
 
+@Immutable
+data class MiniBookMetadata(
+    val bookId: Long?,
+    val bookTitle: String,
+    val chapterId: Long?,
+    val chapterTitle: String,
+    val previousChapterTitle: String?,
+    val nextChapterTitle: String?,
+    val chapterIndex: Int,
+    val chapterCount: Int,
+    val durationMs: Long,
+    val coverPath: String?,
+    val isPlaying: Boolean,
+    val isPreparing: Boolean,
+    val isBuffering: Boolean,
+    val lastError: String?,
+    val pastRestartThreshold: Boolean,
+)
+
+internal fun PlayerUiState.toMiniBookMetadata(): MiniBookMetadata = MiniBookMetadata(
+    bookId = bookId,
+    bookTitle = bookTitle.orEmpty(),
+    chapterId = chapterId,
+    chapterTitle = chapterTitle.orEmpty(),
+    previousChapterTitle = previousChapterTitle,
+    nextChapterTitle = nextChapterTitle,
+    chapterIndex = chapterIndex,
+    chapterCount = chapterCount,
+    durationMs = durationMs,
+    coverPath = coverPath,
+    isPlaying = isPlaying,
+    isPreparing = isPreparing,
+    isBuffering = isBuffering,
+    lastError = lastError,
+    pastRestartThreshold = positionMs > 3_000L,
+)
+
+@Composable
+fun MiniPlayerBar(
+    metaFlow: StateFlow<MiniBookMetadata>,
+    stateFlow: StateFlow<PlayerUiState>,
+    onToggle: () -> Unit,
+    onOpen: () -> Unit,
+    onNext: (() -> Unit)? = null,
+    onPrevious: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
+) {
+    val meta by metaFlow.collectAsStateWithLifecycle()
+
+    val positionMs = remember(stateFlow) { mutableFloatStateOf(0f) }
+    val positionSeeded = remember(stateFlow) { mutableStateOf(false) }
+    LaunchedEffect(stateFlow) {
+        stateFlow.map { it.positionMs }.distinctUntilChanged().collect { pos ->
+            positionMs.floatValue = pos.toFloat()
+            positionSeeded.value = true
+        }
+    }
+
+    MiniPlayerBarContent(
+        meta = meta,
+        progressProvider = {
+            val pos = if (positionSeeded.value) positionMs.floatValue else stateFlow.value.positionMs.toFloat()
+            if (meta.durationMs > 0L) (pos / meta.durationMs.toFloat()).coerceIn(0f, 1f) else null
+        },
+        previousRestartsCurrent = { stateFlow.value.positionMs > 3_000L },
+        onToggle = onToggle,
+        onOpen = onOpen,
+        onNext = onNext,
+        onPrevious = onPrevious,
+        onRetry = onRetry,
+    )
+}
+
 @Composable
 fun MiniPlayerBar(
     state: PlayerUiState,
@@ -552,64 +673,91 @@ fun MiniPlayerBar(
     onOpen: () -> Unit,
     onNext: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
-    val loading = state.isPreparing || state.isBuffering
     val smoothPosition = rememberSmoothPositionMs(
         targetMs = state.positionMs,
         animate = state.isPlaying,
     )
+    MiniPlayerBarContent(
+        meta = state.toMiniBookMetadata(),
+        progressProvider = {
+            if (state.durationMs > 0L) (smoothPosition.value / state.durationMs.toFloat()).coerceIn(0f, 1f) else null
+        },
+        previousRestartsCurrent = { state.positionMs > 3_000L },
+        onToggle = onToggle,
+        onOpen = onOpen,
+        onNext = onNext,
+        onPrevious = onPrevious,
+        onRetry = onRetry,
+    )
+}
+
+@Composable
+private fun MiniPlayerBarContent(
+    meta: MiniBookMetadata,
+    progressProvider: () -> Float?,
+    previousRestartsCurrent: () -> Boolean,
+    onToggle: () -> Unit,
+    onOpen: () -> Unit,
+    onNext: (() -> Unit)? = null,
+    onPrevious: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
+) {
+    val loading = meta.isPreparing || meta.isBuffering
     val subtitle = when {
-        state.isPreparing -> stringResource(R.string.loading_chapter)
-        state.isBuffering -> stringResource(R.string.buffering)
-        else -> state.chapterTitle.orEmpty()
+        meta.isPreparing -> stringResource(R.string.loading_chapter)
+        meta.isBuffering -> stringResource(R.string.buffering)
+        else -> meta.chapterTitle
     }
-    val bookTitle = state.bookTitle.orEmpty()
+    val bookTitle = meta.bookTitle
+    val hasError = !meta.lastError.isNullOrBlank()
     val current = MiniCarouselItem(
-        key = "book:${state.bookId}:${state.chapterId ?: state.chapterIndex}",
+        key = "book:${meta.bookId}:${meta.chapterId ?: meta.chapterIndex}",
         title = bookTitle,
         subtitle = subtitle,
-        coverPath = state.coverPath,
+        coverPath = meta.coverPath,
+        error = meta.lastError,
     )
-    val previousItem = state.previousChapterTitle?.takeIf { onPrevious != null }?.let { prev ->
+    val previousItem = meta.previousChapterTitle?.takeIf { onPrevious != null }?.let { prev ->
         MiniCarouselItem(
-            key = "book:${state.bookId}:prev:$prev",
+            key = "book:${meta.bookId}:prev:$prev",
             title = bookTitle,
             subtitle = prev,
-            coverPath = state.coverPath,
+            coverPath = meta.coverPath,
         )
     }
-    val nextItem = state.nextChapterTitle?.takeIf { onNext != null }?.let { next ->
+    val nextItem = meta.nextChapterTitle?.takeIf { onNext != null }?.let { next ->
         MiniCarouselItem(
-            key = "book:${state.bookId}:next:$next",
+            key = "book:${meta.bookId}:next:$next",
             title = bookTitle,
             subtitle = next,
-            coverPath = state.coverPath,
+            coverPath = meta.coverPath,
         )
     }
-    val durationMs = state.durationMs
 
-    val hasPrev = onPrevious != null && (state.previousChapterTitle != null || state.chapterIndex > 0)
+    val hasPrev = onPrevious != null && (meta.previousChapterTitle != null || meta.chapterIndex > 0)
     val hasNext = onNext != null && (
-        state.nextChapterTitle != null ||
-            (state.chapterCount > 0 && state.chapterIndex + 1 < state.chapterCount)
+        meta.nextChapterTitle != null ||
+            (meta.chapterCount > 0 && meta.chapterIndex + 1 < meta.chapterCount)
         )
 
     UnifiedCarouselMiniPlayer(
         item = current,
         previousItem = previousItem,
         nextItem = nextItem,
-        isPlaying = state.isPlaying,
+        isPlaying = meta.isPlaying,
         isBusy = loading,
-        progressProvider = {
-            if (durationMs > 0L) (smoothPosition.value / durationMs.toFloat()).coerceIn(0f, 1f) else null
-        },
+        isRetry = hasError,
+        progressProvider = progressProvider,
         onOpen = onOpen,
-        onToggle = onToggle,
-        onNext = onNext.takeIf { hasNext || state.chapterCount == 0 },
-        onPrevious = onPrevious.takeIf { hasPrev },
+        onToggle = if (hasError && onRetry != null) onRetry else onToggle,
+        onNext = onNext.takeIf { hasNext || meta.chapterCount == 0 },
+        onPrevious = onPrevious.takeIf { hasPrev || meta.pastRestartThreshold },
         trailingIcon = if (onNext != null) Icons.Rounded.SkipNext else null,
         trailingContentDescription = stringResource(R.string.next_chapter),
-        trailingEnabled = hasNext || state.chapterCount == 0,
+        trailingEnabled = hasNext || meta.chapterCount == 0,
         onTrailingClick = onNext,
+        previousRestartsCurrent = previousRestartsCurrent,
     )
 }

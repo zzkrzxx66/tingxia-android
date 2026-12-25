@@ -4,9 +4,11 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tingxia.app.data.importer.ScanProgress
+import com.tingxia.app.data.db.ChapterTiming
 import com.tingxia.app.data.model.Book
 import com.tingxia.app.data.model.ShelfFilter
 import com.tingxia.app.data.model.ShelfSort
+import com.tingxia.app.player.RemainingPlaybackIndex
 import com.tingxia.app.data.repo.BookRepository
 import com.tingxia.app.data.repo.UserPreferencesRepository
 import com.tingxia.app.data.remote.FqNovelApi
@@ -29,11 +31,13 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import com.tingxia.app.data.policy.LatestRequest
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -54,12 +58,16 @@ class ShelfViewModel @Inject constructor(
     val filter: StateFlow<ShelfFilter> = preferences.shelfFilter
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ShelfFilter.ALL)
 
+    private val _booksLoaded = MutableStateFlow(false)
+    val booksLoaded: StateFlow<Boolean> = _booksLoaded.asStateFlow()
+
     val books: StateFlow<List<Book>> = combine(
-        _query.debounce(250),
+        _query.debounce(::queryDebounceMs),
         sort,
         filter,
     ) { q, s, f -> Triple(q, s, f) }
         .flatMapLatest { (q, s, f) -> bookRepository.observeBooks(q, s, f) }
+        .onEach { _booksLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val recent: StateFlow<Book?> = bookRepository.observeRecentBook()
@@ -106,12 +114,22 @@ class ShelfViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val isListView = preferences.shelfListView.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     val globalDefaultSpeed = preferences.defaultSpeed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 1f)
-    val remainingByBook = combine(books, recent, bookRepository.observeChapterTimings(), globalDefaultSpeed) { list, recentBook, timings, globalSpeed ->
-        val byBook = timings.groupBy { it.bookId }
-        (list + listOfNotNull(recentBook)).distinctBy { it.id }.associate { book ->
-            val remaining = com.tingxia.app.player.remainingPlaybackMs(book, byBook[book.id].orEmpty().map { it.asChapter() }, book.currentChapterId, book.currentPositionMs)
-            book.id to remaining?.let { (it / (book.playbackSpeed ?: globalSpeed).coerceAtLeast(0.25f)).toLong() }
-        }
+
+    private val remainingIndexCache = RemainingIndexCache()
+
+    private val bookClipConfigs = combine(books, recent) { list, recentBook ->
+        extractBookClipConfigs(list, recentBook)
+    }.distinctUntilChanged()
+
+    private val remainingIndices = combine(
+        bookClipConfigs,
+        bookRepository.observeChapterTimings().distinctUntilChanged(),
+    ) { configs, timings ->
+        remainingIndexCache.update(configs, timings)
+    }.flowOn(Dispatchers.Default)
+
+    val remainingByBook = combine(books, recent, remainingIndices, globalDefaultSpeed) { list, recentBook, indices, globalSpeed ->
+        computeRemainingByBook(list, recentBook, indices, globalSpeed)
     }
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
@@ -121,6 +139,8 @@ class ShelfViewModel @Inject constructor(
     private var activeSearchQuery = ""
     private val searchRequests = LatestRequest<String>()
     private var searchTicket: LatestRequest.Ticket<String>? = null
+    private var importJob: Job? = null
+    private val importGuard = ImportSessionGuard()
     private var searchJob: Job? = null
     private var pageJob: Job? = null
     private var voiceJob: Job? = null
@@ -146,43 +166,67 @@ class ShelfViewModel @Inject constructor(
     }
 
     fun importFolder(uri: Uri) {
-        if (_importing.value) return
-        viewModelScope.launch {
-            _importing.value = true
-            _importProgress.value = null
+        if (_importing.value || importJob?.isActive == true) return
+        val token = importGuard.begin()
+        _importing.value = true
+        _importProgress.value = null
+        importJob = viewModelScope.launch {
             try {
                 bookRepository.importFolder(uri) { progress ->
-                    _importProgress.value = progress
+                    if (importGuard.isCurrent(token)) {
+                        _importProgress.value = progress
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = e.message ?: "导入失败"
+                if (importGuard.isCurrent(token)) {
+                    _error.value = e.message ?: "导入失败"
+                }
             } finally {
-                _importing.value = false
-                _importProgress.value = null
+                if (importGuard.isCurrent(token)) {
+                    importJob = null
+                    _importing.value = false
+                    _importProgress.value = null
+                }
             }
         }
     }
 
     fun importFiles(uris: List<Uri>) {
-        if (_importing.value || uris.isEmpty()) return
-        viewModelScope.launch {
-            _importing.value = true
-            _importProgress.value = null
+        if (_importing.value || importJob?.isActive == true || uris.isEmpty()) return
+        val token = importGuard.begin()
+        _importing.value = true
+        _importProgress.value = null
+        importJob = viewModelScope.launch {
             try {
                 bookRepository.importFiles(uris) { progress ->
-                    _importProgress.value = progress
+                    if (importGuard.isCurrent(token)) {
+                        _importProgress.value = progress
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = e.message ?: "导入失败"
+                if (importGuard.isCurrent(token)) {
+                    _error.value = e.message ?: "导入失败"
+                }
             } finally {
-                _importing.value = false
-                _importProgress.value = null
+                if (importGuard.isCurrent(token)) {
+                    importJob = null
+                    _importing.value = false
+                    _importProgress.value = null
+                }
             }
         }
+    }
+
+    fun cancelImport() {
+        importGuard.invalidate()
+        importJob?.cancel()
+        importJob = null
+        _importing.value = false
+        _importProgress.value = null
     }
 
     fun clearError() {
@@ -357,5 +401,101 @@ class ShelfViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { updateChecker.sweep() }
         }
+    }
+
+    internal class ImportSessionGuard {
+        private val token = AtomicLong(0L)
+        fun begin(): Long = token.incrementAndGet()
+        fun invalidate(): Long = token.incrementAndGet()
+        fun isCurrent(candidate: Long): Boolean = token.get() == candidate
+    }
+
+    internal data class BookClipConfig(
+        val id: Long,
+        val skipIntroMs: Long,
+        val skipOutroMs: Long,
+    )
+
+    /**
+     * Caches [RemainingPlaybackIndex] per book so high-frequency playback position updates only
+     * perform O(1) table lookups, and even a clip/timing change on one book only rebuilds that book.
+     */
+    internal class RemainingIndexCache {
+        private data class Entry(
+            val config: BookClipConfig,
+            val timings: List<ChapterTiming>,
+            val index: RemainingPlaybackIndex,
+        )
+
+        private val entries = HashMap<Long, Entry>()
+        var rebuildCount: Int = 0
+            private set
+
+        @Synchronized
+        fun update(
+            configs: Map<Long, BookClipConfig>,
+            allTimings: List<ChapterTiming>,
+        ): Map<Long, RemainingPlaybackIndex> {
+            val timingsByBook = allTimings.groupBy { it.bookId }
+            entries.keys.retainAll(configs.keys)
+            val result = HashMap<Long, RemainingPlaybackIndex>(configs.size)
+            configs.forEach { (bookId, config) ->
+                val bookTimings = timingsByBook[bookId].orEmpty()
+                val cached = entries[bookId]
+                if (cached != null && cached.config == config && cached.timings == bookTimings) {
+                    result[bookId] = cached.index
+                } else {
+                    val stubBook = Book(
+                        id = config.id,
+                        title = "",
+                        author = null,
+                        coverPath = null,
+                        rootUri = "",
+                        totalDurationMs = 0L,
+                        lastPlayedAt = 0L,
+                        currentChapterId = null,
+                        currentPositionMs = 0L,
+                        linearPositionMs = 0L,
+                        createdAt = 0L,
+                        needsReauth = false,
+                        skipIntroMs = config.skipIntroMs,
+                        skipOutroMs = config.skipOutroMs,
+                    )
+                    val built = RemainingPlaybackIndex(stubBook, bookTimings.map { it.asChapter() })
+                    entries[bookId] = Entry(config, bookTimings, built)
+                    rebuildCount++
+                    result[bookId] = built
+                }
+            }
+            return result
+        }
+    }
+
+    companion object {
+        internal const val QUERY_DEBOUNCE_MS = 250L
+
+        internal fun queryDebounceMs(query: String): Long =
+            if (query.isBlank()) 0L else QUERY_DEBOUNCE_MS
+
+        internal fun extractBookClipConfigs(
+            books: List<Book>,
+            recent: Book?,
+        ): Map<Long, BookClipConfig> =
+            (books + listOfNotNull(recent))
+                .distinctBy { it.id }
+                .associate { it.id to BookClipConfig(it.id, it.skipIntroMs, it.skipOutroMs) }
+
+        internal fun computeRemainingByBook(
+            books: List<Book>,
+            recent: Book?,
+            indices: Map<Long, RemainingPlaybackIndex>,
+            globalSpeed: Float,
+        ): Map<Long, Long?> =
+            (books + listOfNotNull(recent)).distinctBy { it.id }.associate { book ->
+                val remaining = indices[book.id]?.remaining(book.currentChapterId, book.currentPositionMs)
+                book.id to remaining?.let {
+                    (it / (book.playbackSpeed ?: globalSpeed).coerceAtLeast(0.25f)).toLong()
+                }
+            }
     }
 }

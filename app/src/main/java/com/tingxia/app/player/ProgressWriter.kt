@@ -38,47 +38,63 @@ class ProgressWriter(
 
     private val channel = Channel<Write>(capacity = Channel.UNLIMITED)
     private val closed = AtomicBoolean(false)
+    private val sendLock = Any()
 
     private val writerJob: Job = scope.launch(writerDispatcher) {
-        for (write in channel) {
-            val ok = try {
-                if (write.barrierOnly) {
-                    true
-                } else if (write.isFinal) {
-                    saveWithRetry(write.bookId, write.chapterId, write.positionMs)
-                } else {
-                    save(write.bookId, write.chapterId, write.positionMs)
-                    true
+        try {
+            for (write in channel) {
+                val ok = try {
+                    if (write.barrierOnly) {
+                        true
+                    } else if (write.isFinal) {
+                        saveWithRetry(write.bookId, write.chapterId, write.positionMs)
+                    } else {
+                        save(write.bookId, write.chapterId, write.positionMs)
+                        true
+                    }
+                } catch (e: CancellationException) {
+                    write.ack?.trySend(false)
+                    write.ack?.close()
+                    throw e
+                } catch (e: Exception) {
+                    onWriteFailure(e)
+                    false
                 }
-            } catch (_: CancellationException) {
-                write.ack?.trySend(false)
+                write.ack?.trySend(ok)
                 write.ack?.close()
-                throw CancellationException()
-            } catch (e: Exception) {
-                onWriteFailure(e)
-                false
             }
-            write.ack?.trySend(ok)
-            write.ack?.close()
+        } finally {
+            drainRemainingAcks()
         }
     }
 
     fun enqueue(bookId: Long, chapterId: Long, positionMs: Long) {
-        if (closed.get()) return
-        channel.trySend(
-            Write(
-                bookId = bookId,
-                chapterId = chapterId,
-                positionMs = positionMs.coerceAtLeast(0L),
-            ),
-        )
+        synchronized(sendLock) {
+            if (closed.get()) return
+            channel.trySend(
+                Write(
+                    bookId = bookId,
+                    chapterId = chapterId,
+                    positionMs = positionMs.coerceAtLeast(0L),
+                ),
+            )
+        }
     }
 
     /** Waits for all queued writes even when the player currently has no item. */
     suspend fun flushPending(timeoutMs: Long = 1_500): Boolean {
-        if (closed.get()) return false
         val ack = Channel<Boolean>(1)
-        if (!channel.trySend(Write(0, 0, 0, ack = ack, barrierOnly = true)).isSuccess) return false
+        val sent = synchronized(sendLock) {
+            if (closed.get()) {
+                false
+            } else {
+                channel.trySend(Write(0, 0, 0, ack = ack, barrierOnly = true)).isSuccess
+            }
+        }
+        if (!sent) {
+            ack.close()
+            return false
+        }
         return withTimeoutOrNull(timeoutMs) { ack.receiveCatching().getOrNull() ?: false } ?: false
     }
 
@@ -92,18 +108,23 @@ class ProgressWriter(
         positionMs: Long,
         timeoutMs: Long = 1_500,
     ): Boolean {
-        if (closed.get()) return false
-        if (bookId == null || chapterId == null) return true
+        if (bookId == null || chapterId == null) return flushPending(timeoutMs)
         val ack = Channel<Boolean>(1)
-        val sent = channel.trySend(
-            Write(
-                bookId = bookId,
-                chapterId = chapterId,
-                positionMs = positionMs.coerceAtLeast(0L),
-                isFinal = true,
-                ack = ack,
-            ),
-        ).isSuccess
+        val sent = synchronized(sendLock) {
+            if (closed.get()) {
+                false
+            } else {
+                channel.trySend(
+                    Write(
+                        bookId = bookId,
+                        chapterId = chapterId,
+                        positionMs = positionMs.coerceAtLeast(0L),
+                        isFinal = true,
+                        ack = ack,
+                    ),
+                ).isSuccess
+            }
+        }
         if (!sent) {
             ack.close()
             return false
@@ -126,8 +147,32 @@ class ProgressWriter(
         val finalBookId = bookId
         val finalChapterId = chapterId
         val finalPos = positionMs.coerceAtLeast(0L)
+        val needFinal = finalBookId != null && finalChapterId != null
 
-        if (!closed.compareAndSet(false, true)) {
+        var ack: Channel<Boolean>? = null
+        val transitionedToClosed = synchronized(sendLock) {
+            if (!closed.compareAndSet(false, true)) {
+                false
+            } else {
+                if (needFinal) {
+                    val finalAck = Channel<Boolean>(1)
+                    ack = finalAck
+                    channel.trySend(
+                        Write(
+                            bookId = finalBookId!!,
+                            chapterId = finalChapterId!!,
+                            positionMs = finalPos,
+                            isFinal = true,
+                            ack = finalAck,
+                        ),
+                    )
+                }
+                channel.close()
+                true
+            }
+        }
+
+        if (!transitionedToClosed) {
             // Already closed: best-effort join only.
             return withTimeoutOrNull(timeoutMs) {
                 writerJob.join()
@@ -135,24 +180,9 @@ class ProgressWriter(
             } ?: false
         }
 
-        val needFinal = finalBookId != null && finalChapterId != null
-        val ack = if (needFinal) Channel<Boolean>(1) else null
-        if (needFinal && ack != null) {
-            channel.trySend(
-                Write(
-                    bookId = finalBookId!!,
-                    chapterId = finalChapterId!!,
-                    positionMs = finalPos,
-                    isFinal = true,
-                    ack = ack,
-                ),
-            )
-        }
-        channel.close()
-
         val drainedOk = withTimeoutOrNull(timeoutMs) {
             val finalOk = if (ack != null) {
-                ack.receiveCatching().getOrNull() ?: false
+                ack!!.receiveCatching().getOrNull() ?: false
             } else {
                 true
             }
@@ -164,6 +194,7 @@ class ProgressWriter(
 
         // Timeout or failure: stop old writer so no stale save can complete later.
         writerJob.cancel()
+        drainRemainingAcks()
         val oldWriterStopped = withTimeoutOrNull(500) {
             writerJob.join()
             true
@@ -188,9 +219,20 @@ class ProgressWriter(
     }
 
     fun cancel() {
-        closed.set(true)
-        channel.close()
+        synchronized(sendLock) {
+            closed.set(true)
+            channel.close()
+        }
         writerJob.cancel()
+        drainRemainingAcks()
+    }
+
+    private fun drainRemainingAcks() {
+        while (true) {
+            val pending = channel.tryReceive().getOrNull() ?: break
+            pending.ack?.trySend(false)
+            pending.ack?.close()
+        }
     }
 
     private suspend fun saveWithRetry(

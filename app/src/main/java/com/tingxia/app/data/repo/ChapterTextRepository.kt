@@ -14,7 +14,6 @@ import com.tingxia.app.data.remote.ximalaya.XimalayaEndpoints
 import com.tingxia.app.ximalaya.XimalayaSessionManager
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -40,8 +39,8 @@ class ChapterTextRepository @Inject constructor(
     private val offlineText: com.tingxia.app.download.OfflineTextStore,
 ) {
 
-    private val tocCache = ConcurrentHashMap<String, List<FqAudioChapter>>()
-    private val timelineCache = ConcurrentHashMap<String, FqChapterTimeline>()
+    private val tocCache = BoundedLruCache<String, List<FqAudioChapter>>(MAX_TOC_CACHE)
+    private val timelineCache = BoundedLruCache<String, FqChapterTimeline>(MAX_TIMELINE_CACHE)
     private val tocLock = Mutex()
 
     class TextUnavailableException(message: String) : Exception(message)
@@ -81,27 +80,36 @@ class ChapterTextRepository @Inject constructor(
             }
             val parsed = raw?.let { parseXimalayaManuscript(chapter.displayTitle, it) }
                 ?: throw TextUnavailableException("该喜马拉雅单集暂未提供官方文稿")
-            if (timelineCache.size > MAX_TIMELINE_CACHE) timelineCache.clear()
             timelineCache[key] = parsed
             return parsed
         }
         if (book.isRemote && itemId != null && audioBookId != null) {
             val tone = FqEndpoints.normalizeTone(book.remoteToneId)
-            val cacheKey = "$audioBookId/$tone/$itemId"
+            val cacheKey = "fq:$audioBookId/$tone/$itemId"
             offlineText.read(FqEndpoints.cacheKey(audioBookId, itemId, tone))?.let { return it }
             timelineCache[cacheKey]?.let { return it }
+            var timelineFailed = false
             val timeline = try {
                 fqNovelApi.chapterTimeline(audioBookId, itemId, tone, tts = book.isTtsVoice)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                timelineFailed = true
+                null
+            }
             if (timeline != null) {
-                if (timelineCache.size > MAX_TIMELINE_CACHE) timelineCache.clear()
                 timelineCache[cacheKey] = timeline
                 return timeline
             }
             // Timeline unavailable (no time points, or the text has no paragraph structure):
             // fall back to the chapter's plain text under the same ids.
-            fqNovelApi.chapterText(audioBookId, itemId)?.let { return it.asTimeline() }
+            // Only cache the unsynced fallback when timeline returned null cleanly (not on transient errors).
+            fqNovelApi.chapterText(audioBookId, itemId)?.asTimeline()?.let { fallback ->
+                if (shouldCachePlainTextFallback(timelineFailed)) {
+                    timelineCache[cacheKey] = fallback
+                }
+                return fallback
+            }
         }
         return plainTextTimeline(book, chapter, chapters)
     }
@@ -115,9 +123,11 @@ class ChapterTextRepository @Inject constructor(
             ?: throw TextUnavailableException("这本书没有关联的文字版本")
         val itemId = resolveNovelItemId(book, chapter, chapters, novelBookId)
             ?: throw TextUnavailableException("没有找到这一章对应的文字正文")
+        val plainKey = "plain:$novelBookId/$itemId"
+        timelineCache[plainKey]?.let { return it }
         val text = fqNovelApi.chapterText(novelBookId, itemId)
             ?: throw TextUnavailableException("没有找到这一章对应的文字正文")
-        return text.asTimeline()
+        return text.asTimeline().also { timelineCache[plainKey] = it }
     }
 
     private fun com.tingxia.app.data.remote.FqChapterText.asTimeline(): FqChapterTimeline {
@@ -166,11 +176,32 @@ class ChapterTextRepository @Inject constructor(
         }
     }
 
+    internal class BoundedLruCache<K, V>(private val maxEntries: Int) {
+        private val map = object : LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                size > maxEntries
+        }
+
+        @Synchronized
+        operator fun get(key: K): V? = map[key]
+
+        @Synchronized
+        operator fun set(key: K, value: V) {
+            map[key] = value
+        }
+
+        @Synchronized
+        fun size(): Int = map.size
+    }
+
     companion object {
-        private const val MAX_TIMELINE_CACHE = 24
-        private val LRC_TAG_REGEX = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+        private const val MAX_TOC_CACHE = 16
+        private const val MAX_TIMELINE_CACHE = 32
+        private val LRC_TAG_REGEX = Regex("\\[(\\d{1,4}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
         private val HTML_BR_REGEX = Regex("<(?:br|/p|/div|/li)\\s*/?>", RegexOption.IGNORE_CASE)
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
+
+        internal fun shouldCachePlainTextFallback(timelineFailed: Boolean): Boolean = !timelineFailed
 
         /**
          * Parses Ximalaya official manuscript (`lyric` or `draft`) into [FqChapterTimeline].

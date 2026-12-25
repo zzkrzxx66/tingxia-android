@@ -41,7 +41,7 @@ class CacheEvictorBoundaryTest {
             removed += s.key
             evictor.onSpanRemoved(c, s)
         }
-        evictor = PinnedCacheEvictor(maxBytes = 100L) { it in pinned }
+        evictor = PinnedCacheEvictor(maxBytes = 100L, isPinned = { it in pinned })
 
         val p1 = span("pinned-1", 0, 80, 1)
         val t1 = span("temp-1", 0, 50, 2)
@@ -67,13 +67,121 @@ class CacheEvictorBoundaryTest {
     @Test
     fun pinnedCacheEvictor_breaksCleanlyWhenRemoveSpanDoesNotRemoveLockedSpan() {
         var attempts = 0
-        val evictor = PinnedCacheEvictor(maxBytes = 50L) { false }
+        val evictor = PinnedCacheEvictor(maxBytes = 50L, isPinned = { false })
         val stuckCache = fakeCache { _, _ ->
             attempts++
             // Intentionally do NOT call evictor.onSpanRemoved (simulating a locked span).
         }
         evictor.onSpanAdded(stuckCache, span("locked-temp", 0, 100, 1))
         assertEquals("Eviction must break instead of infinite-looping", 1, attempts)
+    }
+
+    @Test
+    fun pinnedCacheEvictor_skipsLockedOldestSpanAndEvictsSubsequentTempSpans() {
+        val removed = mutableListOf<String>()
+        lateinit var evictor: PinnedCacheEvictor
+        val cache = fakeCache { c, s ->
+            if (s.key == "locked-oldest") {
+                // Locked span: SimpleCache leaves it in place and does not invoke onSpanRemoved.
+                return@fakeCache
+            }
+            removed += s.key
+            evictor.onSpanRemoved(c, s)
+        }
+        evictor = PinnedCacheEvictor(maxBytes = 100L, isPinned = { false })
+
+        evictor.onSpanAdded(cache, span("locked-oldest", 0, 60, 1))
+        evictor.onSpanAdded(cache, span("temp-2", 0, 40, 2))
+        // Adding temp-3 (50B) brings temporary total to 150B > 100B.
+        // locked-oldest cannot be removed, so temp-2 (40B) must be evicted -> 110B,
+        // then temp-3 (50B) is also evicted -> 60B <= 100B.
+        evictor.onSpanAdded(cache, span("temp-3", 0, 50, 3))
+        assertEquals(listOf("temp-2", "temp-3"), removed)
+        assertEquals(60L, evictor.trackedTemporaryBytes())
+    }
+
+    @Test
+    fun pinnedCacheEvictor_markPinnedRemovesTrackedBytesAndPreventsPrematureEviction() {
+        val pinned = mutableSetOf<String>()
+        val removed = mutableListOf<String>()
+        lateinit var evictor: PinnedCacheEvictor
+        val cache = fakeCache { c, s ->
+            removed += s.key
+            evictor.onSpanRemoved(c, s)
+        }
+        evictor = PinnedCacheEvictor(maxBytes = 100L, isPinned = { it in pinned })
+
+        evictor.onSpanAdded(cache, span("temp-old", 0, 40, 1))
+        evictor.onSpanAdded(cache, span("temp-newer", 0, 50, 2))
+        assertEquals(90L, evictor.trackedTemporaryBytes())
+
+        // Pin the newer span: its bytes must be dropped immediately so temp-old is NOT evicted.
+        pinned += "temp-newer"
+        evictor.markPinned("temp-newer")
+        assertEquals(40L, evictor.trackedTemporaryBytes())
+
+        evictor.onSpanAdded(cache, span("temp-3", 0, 50, 3)) // 40 + 50 = 90 <= 100
+        assertTrue("temp-old must not be prematurely evicted: $removed", removed.isEmpty())
+        assertEquals(90L, evictor.trackedTemporaryBytes())
+    }
+
+    @Test
+    fun pinnedCacheEvictor_tracksTemporarySpansWhileEvictionPausedAndEvictsOnceResumed() {
+        val pinned = mutableSetOf<String>()
+        var paused = true
+        val removed = mutableListOf<String>()
+        lateinit var evictor: PinnedCacheEvictor
+        val cache = fakeCache { c, s ->
+            removed += s.key
+            evictor.onSpanRemoved(c, s)
+        }
+        evictor = PinnedCacheEvictor(
+            maxBytes = 100L,
+            isPinned = { it in pinned },
+            isEvictionPaused = { paused },
+        )
+
+        // During preserveLegacy, existing spans are tracked without evicting anything.
+        evictor.onSpanAdded(cache, span("legacy-temp-1", 0, 60, 1))
+        evictor.onSpanAdded(cache, span("legacy-download", 0, 60, 2))
+        assertTrue(removed.isEmpty())
+        assertEquals(120L, evictor.trackedTemporaryBytes())
+
+        // Migration pins legacy-download and resumes eviction.
+        pinned += "legacy-download"
+        evictor.prunePinned()
+        paused = false
+        assertEquals(60L, evictor.trackedTemporaryBytes())
+
+        // Next temp span pushes temp bytes to 120 > 100 -> legacy-temp-1 IS evicted.
+        evictor.onSpanAdded(cache, span("new-temp", 0, 60, 3))
+        assertEquals(listOf("legacy-temp-1"), removed)
+        assertEquals(60L, evictor.trackedTemporaryBytes())
+    }
+
+    @Test
+    fun pinnedCacheEvictor_retrackTemporaryReRegistersUnpinnedResidualSpansAndEvictsLater() {
+        val pinned = mutableSetOf("still-pinned")
+        val removed = mutableListOf<String>()
+        lateinit var evictor: PinnedCacheEvictor
+        val cache = fakeCache { c, s ->
+            removed += s.key
+            evictor.onSpanRemoved(c, s)
+        }
+        evictor = PinnedCacheEvictor(maxBytes = 100L, isPinned = { it in pinned })
+
+        // Simulate a pinned download that was unpinned and removed while locked by playback:
+        // it wasn't in temporarySpans yet, so retrackTemporary must account for it without
+        // double-counting duplicates or tracking keys that are still pinned.
+        val residual = span("unpinned-residual", 0, 70, 1)
+        val pinnedSpan = span("still-pinned", 0, 80, 2)
+        evictor.retrackTemporary(listOf(residual, residual, pinnedSpan))
+        assertEquals(70L, evictor.trackedTemporaryBytes())
+
+        // Once a new temporary span exceeds maxBytes, the re-tracked residual span is evicted.
+        evictor.onSpanAdded(cache, span("new-temp", 0, 50, 3))
+        assertEquals(listOf("unpinned-residual"), removed)
+        assertEquals(50L, evictor.trackedTemporaryBytes())
     }
 
     @Test

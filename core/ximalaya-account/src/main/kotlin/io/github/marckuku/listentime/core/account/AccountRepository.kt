@@ -4,15 +4,28 @@ import io.github.marckuku.listentime.core.model.Credentials
 import io.github.marckuku.listentime.core.model.Quota
 import io.github.marckuku.listentime.core.model.XmlyException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/** Outcome of one [AccountRepository.topUp] pass so schedulers can apply appropriate backoff. */
+enum class TopUpOutcome {
+    SKIPPED_INELIGIBLE,
+    SUFFICIENT,
+    CLAIMED,
+    NO_GROWTH,
+    PAUSED,
+    EXPIRED,
+    QUERY_FAILED,
+}
 
 /**
  * One application-scoped writer. Verification never mounts a candidate account. Persist first,
@@ -24,6 +37,9 @@ class AccountRepository(
     private val quotaReader: QuotaReader,
     private val rewards: RewardClaimer,
     private val locks: BalanceLocks = BalanceLocks(),
+    private val pauseBetweenClaims: suspend () -> Unit = {
+        delay(Random.nextLong(MinClaimIntervalMs, MaxClaimIntervalMs + 1L))
+    },
 ) : UsageStore {
     private val mutex = Mutex()
     // Written only under [mutex]; the automatic top-up reads it without the lock to notice a change of mind.
@@ -104,6 +120,24 @@ class AccountRepository(
         commit(before.copy(records = records, primaryIdentity = primary), clearExpiry = identity)
     }
 
+    /**
+     * Marks an active account's login as expired (e.g. when playback, library, or profile calls
+     * receive `login_expired`) and publishes the updated state to UI observers. When
+     * [expectedCacheIdentity] is provided, only expires the account if its current credentials
+     * still match that token, preventing stale in-flight requests from invalidating a renewed login.
+     */
+    suspend fun markExpired(identity: String, expectedCacheIdentity: String? = null) = mutex.withLock {
+        val current = snapshot ?: return@withLock
+        val record = current.records.firstOrNull { it.identity == identity && it.credentials != null }
+            ?: return@withLock
+        if (expectedCacheIdentity != null && record.credentials?.cacheIdentity != expectedCacheIdentity) {
+            return@withLock
+        }
+        if (expired.add(identity)) {
+            publish(current)
+        }
+    }
+
     suspend fun refreshQuota(identity: String) = mutex.withLock {
         val before = loaded()
         val record = active(identity)
@@ -161,31 +195,42 @@ class AccountRepository(
             if (record.rewardPaused) throw XmlyException("reward_paused", definitive = true)
             requireNotNull(record.credentials)
         }
-        val quota = try {
+        try {
             locks.withLock(identity) {
                 // A claim that failed while this one waited has paused the account.
                 if (snapshot?.records?.firstOrNull { it.identity == identity }?.rewardPaused == true) {
                     throw XmlyException("reward_paused", definitive = true)
                 }
                 rewards.claim(credentials)
-                quotaReader.query(credentials)
             }
         } catch (failure: Throwable) {
             withContext(NonCancellable) { mutex.withLock { recordFailure(identity, failure) } }
             throw failure
         }
+        val refreshed = try {
+            quotaReader.query(credentials)
+        } catch (failure: XmlyException) {
+            if (failure.code == "login_expired") {
+                withContext(NonCancellable) { mutex.withLock { recordFailure(identity, failure) } }
+            }
+            throw failure
+        }
         mutex.withLock {
             currentCoroutineContext().ensureActive()
-            commit(loaded().withQuota(identity, quota))
+            commit(loaded().withQuota(identity, refreshed))
         }
     }
     /**
      * Tops [identity] up from below [LowSeconds] towards [TargetSeconds] while automatic claiming stays enabled and
      * the login is unchanged. Each claim is a single request: a failure stops the loop and pauses the account. The
-     * network work runs outside [mutex], so account screens stay responsive while this runs.
+     * network work runs outside [mutex], so account screens stay responsive while this runs. Consecutive claims are
+     * spaced by [pauseBetweenClaims] to avoid burst request patterns.
      */
-    suspend fun topUp(identity: String) {
-        val credentials = mutex.withLock { loaded().eligibleCredentials(identity) } ?: return
+    suspend fun topUp(identity: String): TopUpOutcome = topUp(identity, MaxClaims)
+
+    suspend fun topUp(identity: String, maxClaims: Int): TopUpOutcome {
+        val credentials = mutex.withLock { loaded().eligibleCredentials(identity) }
+            ?: return TopUpOutcome.SKIPPED_INELIGIBLE
         fun allowed() = snapshot?.eligibleCredentials(identity)?.cacheIdentity == credentials.cacheIdentity
         var quota = try {
             quotaReader.query(credentials)
@@ -193,29 +238,85 @@ class AccountRepository(
             if (failure.code == "login_expired") withContext(NonCancellable) { mutex.withLock { recordFailure(identity, failure) } }
             throw failure
         }
-        if (!allowed() || quota.remainingSeconds >= LowSeconds) return
+        if (!allowed()) return TopUpOutcome.SKIPPED_INELIGIBLE
+        if (quota.remainingSeconds >= LowSeconds) {
+            mutex.withLock {
+                if (allowed()) {
+                    val saved = loaded().records.firstOrNull { it.identity == identity }?.quota
+                    if (saved == null || saved.remainingSeconds != quota.remainingSeconds || saved.newDevice != quota.newDevice) {
+                        commit(loaded().withQuota(identity, quota))
+                    }
+                }
+            }
+            return TopUpOutcome.SUFFICIENT
+        }
+        val claimLimit = maxClaims.coerceIn(1, MaxClaims)
+        var claimedAny = false
+        var noGrowth = false
+        var queryFailed = false
         // At most MaxClaims per run, so a one-second reward cannot keep this loop going for ever.
-        for (count in 0 until MaxClaims) {
+        for (count in 0 until claimLimit) {
             if (!allowed() || quota.remainingSeconds >= TargetSeconds) break
+            if (count > 0) {
+                pauseBetweenClaims()
+                if (!allowed()) break
+            }
             val previous = quota.remainingSeconds
-            try {
-                val claimed = locks.withLock(identity) {
+            val claimed = try {
+                locks.withLock(identity) {
                     if (!allowed()) return@withLock false
                     rewards.claim(credentials)
                     true
                 }
-                if (!claimed) break
-                quota = quotaReader.query(credentials)
             } catch (cancelled: CancellationException) {
                 // The listener left; that says nothing about the claim, so it is not held against the account.
                 throw cancelled
             } catch (failure: Throwable) {
                 withContext(NonCancellable) { mutex.withLock { recordFailure(identity, failure) } }
+                if (claimedAny) {
+                    mutex.withLock {
+                        val current = loaded()
+                        if (current.records.any { it.identity == identity }) {
+                            commit(current.withQuota(identity, quota))
+                        }
+                    }
+                }
+                return if ((failure as? XmlyException)?.code == "login_expired") {
+                    TopUpOutcome.EXPIRED
+                } else {
+                    TopUpOutcome.PAUSED
+                }
+            }
+            if (!claimed) break
+            quota = try {
+                quotaReader.query(credentials)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: XmlyException) {
+                if (failure.code == "login_expired") {
+                    withContext(NonCancellable) { mutex.withLock { recordFailure(identity, failure) } }
+                    return TopUpOutcome.EXPIRED
+                }
+                // Claim already confirmed by server; transient balance-read failure must not permanently pause rewards.
+                queryFailed = true
+                break
+            } catch (_: Throwable) {
+                queryFailed = true
                 break
             }
-            if (quota.remainingSeconds <= previous) break
+            if (quota.remainingSeconds <= previous) {
+                noGrowth = true
+                break
+            }
+            claimedAny = true
         }
         mutex.withLock { if (allowed()) commit(loaded().withQuota(identity, quota)) }
+        return when {
+            claimedAny -> TopUpOutcome.CLAIMED
+            noGrowth -> TopUpOutcome.NO_GROWTH
+            queryFailed -> TopUpOutcome.QUERY_FAILED
+            else -> TopUpOutcome.SUFFICIENT
+        }
     }
 
     /** Caller holds [mutex]. */
@@ -287,5 +388,7 @@ class AccountRepository(
         const val LowSeconds = 7_200
         const val TargetSeconds = 14_400
         const val MaxClaims = 64
+        const val MinClaimIntervalMs = 2_500L
+        const val MaxClaimIntervalMs = 5_500L
     }
 }

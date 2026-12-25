@@ -269,7 +269,12 @@ internal class FqNovelBookDataSource(
         // 3. Stream from CDN body and decrypt in-place.
         val stream = ensureBodyStream()
         val readStartPos = currentPos
-        val n = stream.read(buffer, offset, toRead)
+        val clampedToRead = if (currentPos < moovStart) {
+            minOf(toRead.toLong(), moovStart - currentPos).toInt()
+        } else {
+            toRead
+        }
+        val n = stream.read(buffer, offset, clampedToRead)
         if (n == C.RESULT_END_OF_INPUT) {
             bytesRemaining = 0L
             return C.RESULT_END_OF_INPUT
@@ -320,6 +325,15 @@ internal class FqNovelBookDataSource(
             try {
                 ds.open(spec)
                 validateOpenedUri(ds)
+                if (position > 0L) {
+                    val contentRange = findHeaderIgnoreCase(ds.responseHeaders, "Content-Range")
+                    val rangeInfo = parseContentRange(contentRange)
+                    if (rangeInfo == null || rangeInfo.start != position) {
+                        throw IOException(
+                            "番茄音频流分段响应异常（期望偏移 $position，实际响应 ${contentRange ?: "HTTP 200"}）",
+                        )
+                    }
+                }
                 bodyStream = ds
                 bodyStreamPos = position
                 return
@@ -362,15 +376,13 @@ internal class FqNovelBookDataSource(
     private fun loadPreparedFromUrl(url: String, aesKey: ByteArray): LoadedHeader {
         val probe = fetchRange(url, 0L, INITIAL_PROBE_BYTES.toLong())
         val totalSize = probe.totalSize
-        // Non-Range server (HTTP 200 without Content-Range) or tiny file completely inside initial probe.
-        if (!probe.isPartial || totalSize <= 0L) {
-            val full = if (probe.isPartial) {
-                probe.bytes
-            } else {
-                probe.bytes
-            }
-            val decrypted = FqMp4CencDecryptor.decryptWhole(full, aesKey)
+        // Non-Range server (HTTP 200 without Content-Range): probe already downloaded the full body.
+        if (!probe.isPartial) {
+            val decrypted = FqMp4CencDecryptor.decryptWhole(probe.bytes, aesKey)
             return LoadedHeader.WholeBuffer(decrypted)
+        }
+        if (totalSize <= 0L) {
+            throw IOException("番茄音频分段响应缺少文件总大小")
         }
         if (probe.bytes.size.toLong() >= totalSize) {
             val decrypted = FqMp4CencDecryptor.decryptWhole(probe.bytes, aesKey)
@@ -463,8 +475,17 @@ internal class FqNovelBookDataSource(
             validateOpenedUri(ds)
             val headers = ds.responseHeaders
             val contentRange = findHeaderIgnoreCase(headers, "Content-Range")
-            val totalFromRange = parseContentRangeTotal(contentRange)
-            val isPartial = totalFromRange > 0L
+            val rangeInfo = parseContentRange(contentRange)
+            val totalFromRange = rangeInfo?.total ?: -1L
+            val isPartial = rangeInfo != null
+            if (position > 0L && (rangeInfo == null || rangeInfo.start != position)) {
+                throw IOException(
+                    "番茄音频分段读取失败（期望偏移 $position，实际响应 ${contentRange ?: "HTTP 200"}）",
+                )
+            }
+            if (position == 0L && rangeInfo != null && rangeInfo.total == null) {
+                throw IOException("番茄音频分段响应缺少文件总大小（$contentRange）")
+            }
             val maxBytes = if (isPartial) {
                 minOf(length, MAX_MOOV_BYTES.toLong()).toInt()
             } else {
@@ -649,12 +670,20 @@ internal class FqNovelBookDataSource(
         fun findHeaderIgnoreCase(headers: Map<String, List<String>>, name: String): String? =
             headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
 
-        fun parseContentRangeTotal(header: String?): Long {
-            if (header.isNullOrBlank()) return -1L
-            val slash = header.lastIndexOf('/')
-            if (slash < 0 || slash + 1 >= header.length) return -1L
-            val tail = header.substring(slash + 1).trim()
-            return if (tail == "*") -1L else tail.toLongOrNull() ?: -1L
+        val CONTENT_RANGE_REGEX = Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOption.IGNORE_CASE)
+
+        data class ContentRangeInfo(val start: Long, val end: Long, val total: Long?)
+
+        fun parseContentRange(header: String?): ContentRangeInfo? {
+            if (header.isNullOrBlank()) return null
+            val match = CONTENT_RANGE_REGEX.matchEntire(header.trim()) ?: return null
+            val start = match.groupValues[1].toLongOrNull() ?: return null
+            val end = match.groupValues[2].toLongOrNull() ?: return null
+            val totalRaw = match.groupValues[3]
+            val total = if (totalRaw == "*") null else totalRaw.toLongOrNull() ?: return null
+            if (start < 0L || end < start) return null
+            if (total != null && total <= end) return null
+            return ContentRangeInfo(start, end, total)
         }
     }
 }

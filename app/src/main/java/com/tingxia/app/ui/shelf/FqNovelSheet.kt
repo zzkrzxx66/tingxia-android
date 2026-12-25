@@ -33,7 +33,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,7 +55,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,6 +105,7 @@ fun FqNovelCatalogScreen(
     viewModel: ShelfViewModel = hiltViewModel(),
     externalSearchOpen: Boolean? = null,
     onExternalSearchOpenChange: ((Boolean) -> Unit)? = null,
+    active: Boolean = true,
 ) {
     val catalogError by viewModel.error.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -132,7 +134,10 @@ fun FqNovelCatalogScreen(
         viewModel.loadFqDiscover()
     }
 
-    androidx.activity.compose.BackHandler(enabled = fqSelectedBook != null || fqHasSearched || externalSearchOpen == true) {
+    androidx.activity.compose.BackHandler(
+        enabled = active && (fqImporting || fqSelectedBook != null || fqHasSearched || externalSearchOpen == true),
+    ) {
+        if (fqImporting) return@BackHandler
         if (fqSelectedBook != null) {
             viewModel.clearFqSelection()
         } else if (fqHasSearched) {
@@ -188,6 +193,7 @@ fun FqNovelCatalogScreen(
                 onLoadMore = viewModel::loadMoreFqNovel,
                 onClearHistory = viewModel::clearFqHistory,
                 onSelectBook = viewModel::selectFqBook,
+                onRetryVoices = { fqSelectedBook?.let(viewModel::selectFqBook) },
                 onImport = { book, choice ->
                     viewModel.importFqNovel(book, choice) { bookId ->
                         onOpenBook(bookId)
@@ -223,6 +229,7 @@ fun FqNovelCatalog(
     onSelectBook: (FqSearchBook) -> Unit,
     onBack: () -> Unit = {},
     onImport: (FqSearchBook, FqVoiceChoice) -> Unit,
+    onRetryVoices: () -> Unit = {},
 ) {
     AnimatedContent(
         targetState = selectedBook,
@@ -245,6 +252,7 @@ fun FqNovelCatalog(
                 loading = loading,
                 importing = importing,
                 onImport = onImport,
+                onRetryVoices = onRetryVoices,
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -286,11 +294,13 @@ fun FqNovelCatalog(
                         onRetry = onRetryDiscover,
                     )
                     hasSearched && searchResults.isEmpty() && !loading -> OnlineEmpty(query)
-                    else -> LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = rememberBottomBarClearance(24.dp)),
-                    ) {
-                        item {
+                    else -> {
+                        val uniqueResults = remember(searchResults) { searchResults.distinctBy { it.bookId } }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = rememberBottomBarClearance(24.dp)),
+                        ) {
+                            item(key = "search_header") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -306,19 +316,19 @@ fun FqNovelCatalog(
                                 )
                                 Spacer(Modifier.weight(1f))
                                 Text(
-                                    stringResource(R.string.online_result_count, searchResults.size),
+                                    stringResource(R.string.online_result_count, uniqueResults.size),
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
-                        itemsIndexed(searchResults, key = { _, it -> it.bookId }) { index, book ->
+                        itemsIndexed(uniqueResults, key = { index, it -> "search_${it.bookId}_$index" }) { index, book ->
                             if (index > 0) {
                                 TxMediaHairlineDivider(startIndent = 78.dp, endIndent = 0.dp)
                             }
                             OnlineBookCard(book = book, onClick = { onSelectBook(book) })
                         }
-                        item {
+                        item(key = "search_footer") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -346,6 +356,7 @@ fun FqNovelCatalog(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -448,8 +459,8 @@ private fun OnlineWelcome(
                 }
             }
         } else {
-            items(sections, key = { it.title }) { section ->
-                val rowBooks = if (section == sections.firstOrNull() && section.books.size > 1) {
+            itemsIndexed(sections, key = { idx, it -> "section_${idx}_${it.title}" }) { idx, section ->
+                val rowBooks = if (idx == 0 && section.books.size > 1) {
                     section.books.drop(1)
                 } else {
                     section.books
@@ -686,7 +697,8 @@ private fun SearchHistoryRow(
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(history, key = { it }) { term ->
+            val uniqueHistory = history.distinct()
+            itemsIndexed(uniqueHistory, key = { idx, term -> "hist_${idx}_$term" }) { _, term ->
                 Surface(
                     onClick = { onSearch(term) },
                     shape = RoundedCornerShape(6.dp),
@@ -807,13 +819,18 @@ private fun FqVoicePicker(
     loading: Boolean,
     importing: Boolean,
     onImport: (FqSearchBook, FqVoiceChoice) -> Unit,
+    onRetryVoices: () -> Unit = {},
 ) {
     val previewOwner = "catalog:${book.bookId}"
     val preview = com.tingxia.app.ui.components.rememberVoicePreview(previewOwner)
     val previewState by preview.state.collectAsStateWithLifecycle()
-    val audioBooks = voices?.audioBooks.orEmpty()
-    val ttsTones = voices?.ttsTones.orEmpty()
+    val audioBooks = remember(voices) { voices?.audioBooks.orEmpty().distinctBy { it.audioBookId } }
+    val ttsTones = remember(voices) { voices?.ttsTones.orEmpty().distinctBy { it.toneId } }
     val recommended = voices?.recommendToneId
+    var importingVoiceKey by remember(book.bookId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(importing) {
+        if (!importing) importingVoiceKey = null
+    }
 
     val dark = LocalAppDarkTheme.current
     val coverUrl = book.displayCoverUrl ?: voices?.coverUrl
@@ -939,7 +956,8 @@ private fun FqVoicePicker(
                     )
                 }
             }
-            itemsIndexed(audioBooks, key = { _, it -> it.audioBookId }) { idx, tone ->
+            itemsIndexed(audioBooks, key = { idx, it -> "audio_${it.audioBookId}_$idx" }) { idx, tone ->
+                val rowKey = "real:${tone.audioBookId}"
                 if (idx > 0) TxMediaHairlineDivider(startIndent = 52.dp)
                 VoiceRow(
                     icon = Icons.Outlined.Headphones,
@@ -948,9 +966,13 @@ private fun FqVoicePicker(
                         stringResource(R.string.tone_info_missing)
                     },
                     badge = null,
-                    importing = importing,
-                    enabled = !loading,
-                    onImport = { preview.stop(previewOwner); onImport(book, FqVoiceChoice.Real(tone)) },
+                    importing = importing && importingVoiceKey == rowKey,
+                    enabled = !loading && !importing,
+                    onImport = {
+                        importingVoiceKey = rowKey
+                        preview.stop(previewOwner)
+                        onImport(book, FqVoiceChoice.Real(tone))
+                    },
                     preview = { com.tingxia.app.ui.components.VoicePreviewButton(previewOwner, FqVoiceChoice.Real(tone), preview, !importing) },
                 )
             }
@@ -974,29 +996,53 @@ private fun FqVoicePicker(
                         )
                     }
                 }
-                itemsIndexed(ttsTones, key = { _, it -> it.toneId }) { idx, tone ->
+                itemsIndexed(ttsTones, key = { idx, it -> "tts_${it.toneId}_$idx" }) { idx, tone ->
+                    val rowKey = "tts:${tone.toneId}"
                     if (idx > 0) TxMediaHairlineDivider(startIndent = 52.dp)
                     VoiceRow(
                         icon = if (tone.multiRole) Icons.Outlined.RecordVoiceOver else Icons.Rounded.GraphicEq,
                         title = tone.title,
                         subtitle = tone.description ?: stringResource(R.string.online_tts_generic),
                         badge = if (tone.toneId == recommended) stringResource(R.string.online_tts_recommended) else null,
-                        importing = importing,
-                        enabled = !loading,
-                        onImport = { preview.stop(previewOwner); onImport(book, FqVoiceChoice.Tts(book.bookId, tone)) },
+                        importing = importing && importingVoiceKey == rowKey,
+                        enabled = !loading && !importing,
+                        onImport = {
+                            importingVoiceKey = rowKey
+                            preview.stop(previewOwner)
+                            onImport(book, FqVoiceChoice.Tts(book.bookId, tone))
+                        },
                         preview = { com.tingxia.app.ui.components.VoicePreviewButton(previewOwner, FqVoiceChoice.Tts(book.bookId, tone), preview, !importing) },
                     )
                 }
             }
 
             if (audioBooks.isEmpty() && ttsTones.isEmpty() && !loading) {
-                item {
-                    Text(
-                        stringResource(R.string.online_voices_none),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                    )
+                item(key = "voices_empty_or_error") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (voices == null) {
+                                "获取收听方式失败，请检查网络后重试"
+                            } else {
+                                stringResource(R.string.online_voices_none)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        TextButton(onClick = onRetryVoices) {
+                            Text(
+                                text = stringResource(R.string.retry),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                    }
                 }
             }
         }
