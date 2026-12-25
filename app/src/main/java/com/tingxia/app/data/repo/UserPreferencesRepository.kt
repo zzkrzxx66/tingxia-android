@@ -82,6 +82,10 @@ class UserPreferencesRepository @Inject constructor(
         val BOOK_AUDIO_ENHANCE_MODE = stringPreferencesKey("book_audio_enhance_mode")
         val SLEEP_FADE_OUT_ENABLED = booleanPreferencesKey("sleep_fade_out_enabled")
         val SLEEP_SHAKE_TO_EXTEND = booleanPreferencesKey("sleep_shake_to_extend")
+        val APP_UPDATE_AUTO_CHECK = booleanPreferencesKey("app_update_auto_check")
+        val APP_UPDATE_IGNORED_VERSION = stringPreferencesKey("app_update_ignored_version")
+        val APP_UPDATE_LAST_CHECKED_AT = androidx.datastore.preferences.core.longPreferencesKey("app_update_last_checked_at")
+        val APP_UPDATE_MIRROR_PREFIX = stringPreferencesKey("app_update_mirror_prefix")
     }
 
     val themeMode: Flow<ThemeMode> = preferencesFlow.map { prefs ->
@@ -291,6 +295,26 @@ class UserPreferencesRepository @Inject constructor(
     val sleepShakeToExtend: Flow<Boolean> = preferencesFlow.map { it[Keys.SLEEP_SHAKE_TO_EXTEND] ?: true }
     suspend fun setSleepShakeToExtend(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SLEEP_SHAKE_TO_EXTEND] = enabled }
+    }
+
+    val appUpdateAutoCheck: Flow<Boolean> = preferencesFlow.map { it[Keys.APP_UPDATE_AUTO_CHECK] ?: true }
+    suspend fun setAppUpdateAutoCheck(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.APP_UPDATE_AUTO_CHECK] = enabled }
+    }
+
+    val appUpdateIgnoredVersion: Flow<String> = preferencesFlow.map { it[Keys.APP_UPDATE_IGNORED_VERSION].orEmpty() }
+    suspend fun setAppUpdateIgnoredVersion(version: String) {
+        context.dataStore.edit { it[Keys.APP_UPDATE_IGNORED_VERSION] = version.trim() }
+    }
+
+    val appUpdateLastCheckedAt: Flow<Long> = preferencesFlow.map { it[Keys.APP_UPDATE_LAST_CHECKED_AT] ?: 0L }
+    suspend fun setAppUpdateLastCheckedAt(atMs: Long) {
+        context.dataStore.edit { it[Keys.APP_UPDATE_LAST_CHECKED_AT] = atMs }
+    }
+
+    val appUpdateMirrorPrefix: Flow<String> = preferencesFlow.map { it[Keys.APP_UPDATE_MIRROR_PREFIX].orEmpty() }
+    suspend fun setAppUpdateMirrorPrefix(prefix: String) {
+        context.dataStore.edit { it[Keys.APP_UPDATE_MIRROR_PREFIX] = prefix.trim() }
     }
 
     suspend fun snapshot(): PreferencesSnapshot {

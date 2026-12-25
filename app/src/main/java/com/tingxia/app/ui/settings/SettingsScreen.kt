@@ -99,6 +99,7 @@ import com.tingxia.app.music.model.MusicQuality
 import com.tingxia.app.player.BookAudioEnhanceMode
 import com.tingxia.app.player.PlaybackSpeeds
 import com.tingxia.app.player.SeekOffsets
+import com.tingxia.app.update.AppUpdateState
 import com.tingxia.app.ui.components.AppIcons
 import com.tingxia.app.ui.designsystem.ApplyWhenSettled
 import com.tingxia.app.ui.designsystem.LocalDockHeight
@@ -185,6 +186,9 @@ fun SettingsScreen(
     val retrySettings by viewModel.retrySettings.collectAsStateWithLifecycle()
     val lastBackupAt by viewModel.lastBackupAt.collectAsStateWithLifecycle()
     val updateCheck by viewModel.updateCheckEnabled.collectAsStateWithLifecycle()
+    val appUpdateAutoCheck by viewModel.appUpdateAutoCheck.collectAsStateWithLifecycle()
+    val appUpdateMirrorPrefix by viewModel.appUpdateMirrorPrefix.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val snackbar = remember { SnackbarHostState() }
@@ -195,6 +199,7 @@ fun SettingsScreen(
     var qualitySheetTarget by remember { mutableStateOf<QualitySheetTarget?>(null) }
     var errorPolicySheet by remember { mutableStateOf(false) }
     var batteryDialog by remember { mutableStateOf(false) }
+    var mirrorDialog by remember { mutableStateOf(false) }
 
     val exportBackup = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -587,6 +592,34 @@ fun SettingsScreen(
                     item { shape ->
                         TxSplicedSettingsRow(
                             shape = shape,
+                            title = "自动检查应用更新",
+                            icon = Icons.Outlined.SystemUpdateAlt,
+                            tone = TxSettingsTone.Listen,
+                            supporting = "启动时每 24 小时从 GitHub Releases 静默检查一次新版本",
+                            checked = appUpdateAutoCheck,
+                            onClick = { viewModel.setAppUpdateAutoCheck(!appUpdateAutoCheck) },
+                            trailing = { TxSwitch(checked = appUpdateAutoCheck, onCheckedChange = null) },
+                        )
+                    }
+                    item { shape ->
+                        TxSplicedSettingsRow(
+                            shape = shape,
+                            title = "更新下载加速镜像",
+                            icon = Icons.Outlined.CloudDownload,
+                            tone = TxSettingsTone.Neutral,
+                            supporting = if (appUpdateMirrorPrefix.isBlank()) {
+                                "当前使用 GitHub 官方直连（可选填 https:// 镜像前缀）"
+                            } else {
+                                appUpdateMirrorPrefix
+                            },
+                            endValue = if (appUpdateMirrorPrefix.isBlank()) "直连" else "已配置",
+                            showChevron = true,
+                            onClick = { mirrorDialog = true },
+                        )
+                    }
+                    item { shape ->
+                        TxSplicedSettingsRow(
+                            shape = shape,
                             title = stringResource(R.string.settings_update_check),
                             icon = Icons.Outlined.SystemUpdateAlt,
                             tone = TxSettingsTone.Book,
@@ -719,17 +752,76 @@ fun SettingsScreen(
                         )
                     }
                     item { shape ->
+                        val updateBadge = when (val st = appUpdateState) {
+                            is AppUpdateState.Checking -> "检查中…"
+                            is AppUpdateState.Available -> "新版本 v${st.release.versionName}"
+                            is AppUpdateState.Downloading -> {
+                                if (st.totalBytes > 0L) {
+                                    val pct = ((st.downloadedBytes * 100L) / st.totalBytes).coerceIn(0L, 100L)
+                                    "下载中 $pct%"
+                                } else {
+                                    "下载中…"
+                                }
+                            }
+                            is AppUpdateState.Verifying -> "校验中…"
+                            is AppUpdateState.ReadyToInstall -> "待安装 v${st.release.versionName}"
+                            is AppUpdateState.UpToDate -> "${BuildConfig.VERSION_NAME} · 已最新"
+                            else -> "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                        }
                         TxSplicedSettingsRow(
                             shape = shape,
-                            title = "当前版本",
+                            title = "检查应用更新",
                             icon = Icons.Outlined.Info,
                             tone = TxSettingsTone.Neutral,
-                            endValue = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            supporting = "当前版本 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · 点击在线检查与更新",
+                            endValue = updateBadge,
+                            showChevron = true,
+                            onClick = viewModel::checkOrOpenAppUpdate,
                         )
                     }
                 }
             }
         }
+    }
+
+    if (mirrorDialog) {
+        var draft by remember(appUpdateMirrorPrefix) { mutableStateOf(appUpdateMirrorPrefix) }
+        TxAlertDialog(
+            onDismissRequest = { mirrorDialog = false },
+            title = { Text("更新下载加速镜像") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "可选填支持 GitHub Releases 的 https:// 镜像前缀（例如 https://gh-proxy.com/），留空则使用官方直连。安装包均通过官方 SHA-256 校验。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = true,
+                        placeholder = { Text("留空使用 GitHub 官方直连") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (viewModel.setAppUpdateMirrorPrefix(draft)) {
+                            mirrorDialog = false
+                        }
+                    },
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { mirrorDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 
     if (textSizeSheet) {

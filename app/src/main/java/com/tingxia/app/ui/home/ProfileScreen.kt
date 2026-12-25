@@ -68,6 +68,8 @@ import com.tingxia.app.ui.shelf.ShelfViewModel
 import com.tingxia.app.ui.shelf.XimalayaCatalogViewModel
 import com.tingxia.app.ui.stats.StatsUiState
 import com.tingxia.app.ui.stats.StatsViewModel
+import com.tingxia.app.update.AppUpdateState
+import com.tingxia.app.update.AppUpdateViewModel
 import com.tingxia.app.ximalaya.XimalayaErrorMapper
 import io.github.marckuku.listentime.core.account.AccountsState
 
@@ -88,7 +90,9 @@ fun ProfileScreen(
     onOpenPlugins: () -> Unit,
     onOpenSettings: () -> Unit,
     statsViewModel: StatsViewModel = hiltViewModel(),
+    appUpdateViewModel: AppUpdateViewModel = hiltViewModel(),
 ) {
+    val appUpdateState by appUpdateViewModel.state.collectAsStateWithLifecycle()
     val books by shelfViewModel.books.collectAsStateWithLifecycle()
     val xmlyAccounts by ximalayaCatalogViewModel.accountsState.collectAsStateWithLifecycle()
     val xmlyAvatars by ximalayaCatalogViewModel.accountAvatars.collectAsStateWithLifecycle()
@@ -466,14 +470,26 @@ fun ProfileScreen(
             }
 
             item(key = "version_footer") {
+                val footerLabel = when (val st = appUpdateState) {
+                    is AppUpdateState.Available -> "听匣 ${BuildConfig.VERSION_NAME} · 发现新版本 v${st.release.versionName}"
+                    is AppUpdateState.ReadyToInstall -> "听匣 ${BuildConfig.VERSION_NAME} · 新版本待安装"
+                    is AppUpdateState.Downloading -> "听匣 ${BuildConfig.VERSION_NAME} · 正在下载更新"
+                    is AppUpdateState.Checking -> "听匣 ${BuildConfig.VERSION_NAME} · 检查更新中…"
+                    else -> "听匣 ${BuildConfig.VERSION_NAME} · 点击检查更新"
+                }
+                val hasUpdate = appUpdateState is AppUpdateState.Available ||
+                    appUpdateState is AppUpdateState.ReadyToInstall ||
+                    appUpdateState is AppUpdateState.Downloading
                 Text(
-                    text = "听匣 ${BuildConfig.VERSION_NAME}",
+                    text = footerLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = scheme.onSurfaceVariant.copy(alpha = 0.52f),
+                    color = if (hasUpdate) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.52f),
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 20.dp),
+                        .padding(top = 12.dp)
+                        .clickable(onClick = appUpdateViewModel::checkOrOpenUpdate)
+                        .padding(vertical = 8.dp),
                 )
             }
         }

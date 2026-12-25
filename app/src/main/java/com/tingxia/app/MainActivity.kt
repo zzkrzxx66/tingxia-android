@@ -16,13 +16,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tingxia.app.data.repo.UserPreferencesRepository
 import com.tingxia.app.data.repo.ThemeMode
 import com.tingxia.app.ui.navigation.TingXiaNavHost
 import com.tingxia.app.ui.theme.TingXiaTheme
+import com.tingxia.app.update.AppUpdateHostSheet
+import com.tingxia.app.update.AppUpdateRepository
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.delay
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -50,6 +54,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var musicDownloadRepository: com.tingxia.app.music.download.MusicDownloadRepository
 
+    @Inject
+    lateinit var appUpdateRepository: AppUpdateRepository
+
     override fun onStart() {
         super.onStart()
         com.tingxia.app.music.audio.MusicAppVisibility.visible.value = true
@@ -65,6 +72,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
+            appUpdateRepository.cleanupOldApks()
             if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
                 if (intent.getBooleanExtra("open_music", false)) musicOpenRequests.value++
                 if (intent.getBooleanExtra("open_book_player", false)) bookPlayerOpenRequests.value++
@@ -121,6 +129,10 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = androidx.compose.material3.MaterialTheme.colorScheme.background,
                 ) {
+                    LaunchedEffect(Unit) {
+                        delay(3_000L)
+                        appUpdateRepository.checkForUpdate(manual = false)
+                    }
                     val musicOpenRequest by musicOpenRequests.collectAsStateWithLifecycle()
                     val bookPlayerOpenRequest by bookPlayerOpenRequests.collectAsStateWithLifecycle()
                     val musicDownloadRequest by musicDownloadsOpenRequests.collectAsStateWithLifecycle()
@@ -131,6 +143,7 @@ class MainActivity : ComponentActivity() {
                         downloadsOpenRequest = downloadRequest,
                         musicDownloadsOpenRequest = musicDownloadRequest,
                     )
+                    AppUpdateHostSheet(repository = appUpdateRepository)
                 }
             }
         }

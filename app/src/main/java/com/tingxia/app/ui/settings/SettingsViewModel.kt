@@ -9,6 +9,9 @@ import com.tingxia.app.data.repo.ThemeMode
 import com.tingxia.app.data.repo.PlaybackErrorPolicy
 import com.tingxia.app.player.BookAudioEnhanceMode
 import com.tingxia.app.player.SeekOffsets
+import com.tingxia.app.update.AppUpdateRepository
+import com.tingxia.app.update.AppUpdateState
+import com.tingxia.app.update.AppVersion
 import androidx.media3.common.util.UnstableApi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,6 +26,7 @@ class SettingsViewModel @Inject constructor(
     private val preferences: UserPreferencesRepository,
     private val mediaPreferences: MediaPreferencesRepository,
     private val backupOperations: com.tingxia.app.data.backup.BackupOperations,
+    private val appUpdateRepository: AppUpdateRepository,
 ) : ViewModel() {
 
     val themeMode: StateFlow<ThemeMode> = preferences.themeMode
@@ -45,6 +49,14 @@ class SettingsViewModel @Inject constructor(
 
     val updateCheckEnabled: StateFlow<Boolean> = preferences.updateCheckEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val appUpdateAutoCheck: StateFlow<Boolean> = preferences.appUpdateAutoCheck
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val appUpdateMirrorPrefix: StateFlow<String> = preferences.appUpdateMirrorPrefix
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
+    val appUpdateState: StateFlow<AppUpdateState> = appUpdateRepository.state
 
     val playbackErrorPolicy: StateFlow<PlaybackErrorPolicy> = preferences.playbackErrorPolicy
         .stateIn(
@@ -127,6 +139,38 @@ class SettingsViewModel @Inject constructor(
 
     fun setUpdateCheckEnabled(enabled: Boolean) {
         viewModelScope.launch { preferences.setUpdateCheckEnabled(enabled) }
+    }
+
+    fun setAppUpdateAutoCheck(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAppUpdateAutoCheck(enabled) }
+    }
+
+    fun setAppUpdateMirrorPrefix(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty() && AppVersion.sanitizeMirrorPrefix(trimmed).isEmpty()) {
+            _error.value = "加速镜像须为有效的 https:// 地址"
+            return false
+        }
+        val clean = AppVersion.sanitizeMirrorPrefix(trimmed)
+        viewModelScope.launch {
+            preferences.setAppUpdateMirrorPrefix(clean)
+            _message.value = if (clean.isEmpty()) "已恢复 GitHub 官方直连" else "已保存下载加速镜像"
+        }
+        return true
+    }
+
+    fun checkOrOpenAppUpdate() {
+        when (appUpdateState.value) {
+            is AppUpdateState.Available,
+            is AppUpdateState.Downloading,
+            is AppUpdateState.Verifying,
+            is AppUpdateState.ReadyToInstall,
+            -> appUpdateRepository.openSheet()
+            else -> {
+                appUpdateRepository.openSheet()
+                appUpdateRepository.checkForUpdate(manual = true)
+            }
+        }
     }
 
     fun setSkipSilenceEnabled(enabled: Boolean) {
