@@ -204,23 +204,23 @@ fun UnifiedCarouselMiniPlayer(
     val capsuleShape = RoundedCornerShape(22.dp)
     val progressColor = scheme.primary
     val trackColor = scheme.outlineVariant.copy(alpha = 0.45f)
-    val barBg = if (dark) scheme.surfaceContainerHigh.copy(alpha = 0.94f) else scheme.surface.copy(alpha = 0.94f)
-    val barBorder = if (dark) Color.White.copy(alpha = 0.12f) else scheme.outlineVariant.copy(alpha = 0.72f)
+    val barBg = if (dark) scheme.surfaceContainerHigh.copy(alpha = 0.96f) else scheme.surface.copy(alpha = 0.97f)
+    val barBorder = if (dark) Color.White.copy(alpha = 0.11f) else Color(0xFFE3E7EE)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 5.dp)
             .shadow(
-                elevation = if (dark) 0.dp else 10.dp,
+                elevation = if (dark) 0.dp else 6.dp,
                 shape = capsuleShape,
-                ambientColor = Color.Black.copy(alpha = 0.08f),
-                spotColor = Color.Black.copy(alpha = 0.10f),
+                ambientColor = Color.Black.copy(alpha = 0.05f),
+                spotColor = Color.Black.copy(alpha = 0.07f),
             )
             .clip(capsuleShape)
             .background(barBg)
-            .border(0.6.dp, barBorder, capsuleShape)
+            .border(0.5.dp, barBorder, capsuleShape)
             .pointerInput(canSwipe, density) {
                 val openThreshold = with(density) { MiniOpenThreshold.toPx() }
                 val threshold = with(density) { MiniSwipeThreshold.toPx() }

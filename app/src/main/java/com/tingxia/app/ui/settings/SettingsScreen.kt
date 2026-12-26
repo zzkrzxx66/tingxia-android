@@ -18,6 +18,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -362,7 +363,7 @@ fun SettingsScreen(
     val audiobookSummary = buildList {
         add("倍速 ${PlaybackSpeeds.label(speed)}")
         if (bookAudioEnhanceMode != BookAudioEnhanceMode.OFF) add(bookAudioEnhanceMode.label)
-        add(if (updateCheck) "每 ${updateIntervalHours}h 追更" else "追更已关")
+        add(if (updateCheck) "每 $updateIntervalHours 小时追更" else "追更已关")
     }.joinToString(" · ")
 
     val musicSummary = buildList {
@@ -452,7 +453,7 @@ fun SettingsScreen(
                         SettingsSection.ROOT -> {
                             // ── Group 1: Appearance ──────────────────────────────────
                             TxSplicedSettingsGroup(title = "外观") {
-                                item { _ ->
+                                item(insetDivider = false) { _ ->
                                     ThemeSampleCard(
                                         mode = themeMode,
                                         onSelect = viewModel::setThemeMode,
@@ -621,7 +622,7 @@ fun SettingsScreen(
                                     "关闭「跟随系统取色」后可手动选择点缀色预设。"
                                 },
                             ) {
-                                item { _ ->
+                                item(insetDivider = false) { _ ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -642,10 +643,11 @@ fun SettingsScreen(
                             }
 
                             TxSplicedSettingsGroup(title = "界面字号") {
-                                item { _ ->
+                                item(insetDivider = false) { _ ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .clickable(role = Role.Button) { textSizeSheet = true }
                                             .padding(horizontal = 16.dp, vertical = 14.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -653,7 +655,7 @@ fun SettingsScreen(
                                             text = "当前字号预览",
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = scheme.onSurfaceVariant,
+                                            color = scheme.onSurfaceVariant.copy(alpha = 0.80f),
                                         )
                                         Text(
                                             text = "三体 · 第一部",
@@ -664,7 +666,7 @@ fun SettingsScreen(
                                         Text(
                                             text = "第 12 章 · 科学边界 · 剩余 24 分钟",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = scheme.onSurfaceVariant,
+                                            color = scheme.onSurfaceVariant.copy(alpha = 0.82f),
                                         )
                                     }
                                 }
@@ -940,7 +942,7 @@ fun SettingsScreen(
                                 footer = stringResource(R.string.backup_restore_summary),
                             ) {
                                 backupBusy?.let { label ->
-                                    item { _ ->
+                                    item(insetDivider = false) { _ ->
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1191,7 +1193,7 @@ private fun AppUpdateHeroCard(
     onAction: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val cardBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFE4E8F0)
+    val cardBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFE5E9F0)
     val statusLine = when (state) {
         is AppUpdateState.Checking -> "正在从 GitHub Releases 检查最新版本…"
         is AppUpdateState.Available -> "发现新版本 v${state.release.versionName}，可随时下载安装"
@@ -1222,10 +1224,10 @@ private fun AppUpdateHeroCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         color = cardSurface,
         border = BorderStroke(0.5.dp, cardBorder),
-        shadowElevation = if (isDark) 0.dp else 0.5.dp,
+        shadowElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier
@@ -1296,75 +1298,100 @@ private fun ThemeSampleCard(
         ThemeMode.LIGHT to stringResource(R.string.theme_light),
         ThemeMode.DARK to stringResource(R.string.theme_dark),
     )
+    val currentLabel = options.firstOrNull { it.first == mode }?.second.orEmpty()
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .selectableGroup()
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        options.forEach { (option, label) ->
-            val selected = option == mode
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .quietSelectable(
-                        selected = selected,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(option) },
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                val ringColor = animateTxColor(
-                    if (selected) scheme.primary else scheme.outlineVariant,
-                    "themeModeRing",
-                )
-                val labelColor = animateTxColor(
-                    if (selected) scheme.onBackground else scheme.onSurfaceVariant,
-                    "themeModeLabel",
-                )
-                Box(
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "主题外观",
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = scheme.onSurface,
+            )
+            Text(
+                text = currentLabel,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.80f),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            options.forEach { (option, label) ->
+                val selected = option == mode
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .border(if (selected) 2.dp else 0.6.dp, ringColor, RoundedCornerShape(14.dp))
-                        .padding(3.5.dp),
+                        .weight(1f)
+                        .quietSelectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(option) },
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    ThemeMiniScene(
-                        mode = option,
-                        accent = scheme.primary,
+                    val ringColor = animateTxColor(
+                        if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.8f),
+                        "themeModeRing",
+                    )
+                    val labelColor = animateTxColor(
+                        if (selected) scheme.onBackground else scheme.onSurfaceVariant.copy(alpha = 0.82f),
+                        "themeModeLabel",
+                    )
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(66.dp),
-                    )
-                    if (selected) {
-                        Box(
+                            .border(if (selected) 1.8.dp else 0.5.dp, ringColor, RoundedCornerShape(13.dp))
+                            .padding(3.dp),
+                    ) {
+                        ThemeMiniScene(
+                            mode = option,
+                            accent = scheme.primary,
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(5.dp)
-                                .size(16.dp)
-                                .clip(CircleShape)
-                                .background(scheme.primary),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = scheme.onPrimary,
-                                modifier = Modifier.size(11.dp),
-                            )
+                                .fillMaxWidth()
+                                .height(64.dp),
+                        )
+                        if (selected) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = scheme.onPrimary,
+                                    modifier = Modifier.size(10.5.dp),
+                                )
+                            }
                         }
                     }
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    text = label,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = labelColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }
@@ -1376,16 +1403,21 @@ private fun ThemeMiniScene(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
-    val lightBg = Color(0xFFF3F5F8)
+    val lightBg = Color(0xFFF2F4F8)
     val darkBg = Color(0xFF0C0D10)
     val lightCard = Color(0xFFFFFFFF)
-    val darkCard = Color(0xFF181B22)
-    val lightBar = Color(0xFFE3E7EE)
-    val darkBar = Color(0xFF282C36)
+    val darkCard = Color(0xFF1A1D25)
+    val lightBar = Color(0xFFE2E6EE)
+    val darkBar = Color(0xFF2A2E3A)
+    val innerBorder = when (mode) {
+        ThemeMode.DARK -> Color.White.copy(alpha = 0.08f)
+        else -> Color(0xFFE2E6EE)
+    }
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp)),
+            .clip(RoundedCornerShape(10.dp))
+            .border(0.5.dp, innerBorder, RoundedCornerShape(10.dp)),
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
@@ -1398,26 +1430,26 @@ private fun ThemeMiniScene(
                     drawRect(darkBg, topLeft = Offset(w * 0.5f, 0f), size = Size(w * 0.5f, h))
                 }
             }
-            val cr = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+            val cr = CornerRadius(4.dp.toPx(), 4.dp.toPx())
             drawRoundRect(
                 color = accent.copy(alpha = 0.90f),
-                topLeft = Offset(w * 0.1f, h * 0.17f),
-                size = Size(w * 0.30f, h * 0.14f),
+                topLeft = Offset(w * 0.1f, h * 0.16f),
+                size = Size(w * 0.30f, h * 0.13f),
                 cornerRadius = cr,
             )
             val cardColor = if (mode == ThemeMode.DARK) darkCard else lightCard
             drawRoundRect(
                 color = cardColor,
-                topLeft = Offset(w * 0.1f, h * 0.41f),
-                size = Size(w * 0.8f, h * 0.21f),
+                topLeft = Offset(w * 0.1f, h * 0.38f),
+                size = Size(w * 0.8f, h * 0.24f),
                 cornerRadius = cr,
             )
             val barColor = if (mode == ThemeMode.DARK) darkBar else lightBar
             drawRoundRect(
                 color = barColor,
-                topLeft = Offset(w * 0.1f, h * 0.70f),
-                size = Size(w * 0.54f, h * 0.14f),
-                cornerRadius = cr,
+                topLeft = Offset(w * 0.16f, h * 0.74f),
+                size = Size(w * 0.68f, h * 0.14f),
+                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
             )
         }
     }
@@ -1481,6 +1513,11 @@ private fun AccentPresetGrid(
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(preset.swatch.copy(alpha = alpha))
+                                .border(
+                                    0.5.dp,
+                                    if (palette.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f),
+                                    CircleShape,
+                                )
                                 .semantics { contentDescription = preset.label },
                             contentAlignment = Alignment.Center,
                         ) {

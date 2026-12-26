@@ -76,7 +76,6 @@ import com.tingxia.app.ui.stats.StatsViewModel
 import com.tingxia.app.ui.theme.TxSwitchEmerald
 import com.tingxia.app.update.AppUpdateState
 import com.tingxia.app.update.AppUpdateViewModel
-import com.tingxia.app.ximalaya.XimalayaErrorMapper
 import io.github.marckuku.listentime.core.account.AccountsState
 
 /**
@@ -168,7 +167,7 @@ fun ProfileScreen(
     val scheme = MaterialTheme.colorScheme
     val pageBg = txSettingsPageBackground()
     val palette = rememberTxSettingsSplicedPalette()
-    val cardBorder = if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFE4E8F0)
+    val cardBorder = if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFE5E9F0)
     val listState = rememberLazyListState()
     val bottomClearance = rememberBottomBarClearance(24.dp)
 
@@ -186,14 +185,14 @@ fun ProfileScreen(
                 .fillMaxSize()
                 .softScrollEdges(listState, fadeColor = pageBg),
             contentPadding = PaddingValues(bottom = bottomClearance),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // ── Top Bar: Clean "我的" Title + Single Settings Action ──────────────
             item(key = "profile_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(48.dp)
                         .padding(start = 20.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -211,9 +210,9 @@ fun ProfileScreen(
                         shape = CircleShape,
                         color = palette.cardSurface,
                         border = BorderStroke(0.5.dp, cardBorder),
-                        shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
+                        shadowElevation = 0.dp,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(38.dp)
                             .semantics { contentDescription = "设置" },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -221,7 +220,7 @@ fun ProfileScreen(
                                 imageVector = Icons.Outlined.Settings,
                                 contentDescription = null,
                                 tint = scheme.onSurface,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                             if (hasPendingAppUpdate) {
                                 Box(
@@ -490,12 +489,13 @@ private fun ProfileAccountCard(
         AccountsState.Unavailable -> "点此重试加载加密凭据"
         is AccountsState.Ready -> when {
             primaryAccount == null -> "同步订阅、免费听时余额与云端进度"
-            isExpired -> "UID ${primaryAccount.uid} · 点此重新登录或更新凭证"
-            else -> "UID ${primaryAccount.uid} · 设备 ${primaryAccount.deviceHint}"
+            isExpired -> "UID ${primaryAccount.uid} · 点此重新登录"
+            totalAccounts > 1 -> "UID ${primaryAccount.uid} · 共 $totalAccounts 个账号"
+            else -> "UID ${primaryAccount.uid}"
         }
     }
 
-    val cardShape = RoundedCornerShape(22.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -503,7 +503,7 @@ private fun ProfileAccountCard(
         shape = cardShape,
         color = cardSurface,
         border = BorderStroke(0.5.dp, cardBorder),
-        shadowElevation = if (isDark) 0.dp else 1.dp,
+        shadowElevation = 0.dp,
     ) {
         Box(
             modifier = Modifier
@@ -512,8 +512,8 @@ private fun ProfileAccountCard(
                     if (isConnected) {
                         Modifier.background(
                             Brush.horizontalGradient(
-                                0f to scheme.primary.copy(alpha = if (isDark) 0.08f else 0.04f),
-                                0.65f to Color.Transparent,
+                                0f to scheme.primary.copy(alpha = if (isDark) 0.07f else 0.03f),
+                                0.60f to Color.Transparent,
                                 1f to Color.Transparent,
                             ),
                         )
@@ -522,14 +522,14 @@ private fun ProfileAccountCard(
                     },
                 )
                 .clickable(role = Role.Button, onClick = onClick)
-                .padding(18.dp),
+                .padding(15.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(modifier = Modifier.size(50.dp)) {
+                    Box(modifier = Modifier.size(46.dp)) {
                         Surface(
                             shape = CircleShape,
                             color = when {
@@ -537,7 +537,7 @@ private fun ProfileAccountCard(
                                 primaryAccount != null -> scheme.primary
                                 else -> raisedSurface
                             },
-                            border = BorderStroke(0.6.dp, cardBorder),
+                            border = BorderStroke(0.5.dp, cardBorder),
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             if (avatarUrl != null) {
@@ -563,7 +563,7 @@ private fun ProfileAccountCard(
                                             imageVector = Icons.Outlined.AccountCircle,
                                             contentDescription = null,
                                             tint = scheme.onSurfaceVariant,
-                                            modifier = Modifier.size(26.dp),
+                                            modifier = Modifier.size(24.dp),
                                         )
                                     }
                                 }
@@ -573,7 +573,7 @@ private fun ProfileAccountCard(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .size(13.dp)
+                                    .size(12.dp)
                                     .clip(CircleShape)
                                     .background(cardSurface)
                                     .padding(2.dp)
@@ -583,19 +583,19 @@ private fun ProfileAccountCard(
                         }
                     }
 
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(12.dp))
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
                                 text = titleText,
-                                fontSize = 16.sp,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isExpired) scheme.error else scheme.onSurface,
                                 maxLines = 1,
@@ -606,7 +606,7 @@ private fun ProfileAccountCard(
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(badgeColor.copy(alpha = if (isDark) 0.18f else 0.11f))
+                                        .background(badgeColor.copy(alpha = if (isDark) 0.18f else 0.10f))
                                         .padding(horizontal = 7.dp, vertical = 2.dp),
                                 ) {
                                     Text(
@@ -621,41 +621,43 @@ private fun ProfileAccountCard(
                         }
                         Text(
                             text = subtitleText,
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
                             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                            color = scheme.onSurfaceVariant,
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.80f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
 
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
 
                     Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(raisedSurface)
-                            .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
                         Text(
                             text = if (primaryAccount != null) "管理" else "登录",
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = scheme.onSurfaceVariant,
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            maxLines = 1,
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = scheme.onSurfaceVariant.copy(alpha = 0.72f),
-                            modifier = Modifier.size(16.dp),
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.62f),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
 
                 if (primaryAccount != null && !primaryAccount.expired) {
-                    val quotaText = XimalayaErrorMapper.formatQuota(primaryAccount.quota)
+                    val quotaDisplay = remember(primaryAccount.quota) {
+                        formatProfileQuotaDisplay(
+                            remainingSeconds = primaryAccount.quota.remainingSeconds,
+                            newDevice = primaryAccount.quota.newDevice,
+                        )
+                    }
                     val quotaFraction = remember(primaryAccount.quota) {
                         if (primaryAccount.quota.newDevice && primaryAccount.quota.remainingSeconds <= 0L) {
                             1f
@@ -667,40 +669,67 @@ private fun ProfileAccountCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(13.dp))
                             .background(raisedSurface)
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "剩余听时",
+                                    fontSize = 12.sp,
+                                    color = scheme.onSurfaceVariant.copy(alpha = 0.82f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (quotaDisplay.unlimitedToday) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(TxSwitchEmerald.copy(alpha = if (isDark) 0.18f else 0.11f))
+                                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                    ) {
+                                        Text(
+                                            text = "今日畅听",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TxSwitchEmerald,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "本月剩余免费听时",
-                                fontSize = 12.sp,
-                                color = scheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = quotaText,
+                                text = quotaDisplay.durationText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                                 color = scheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
+                                .height(3.5.dp)
                                 .clip(CircleShape)
                                 .background(scheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(quotaFraction)
-                                    .height(4.dp)
+                                    .height(3.5.dp)
                                     .clip(CircleShape)
                                     .background(scheme.primary),
                             )
@@ -734,10 +763,10 @@ private fun ProfileListeningOverviewCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         color = cardSurface,
         border = BorderStroke(0.5.dp, cardBorder),
-        shadowElevation = if (isDark) 0.dp else 1.dp,
+        shadowElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier
@@ -747,18 +776,18 @@ private fun ProfileListeningOverviewCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 17.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
                         text = "收听足迹",
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = scheme.onSurfaceVariant,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.82f),
                     )
                     if (isLoading) {
                         Box(
@@ -772,8 +801,8 @@ private fun ProfileListeningOverviewCard(
                     } else {
                         Text(
                             text = if (totalMs > 0L) formatProfileDuration(totalMs) else "暂无记录",
-                            fontSize = 26.sp,
-                            lineHeight = 32.sp,
+                            fontSize = 25.sp,
+                            lineHeight = 30.sp,
                             letterSpacing = (-0.5).sp,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
@@ -789,13 +818,13 @@ private fun ProfileListeningOverviewCard(
                         },
                         fontSize = 12.sp,
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        color = scheme.onSurfaceVariant,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
 
                 ProfileMiniSparkline(
                     fractions = sparklineFractions,
@@ -803,18 +832,18 @@ private fun ProfileListeningOverviewCard(
                     loading = isLoading,
                 )
 
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
 
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = "查看收听报告",
-                    tint = scheme.onSurfaceVariant.copy(alpha = 0.62f),
-                    modifier = Modifier.size(19.dp),
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.58f),
+                    modifier = Modifier.size(18.dp),
                 )
             }
 
             HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 18.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
                 thickness = 0.5.dp,
                 color = dividerColor,
             )
@@ -822,7 +851,7 @@ private fun ProfileListeningOverviewCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 13.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ProfileMetricCell(
@@ -899,7 +928,7 @@ private fun ProfileMetricCell(
         Text(
             text = label,
             fontSize = 11.5.sp,
-            color = scheme.onSurfaceVariant,
+            color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
             maxLines = 1,
         )
     }
@@ -917,8 +946,8 @@ private fun ProfileMiniSparkline(
         fractions.indices.maxByOrNull { fractions[it] } ?: (fractions.lastIndex)
     }
     Row(
-        modifier = modifier.height(36.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier.height(34.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
         fractions.forEachIndexed { index, raw ->
@@ -926,20 +955,50 @@ private fun ProfileMiniSparkline(
             val isPeak = !loading && hasData && index == maxIdx
             Box(
                 modifier = Modifier
-                    .width(5.dp)
-                    .height(36.dp * clamped)
+                    .width(4.5.dp)
+                    .height(34.dp * clamped)
                     .clip(RoundedCornerShape(3.dp))
                     .background(
                         when {
                             loading -> scheme.surfaceContainerHigh
                             isPeak -> scheme.primary
-                            hasData -> scheme.primary.copy(alpha = 0.28f)
-                            else -> scheme.outlineVariant.copy(alpha = 0.6f)
+                            hasData -> scheme.primary.copy(alpha = 0.22f)
+                            else -> scheme.outlineVariant.copy(alpha = 0.55f)
                         },
                     ),
             )
         }
     }
+}
+
+internal data class ProfileQuotaDisplay(
+    val durationText: String,
+    val unlimitedToday: Boolean,
+)
+
+internal fun formatProfileQuotaDisplay(
+    remainingSeconds: Long,
+    newDevice: Boolean,
+): ProfileQuotaDisplay {
+    if (newDevice && remainingSeconds <= 0L) {
+        return ProfileQuotaDisplay(durationText = "新设备畅听", unlimitedToday = false)
+    }
+    if (remainingSeconds <= 0L) {
+        return ProfileQuotaDisplay(durationText = "0 分钟", unlimitedToday = false)
+    }
+    val hours = remainingSeconds / 3600L
+    val mins = (remainingSeconds % 3600L) / 60L
+    val secs = remainingSeconds % 60L
+    val duration = when {
+        hours > 0L && mins > 0L -> "$hours 小时 $mins 分钟"
+        hours > 0L -> "$hours 小时"
+        mins > 0L -> "$mins 分钟"
+        else -> "$secs 秒"
+    }
+    return ProfileQuotaDisplay(
+        durationText = duration,
+        unlimitedToday = hours >= 20L,
+    )
 }
 
 internal fun formatProfileDuration(ms: Long): String {

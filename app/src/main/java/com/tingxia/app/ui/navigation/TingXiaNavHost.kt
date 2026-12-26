@@ -65,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
@@ -106,6 +107,7 @@ import com.tingxia.app.ui.designsystem.animateTxColor
 import com.tingxia.app.ui.designsystem.frostedDock
 import com.tingxia.app.ui.designsystem.quietSelectable
 import com.tingxia.app.ui.designsystem.rememberAnimationsEnabled
+import com.tingxia.app.ui.designsystem.txSettingsPageBackground
 import com.tingxia.app.ui.home.BookStoreTabScreen
 import com.tingxia.app.ui.home.BooksShelfTabScreen
 import com.tingxia.app.ui.home.CatalogSource
@@ -874,13 +876,26 @@ fun TingXiaNavHost(
                 ),
         )
 
-        // Grounded native bottom chrome: sleek MiniPlayer floating cleanly above a full-bleed
-        // hairline-bordered tab bar (Apple Podcasts / Spotify / WeRead ergonomics).
+        // Grounded native bottom chrome with a whisper-smooth backdrop scrim so scrolling rows
+        // never poke awkwardly through the gap between the floating MiniPlayer and Tab Bar.
         if (showDock) {
+            val dockScrimBase = if (currentRoute == Routes.PROFILE || currentRoute == Routes.SETTINGS) {
+                txSettingsPageBackground()
+            } else {
+                MaterialTheme.colorScheme.background
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.28f to dockScrimBase.copy(alpha = 0.88f),
+                            0.68f to dockScrimBase.copy(alpha = 0.97f),
+                            1f to dockScrimBase,
+                        ),
+                    ),
             ) {
                 AnimatedVisibility(
                     visible = showMini,
@@ -1141,14 +1156,14 @@ private fun MainBottomBar(
         val dark = com.tingxia.app.ui.theme.LocalAppDarkTheme.current
         val capsuleShape = RoundedCornerShape(32.dp)
         val capsuleBg = if (dark) {
-            colors.surfaceContainerHigh.copy(alpha = 0.92f)
+            colors.surfaceContainerHigh.copy(alpha = 0.96f)
         } else {
-            colors.surface.copy(alpha = 0.92f)
+            colors.surface.copy(alpha = 0.97f)
         }
         val capsuleBorder = if (dark) {
-            Color.White.copy(alpha = 0.12f)
+            Color.White.copy(alpha = 0.11f)
         } else {
-            colors.outlineVariant.copy(alpha = 0.72f)
+            Color(0xFFE3E7EE)
         }
         Box(
             modifier = Modifier
@@ -1158,23 +1173,23 @@ private fun MainBottomBar(
                 }
                 .navigationBarsPadding()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 60.dp)
+                    .heightIn(min = 56.dp)
                     .height(IntrinsicSize.Min)
                     .shadow(
-                        elevation = if (dark) 0.dp else 12.dp,
+                        elevation = if (dark) 0.dp else 6.dp,
                         shape = capsuleShape,
-                        ambientColor = Color.Black.copy(alpha = 0.08f),
-                        spotColor = Color.Black.copy(alpha = 0.10f),
+                        ambientColor = Color.Black.copy(alpha = 0.05f),
+                        spotColor = Color.Black.copy(alpha = 0.07f),
                     )
                     .clip(capsuleShape)
                     .background(capsuleBg)
-                    .border(0.6.dp, capsuleBorder, capsuleShape)
-                    .padding(horizontal = 5.dp, vertical = 4.dp)
+                    .border(0.5.dp, capsuleBorder, capsuleShape)
+                    .padding(4.dp)
                     .selectableGroup(),
             ) {
                 tabs.forEach { tab ->
@@ -1186,7 +1201,7 @@ private fun MainBottomBar(
                         )
                         val activePillBg = animateTxColor(
                             target = if (isSelected) {
-                                colors.primary.copy(alpha = if (dark) 0.16f else 0.085f)
+                                colors.primary.copy(alpha = if (dark) 0.14f else 0.06f)
                             } else {
                                 Color.Transparent
                             },
@@ -1201,7 +1216,7 @@ private fun MainBottomBar(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(RoundedCornerShape(28.dp))
                                 .background(activePillBg)
                                 .quietSelectable(
                                     selected = isSelected,

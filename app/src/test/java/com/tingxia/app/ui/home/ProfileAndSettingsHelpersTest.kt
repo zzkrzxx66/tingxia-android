@@ -96,4 +96,28 @@ class ProfileAndSettingsHelpersTest {
         assertEquals("3" to "小时", splitProfileDuration(3 * 3_600_000L))
         assertEquals("1.2" to "小时", splitProfileDuration((1.25 * 3_600_000L).toLong()))
     }
+
+    @Test
+    fun formatProfileQuotaDisplay_separatesUnlimitedTodayBadgeCleanly() {
+        assertEquals(
+            ProfileQuotaDisplay(durationText = "25 小时 18 分钟", unlimitedToday = true),
+            formatProfileQuotaDisplay(remainingSeconds = 25 * 3600L + 18 * 60L, newDevice = false),
+        )
+        assertEquals(
+            ProfileQuotaDisplay(durationText = "20 小时", unlimitedToday = true),
+            formatProfileQuotaDisplay(remainingSeconds = 20 * 3600L, newDevice = false),
+        )
+        assertEquals(
+            ProfileQuotaDisplay(durationText = "14 小时 20 分钟", unlimitedToday = false),
+            formatProfileQuotaDisplay(remainingSeconds = 14 * 3600L + 20 * 60L, newDevice = false),
+        )
+        assertEquals(
+            ProfileQuotaDisplay(durationText = "新设备畅听", unlimitedToday = false),
+            formatProfileQuotaDisplay(remainingSeconds = 0L, newDevice = true),
+        )
+        assertEquals(
+            ProfileQuotaDisplay(durationText = "0 分钟", unlimitedToday = false),
+            formatProfileQuotaDisplay(remainingSeconds = 0L, newDevice = false),
+        )
+    }
 }

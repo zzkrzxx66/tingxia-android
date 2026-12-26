@@ -174,7 +174,8 @@ fun rememberTxSettingsSplicedPalette(): TxSettingsSplicedPalette {
 private val SplicedOuterRadius = 18.dp
 private val SplicedInnerRadius = 5.dp
 private val GroupCardRadius = 20.dp
-private val RowMinHeight = 58.dp
+private val RowMinHeight = 54.dp
+private val IconRowDividerIndent = 63.dp
 
 /** Computes outer 18dp / adjacent inner 5dp rounded corners for spliced card groups. */
 fun txSplicedItemShape(index: Int, count: Int): RoundedCornerShape {
@@ -189,16 +190,24 @@ fun txSplicedItemShape(index: Int, count: Int): RoundedCornerShape {
 }
 
 class TxSplicedGroupScope {
-    internal val items = mutableListOf<@Composable (Shape) -> Unit>()
+    internal data class GroupEntry(
+        val insetDivider: Boolean,
+        val content: @Composable (Shape) -> Unit,
+    )
 
-    fun item(content: @Composable (Shape) -> Unit) {
-        items.add(content)
+    internal val items = mutableListOf<GroupEntry>()
+
+    fun item(
+        insetDivider: Boolean = true,
+        content: @Composable (Shape) -> Unit,
+    ) {
+        items.add(GroupEntry(insetDivider = insetDivider, content = content))
     }
 }
 
 /**
- * Elevated calm grouped card for Profile & Settings: 20dp crisp card surface with 0.5dp optical
- * hairline border, inset row dividers, and airy section labels.
+ * Crisp flat-bordered grouped card for Profile & Settings: 20dp card surface with 0.5dp optical
+ * hairline border (zero muddy Android elevation halo), text-aligned dividers, and airy headers.
  */
 @Composable
 fun TxSplicedSettingsGroup(
@@ -217,12 +226,12 @@ fun TxSplicedSettingsGroup(
     val cardBorder = if (palette.isDark) {
         Color.White.copy(alpha = 0.08f)
     } else {
-        Color(0xFFE4E8F0)
+        Color(0xFFE5E9F0)
     }
     val dividerColor = if (palette.isDark) {
         Color.White.copy(alpha = 0.07f)
     } else {
-        Color(0xFFECEFF4)
+        Color(0xFFEDF0F5)
     }
     Column(
         modifier = modifier
@@ -232,12 +241,12 @@ fun TxSplicedSettingsGroup(
         if (!title.isNullOrBlank()) {
             Text(
                 text = title,
-                fontSize = 12.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.2.sp,
-                color = scheme.onSurfaceVariant,
+                letterSpacing = 0.25.sp,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
                 modifier = Modifier
-                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    .padding(start = 8.dp, end = 8.dp, bottom = 7.dp),
             )
         }
         Surface(
@@ -245,15 +254,21 @@ fun TxSplicedSettingsGroup(
             shape = cardShape,
             color = palette.cardSurface,
             border = BorderStroke(0.5.dp, cardBorder),
-            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
+            shadowElevation = 0.dp,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 val total = scope.items.size
-                scope.items.forEachIndexed { index, itemBlock ->
-                    itemBlock(txSplicedItemShape(index, total))
+                scope.items.forEachIndexed { index, entry ->
+                    entry.content(txSplicedItemShape(index, total))
                     if (index < total - 1) {
+                        val nextEntry = scope.items[index + 1]
+                        val startIndent = if (entry.insetDivider && nextEntry.insetDivider) {
+                            IconRowDividerIndent
+                        } else {
+                            16.dp
+                        }
                         HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = Modifier.padding(start = startIndent, end = 16.dp),
                             thickness = 0.5.dp,
                             color = dividerColor,
                         )
@@ -264,9 +279,9 @@ fun TxSplicedSettingsGroup(
         if (!footer.isNullOrBlank()) {
             Text(
                 text = footer,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = scheme.onSurfaceVariant.copy(alpha = 0.82f),
+                fontSize = 11.5.sp,
+                lineHeight = 16.5.sp,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
                 modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 7.dp),
             )
         }
@@ -410,7 +425,7 @@ fun TxSplicedSettingsRow(
                 .then(clickModifier)
                 .heightIn(min = RowMinHeight)
                 .alpha(if (enabled) 1f else 0.48f)
-                .padding(horizontal = 16.dp, vertical = 13.dp),
+                .padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(13.dp),
         ) {
@@ -424,8 +439,8 @@ fun TxSplicedSettingsRow(
             ) {
                 Text(
                     text = title,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
+                    fontSize = 14.5.sp,
+                    lineHeight = 19.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
                     maxLines = 1,
@@ -434,9 +449,9 @@ fun TxSplicedSettingsRow(
                 if (!supporting.isNullOrBlank()) {
                     Text(
                         text = supporting,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                        color = scheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.80f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -457,9 +472,10 @@ fun TxSplicedSettingsRow(
                                     val pillBg = pillFg.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
                                     Box(
                                         modifier = Modifier
+                                            .widthIn(max = 136.dp)
                                             .clip(CircleShape)
                                             .background(pillBg)
-                                            .padding(horizontal = 9.dp, vertical = 3.5.dp),
+                                            .padding(horizontal = 9.dp, vertical = 3.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
@@ -475,12 +491,13 @@ fun TxSplicedSettingsRow(
                                 } else {
                                     Text(
                                         text = endValue,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         style = TextStyle(fontFeatureSettings = "tnum"),
-                                        color = endValueColor ?: scheme.onSurfaceVariant,
+                                        color = endValueColor ?: scheme.onSurfaceVariant.copy(alpha = 0.82f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 136.dp),
                                     )
                                 }
                             }
