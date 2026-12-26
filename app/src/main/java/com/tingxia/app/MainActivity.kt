@@ -19,6 +19,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.tingxia.app.data.repo.OnlineUpdateChecker
 import com.tingxia.app.data.repo.UserPreferencesRepository
 import com.tingxia.app.data.repo.ThemeMode
 import com.tingxia.app.ui.navigation.TingXiaNavHost
@@ -27,6 +29,7 @@ import com.tingxia.app.update.AppUpdateHostSheet
 import com.tingxia.app.update.AppUpdateRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -57,11 +60,17 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var appUpdateRepository: AppUpdateRepository
 
+    @Inject
+    lateinit var onlineUpdateChecker: OnlineUpdateChecker
+
     override fun onStart() {
         super.onStart()
         com.tingxia.app.music.audio.MusicAppVisibility.visible.value = true
         downloadRepository.launch { kickPendingIfNeeded() }
         musicDownloadRepository.kickPendingIfNeeded()
+        lifecycleScope.launch {
+            runCatching { onlineUpdateChecker.sweep() }
+        }
     }
 
     override fun onStop() {

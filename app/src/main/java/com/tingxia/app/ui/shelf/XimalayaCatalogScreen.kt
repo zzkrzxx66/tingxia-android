@@ -417,7 +417,7 @@ private fun XimalayaBrowsePage(
                     }
                     item {
                         XmlyBareTab(
-                            label = "我的",
+                            label = "云端",
                             selected = state.discoverTab == XmlyDiscoverTab.CLOUD,
                             onClick = { onSelectDiscoverTab(XmlyDiscoverTab.CLOUD) },
                         )

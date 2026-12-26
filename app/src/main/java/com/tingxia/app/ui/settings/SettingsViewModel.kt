@@ -1,21 +1,27 @@
 package com.tingxia.app.ui.settings
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import android.net.Uri
+import androidx.media3.common.util.UnstableApi
 import com.tingxia.app.data.repo.MediaPreferencesRepository
-import com.tingxia.app.data.repo.UserPreferencesRepository
-import com.tingxia.app.data.repo.ThemeMode
+import com.tingxia.app.data.repo.OnlineUpdateChecker
 import com.tingxia.app.data.repo.PlaybackErrorPolicy
+import com.tingxia.app.data.repo.ThemeMode
+import com.tingxia.app.data.repo.UserPreferencesRepository
+import com.tingxia.app.music.audio.MusicAudioPreference
+import com.tingxia.app.music.audio.MusicAudioSettings
 import com.tingxia.app.player.BookAudioEnhanceMode
 import com.tingxia.app.player.SeekOffsets
 import com.tingxia.app.update.AppUpdateRepository
 import com.tingxia.app.update.AppUpdateState
 import com.tingxia.app.update.AppVersion
-import androidx.media3.common.util.UnstableApi
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -27,6 +33,8 @@ class SettingsViewModel @Inject constructor(
     private val mediaPreferences: MediaPreferencesRepository,
     private val backupOperations: com.tingxia.app.data.backup.BackupOperations,
     private val appUpdateRepository: AppUpdateRepository,
+    private val onlineUpdateChecker: OnlineUpdateChecker,
+    musicAudioSettings: MusicAudioSettings,
 ) : ViewModel() {
 
     val themeMode: StateFlow<ThemeMode> = preferences.themeMode
@@ -49,6 +57,19 @@ class SettingsViewModel @Inject constructor(
 
     val updateCheckEnabled: StateFlow<Boolean> = preferences.updateCheckEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val updateCheckIntervalHours: StateFlow<Int> = preferences.updateCheckIntervalHours
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            UserPreferencesRepository.DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
+        )
+
+    val lastUpdateSweepAt: StateFlow<Long> = preferences.lastUpdateSweepAt
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    private val _bookUpdateChecking = MutableStateFlow(false)
+    val bookUpdateChecking: StateFlow<Boolean> = _bookUpdateChecking.asStateFlow()
 
     val appUpdateAutoCheck: StateFlow<Boolean> = preferences.appUpdateAutoCheck
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
@@ -103,10 +124,13 @@ class SettingsViewModel @Inject constructor(
     val wifiMusicQuality: StateFlow<String> = mediaPreferences.pluginQuality
     val cellularMusicQuality: StateFlow<String> = mediaPreferences.cellularPluginQuality
 
-    private val _message = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val musicAudioState: StateFlow<MusicAudioPreference> = musicAudioSettings.state
+    val musicAudioRoute: StateFlow<String> = musicAudioSettings.output
+
+    private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message
 
-    private val _error = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
 
     fun setThemeMode(mode: ThemeMode) {
@@ -139,6 +163,33 @@ class SettingsViewModel @Inject constructor(
 
     fun setUpdateCheckEnabled(enabled: Boolean) {
         viewModelScope.launch { preferences.setUpdateCheckEnabled(enabled) }
+    }
+
+    fun setUpdateCheckIntervalHours(hours: Int) {
+        viewModelScope.launch { preferences.setUpdateCheckIntervalHours(hours) }
+    }
+
+    fun sweepBookUpdatesNow() {
+        if (_bookUpdateChecking.value) return
+        _bookUpdateChecking.value = true
+        viewModelScope.launch {
+            try {
+                val summary = onlineUpdateChecker.sweepNow()
+                _message.value = when {
+                    summary.totalCandidates == 0 -> "书架中暂无未完结的在线书籍"
+                    summary.succeededCount == 0 -> "追更检查失败，请检查网络后重试"
+                    summary.addedChapters > 0 ->
+                        "已检查 ${summary.succeededCount} 本连载书，${summary.updatedBooks} 本新增共 ${summary.addedChapters} 章"
+                    else -> "已检查 ${summary.succeededCount} 本连载书，均为最新"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _error.value = error.message ?: "追更检查失败，请稍后重试"
+            } finally {
+                _bookUpdateChecking.value = false
+            }
+        }
     }
 
     fun setAppUpdateAutoCheck(enabled: Boolean) {
@@ -228,7 +279,7 @@ class SettingsViewModel @Inject constructor(
     val backupResult = backupOperations.result
     val retrySettings = backupOperations.retrySettings
     val lastBackupAt = preferences.lastBackupAt.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
-    val includeBackupCovers = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val includeBackupCovers = MutableStateFlow(false)
     fun exportBackup(uri: Uri) = backupOperations.export(uri, includeBackupCovers.value)
     fun importBackup(uri: Uri) = backupOperations.read(uri)
     fun dismissBackupPreview() { if (backupBusy.value == null) backupPreview.value = null }

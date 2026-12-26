@@ -301,8 +301,9 @@ fun Modifier.softScrollEdges(
     state: ScrollableState,
     overArtwork: Boolean = false,
     edge: Dp = if (overArtwork) 28.dp else 18.dp,
+    fadeColor: Color = MaterialTheme.colorScheme.background,
 ): Modifier {
-    val surface = MaterialTheme.colorScheme.background
+    val surface = fadeColor
     val dock = if (overArtwork) 0.dp else LocalDockHeight.current
     val layer = if (overArtwork) {
         graphicsLayer {

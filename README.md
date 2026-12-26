@@ -1,6 +1,6 @@
 # 听匣 (TingXia)
 
-有声书与音乐播放器 · Android 原生。当前版本 **0.19.3 (69)**，包名 `com.tingxia.app`。
+有声书与音乐播放器 · Android 原生。当前版本 **0.19.4 (70)**，包名 `com.tingxia.app`。
 
 ## 当前能力
 

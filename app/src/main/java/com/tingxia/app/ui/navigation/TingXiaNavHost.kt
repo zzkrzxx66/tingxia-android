@@ -1158,12 +1158,12 @@ private fun MainBottomBar(
                 }
                 .navigationBarsPadding()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 10.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 58.dp)
+                    .heightIn(min = 60.dp)
                     .height(IntrinsicSize.Min)
                     .shadow(
                         elevation = if (dark) 0.dp else 12.dp,
@@ -1174,7 +1174,7 @@ private fun MainBottomBar(
                     .clip(capsuleShape)
                     .background(capsuleBg)
                     .border(0.6.dp, capsuleBorder, capsuleShape)
-                    .padding(horizontal = 6.dp)
+                    .padding(horizontal = 5.dp, vertical = 4.dp)
                     .selectableGroup(),
             ) {
                 tabs.forEach { tab ->
@@ -1184,8 +1184,16 @@ private fun MainBottomBar(
                             target = if (isSelected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.62f),
                             label = "tabTint",
                         )
+                        val activePillBg = animateTxColor(
+                            target = if (isSelected) {
+                                colors.primary.copy(alpha = if (dark) 0.16f else 0.085f)
+                            } else {
+                                Color.Transparent
+                            },
+                            label = "tabPillBg",
+                        )
                         val iconScale by animateFloatAsState(
-                            targetValue = if (isSelected) 1f else 0.94f,
+                            targetValue = if (isSelected) 1.02f else 0.94f,
                             animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
                             label = "tabIconScale",
                         )
@@ -1193,21 +1201,23 @@ private fun MainBottomBar(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(activePillBg)
                                 .quietSelectable(
                                     selected = isSelected,
                                     role = Role.Tab,
                                     onClick = { onSelect(tab.route) },
                                 )
-                                .padding(vertical = 7.dp),
+                                .padding(vertical = 5.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterVertically),
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                         ) {
                             Icon(
                                 imageVector = if (isSelected) tab.selectedIcon else tab.icon,
                                 contentDescription = null,
                                 tint = tint,
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(21.dp)
                                     .scale(iconScale),
                             )
                             Text(

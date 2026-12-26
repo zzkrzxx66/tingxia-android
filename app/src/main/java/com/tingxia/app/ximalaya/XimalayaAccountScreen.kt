@@ -434,9 +434,12 @@ private fun AccountListContent(
 
                     item(key = "band_sync") { TxSectionBand() }
 
-                    // ── Sync & Auto-Claim Settings (Zero-Box Hairline Group) ─────────
+                    // ── Sync & Auto-Claim Settings ────────────────────────────────────
                     item(key = "sync_settings_group") {
-                        TxSplicedSettingsGroup(title = "听时与云端同步") {
+                        TxSplicedSettingsGroup(
+                            title = "听时与云端同步",
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        ) {
                             item { shape ->
                                 TxSplicedSettingsRow(
                                     shape = shape,

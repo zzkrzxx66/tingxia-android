@@ -62,6 +62,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tingxia.app.ui.theme.LocalAppDarkTheme
+import com.tingxia.app.ui.theme.LocalAppOledBlack
 import com.tingxia.app.ui.theme.TxSwitchEmerald
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.rounded.Add
@@ -115,51 +117,55 @@ data class TxSettingsSplicedPalette(
     }
 }
 
+/** Soft-mist grouped canvas for Profile & Settings so crisp rounded cards have natural depth. */
+@Composable
+fun txSettingsPageBackground(): Color = when {
+    LocalAppOledBlack.current -> Color.Black
+    LocalAppDarkTheme.current -> Color(0xFF0B0C0F)
+    else -> Color(0xFFF3F5F8)
+}
+
 @Composable
 fun rememberTxSettingsSplicedPalette(): TxSettingsSplicedPalette {
     val scheme = MaterialTheme.colorScheme
-    val isDark = scheme.background.luminance() < 0.4f
-    val isOled = isDark && scheme.background == Color.Black
+    val isDark = LocalAppDarkTheme.current || scheme.background.luminance() < 0.4f
+    val isOled = isDark && (LocalAppOledBlack.current || scheme.background == Color.Black)
     return remember(isDark, isOled) {
         if (isDark) {
-            val iconBg = Color.Transparent
-            val iconFg = Color(0xFFB4B9C4)
             TxSettingsSplicedPalette(
                 isDark = true,
-                cardSurface = if (isOled) Color.Black else Color(0xFF0C0D10),
-                softSurface = if (isOled) Color(0xFF1C1E24) else Color(0xFF252832),
-                raisedSurface = if (isOled) Color(0xFF14161B) else Color(0xFF181A20),
-                dangerSoft = Color(0xFF33191A),
-                listenBg = iconBg,
-                listenFg = iconFg,
-                musicBg = iconBg,
-                musicFg = iconFg,
-                bookBg = iconBg,
-                bookFg = iconFg,
-                neutralBg = iconBg,
-                neutralFg = Color(0xFF949AA6),
-                amberBg = iconBg,
-                amberFg = iconFg,
+                cardSurface = if (isOled) Color(0xFF101216) else Color(0xFF151820),
+                softSurface = if (isOled) Color(0xFF1D2028) else Color(0xFF252935),
+                raisedSurface = if (isOled) Color(0xFF171A21) else Color(0xFF1D212B),
+                dangerSoft = Color(0xFF361A1D),
+                listenBg = Color(0xFF172438),
+                listenFg = Color(0xFF7CB4F8),
+                musicBg = Color(0xFF132920),
+                musicFg = Color(0xFF5BD4A0),
+                bookBg = Color(0xFF1E1F38),
+                bookFg = Color(0xFFA2A4F8),
+                neutralBg = Color(0xFF1F222B),
+                neutralFg = Color(0xFFA2A8B6),
+                amberBg = Color(0xFF2E2213),
+                amberFg = Color(0xFFF2B25C),
             )
         } else {
-            val iconBg = Color.Transparent
-            val iconFg = Color(0xFF4A4F5A)
             TxSettingsSplicedPalette(
                 isDark = false,
                 cardSurface = Color.White,
-                softSurface = Color(0xFFE4E7EC),
-                raisedSurface = Color.White,
-                dangerSoft = Color(0xFFFCECEC),
-                listenBg = iconBg,
-                listenFg = iconFg,
-                musicBg = iconBg,
-                musicFg = iconFg,
-                bookBg = iconBg,
-                bookFg = iconFg,
-                neutralBg = iconBg,
-                neutralFg = Color(0xFF6B717D),
-                amberBg = iconBg,
-                amberFg = iconFg,
+                softSurface = Color(0xFFE3E7EE),
+                raisedSurface = Color(0xFFF6F7FA),
+                dangerSoft = Color(0xFFFDEEEE),
+                listenBg = Color(0xFFEDF4FD),
+                listenFg = Color(0xFF2860A8),
+                musicBg = Color(0xFFEAF7F0),
+                musicFg = Color(0xFF1D7C55),
+                bookBg = Color(0xFFF0EFFD),
+                bookFg = Color(0xFF4F4DB8),
+                neutralBg = Color(0xFFF1F3F7),
+                neutralFg = Color(0xFF555C69),
+                amberBg = Color(0xFFFEF4E6),
+                amberFg = Color(0xFFB86B14),
             )
         }
     }
@@ -167,8 +173,8 @@ fun rememberTxSettingsSplicedPalette(): TxSettingsSplicedPalette {
 
 private val SplicedOuterRadius = 18.dp
 private val SplicedInnerRadius = 5.dp
-private val SplicedItemGap = 2.5.dp
-private val RowMinHeight = 56.dp
+private val GroupCardRadius = 20.dp
+private val RowMinHeight = 58.dp
 
 /** Computes outer 18dp / adjacent inner 5dp rounded corners for spliced card groups. */
 fun txSplicedItemShape(index: Int, count: Int): RoundedCornerShape {
@@ -191,53 +197,78 @@ class TxSplicedGroupScope {
 }
 
 /**
- * Zero-box open architectural settings group ("纯境"): pure canvas rows separated cleanly
- * by 0.5dp inset hairlines — zero grey rounded-rect card boxes.
+ * Elevated calm grouped card for Profile & Settings: 20dp crisp card surface with 0.5dp optical
+ * hairline border, inset row dividers, and airy section labels.
  */
 @Composable
 fun TxSplicedSettingsGroup(
     title: String? = null,
     modifier: Modifier = Modifier,
     horizontalPadding: Boolean = true,
+    footer: String? = null,
     content: TxSplicedGroupScope.() -> Unit,
 ) {
     val scope = TxSplicedGroupScope()
     scope.content()
     if (scope.items.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
+    val palette = rememberTxSettingsSplicedPalette()
+    val cardShape = RoundedCornerShape(GroupCardRadius)
+    val cardBorder = if (palette.isDark) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        Color(0xFFE4E8F0)
+    }
+    val dividerColor = if (palette.isDark) {
+        Color.White.copy(alpha = 0.07f)
+    } else {
+        Color(0xFFECEFF4)
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(scheme.surface),
+            .padding(horizontal = if (horizontalPadding) 16.dp else 0.dp),
     ) {
         if (!title.isNullOrBlank()) {
             Text(
                 text = title,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.2.sp,
+                color = scheme.onSurfaceVariant,
                 modifier = Modifier
-                    .padding(horizontal = if (horizontalPadding) 20.dp else 4.dp)
-                    .padding(top = 14.dp, bottom = 4.dp),
+                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
             )
         }
-        Column(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
+            shape = cardShape,
+            color = palette.cardSurface,
+            border = BorderStroke(0.5.dp, cardBorder),
+            shadowElevation = if (palette.isDark) 0.dp else 0.5.dp,
         ) {
-            val total = scope.items.size
-            scope.items.forEachIndexed { index, itemBlock ->
-                itemBlock(androidx.compose.ui.graphics.RectangleShape)
-                if (index < total - 1) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(
-                            start = if (horizontalPadding) 20.dp else 0.dp,
-                            end = if (horizontalPadding) 20.dp else 0.dp,
-                        ),
-                        thickness = 0.5.dp,
-                        color = scheme.outlineVariant,
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val total = scope.items.size
+                scope.items.forEachIndexed { index, itemBlock ->
+                    itemBlock(txSplicedItemShape(index, total))
+                    if (index < total - 1) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.5.dp,
+                            color = dividerColor,
+                        )
+                    }
                 }
             }
+        }
+        if (!footer.isNullOrBlank()) {
+            Text(
+                text = footer,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.82f),
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 7.dp),
+            )
         }
     }
 }
@@ -249,15 +280,19 @@ fun TxSettingsToneBadge(
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberTxSettingsSplicedPalette()
+    val bg = animateTxColor(palette.badgeBg(tone), "txBadgeBg")
     val fg = animateTxColor(palette.badgeFg(tone), "txBadgeFg")
     Box(
-        modifier = modifier.size(24.dp),
+        modifier = modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(18.dp),
             tint = fg,
         )
     }
@@ -339,6 +374,7 @@ fun TxSplicedSettingsRow(
     supporting: String? = null,
     endValue: String? = null,
     endValueColor: Color? = null,
+    endValueBadge: Boolean = false,
     showChevron: Boolean = false,
     showDropdownCaret: Boolean = false,
     enabled: Boolean = true,
@@ -366,7 +402,7 @@ fun TxSplicedSettingsRow(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
-        color = palette.cardSurface,
+        color = Color.Transparent,
     ) {
         Row(
             modifier = Modifier
@@ -374,9 +410,9 @@ fun TxSplicedSettingsRow(
                 .then(clickModifier)
                 .heightIn(min = RowMinHeight)
                 .alpha(if (enabled) 1f else 0.48f)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(13.dp),
         ) {
             when {
                 leading != null -> leading()
@@ -416,29 +452,51 @@ fun TxSplicedSettingsRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             if (endValue != null) {
-                                Text(
-                                    text = endValue,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    style = TextStyle(fontFeatureSettings = "tnum"),
-                                    color = endValueColor ?: scheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                if (endValueBadge) {
+                                    val pillFg = endValueColor ?: scheme.primary
+                                    val pillBg = pillFg.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(pillBg)
+                                            .padding(horizontal = 9.dp, vertical = 3.5.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = endValue,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = TextStyle(fontFeatureSettings = "tnum"),
+                                            color = pillFg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = endValue,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                        color = endValueColor ?: scheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             if (showDropdownCaret) {
                                 Icon(
                                     imageVector = Icons.Rounded.ArrowDropDown,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
-                                    tint = scheme.onSurfaceVariant,
+                                    tint = scheme.onSurfaceVariant.copy(alpha = 0.72f),
                                 )
                             } else if (showChevron) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                     contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp),
+                                    tint = scheme.onSurfaceVariant.copy(alpha = 0.62f),
                                 )
                             }
                         }

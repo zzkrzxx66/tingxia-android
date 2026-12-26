@@ -197,7 +197,7 @@
     <string name="book_new_chapters">新增 %1$d 章</string>
     <string name="book_last_chapter">最新:%1$s</string>
     <string name="settings_update_check">在线书自动检查更新</string>
-    <string name="settings_update_check_summary">打开应用时检查连载有声书是否更新，最多每 6 小时一次</string>
+    <string name="settings_update_check_summary">打开或切回应用时检查书架中未完结的在线连载书</string>
     <!-- Read-along chapter text -->
     <string name="chapter_text_open">看正文</string>
     <string name="chapter_text_title">正文</string>

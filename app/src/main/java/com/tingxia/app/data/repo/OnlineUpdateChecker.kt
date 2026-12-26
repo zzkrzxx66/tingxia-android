@@ -92,15 +92,40 @@ class OnlineUpdateChecker @Inject constructor(
     suspend fun check(bookId: Long): BookRepository.RemoteUpdateResult? =
         bookRepository.getBook(bookId)?.let { check(it) }
 
+    data class SweepSummary(
+        val totalCandidates: Int,
+        val succeededCount: Int,
+        val updatedBooks: Int,
+        val addedChapters: Int,
+    )
+
     /**
-     * Check every online book, at most once per [minIntervalMs]. Runs on app start, so it
-     * costs one catalogue request per online book and only when the user opens the app.
+     * Check every unfinished online book, at most once per configured interval (or [minIntervalMs]).
+     * Runs on app start and foreground resume, costing zero requests while within the throttle window.
      */
-    suspend fun sweep(minIntervalMs: Long = DEFAULT_SWEEP_INTERVAL_MS): List<BookRepository.RemoteUpdateResult> = sweepMutex.withLock {
-        if (!preferences.updateCheckEnabled.first()) return@withLock emptyList()
+    suspend fun sweep(
+        minIntervalMs: Long? = null,
+        force: Boolean = false,
+    ): List<BookRepository.RemoteUpdateResult> = sweepMutex.withLock {
+        if (!force && !preferences.updateCheckEnabled.first()) return@withLock emptyList()
         val now = System.currentTimeMillis()
+        val effectiveIntervalMs = (minIntervalMs ?: (preferences.updateCheckIntervalHours.first() * 60L * 60L * 1000L))
+            .coerceAtLeast(60_000L)
         val last = preferences.lastUpdateSweepAt.first()
-        if (now < retryAfterMs || (last > 0L && now >= last && now - last < minIntervalMs)) return@withLock emptyList()
+        if (!force && (now < retryAfterMs || (last > 0L && now >= last && now - last < effectiveIntervalMs))) {
+            return@withLock emptyList()
+        }
+        runSweepLocked(now).second
+    }
+
+    /** Manually check every unfinished online book immediately, bypassing the interval throttle. */
+    suspend fun sweepNow(): SweepSummary = sweepMutex.withLock {
+        runSweepLocked(System.currentTimeMillis()).first
+    }
+
+    private suspend fun runSweepLocked(
+        now: Long,
+    ): Pair<SweepSummary, List<BookRepository.RemoteUpdateResult>> {
         val books = bookRepository.getRemoteBooks().filter { it.remoteFinished != true }
         val semaphore = Semaphore(SWEEP_CONCURRENCY)
         val checked = coroutineScope {
@@ -127,7 +152,13 @@ class OnlineUpdateChecker @Inject constructor(
         }
         val updated = checked.mapNotNull { it?.takeIf { result -> result.addedCount > 0 } }
         if (updated.isNotEmpty()) notify(updated)
-        updated
+        val summary = SweepSummary(
+            totalCandidates = books.size,
+            succeededCount = succeededCount,
+            updatedBooks = updated.size,
+            addedChapters = updated.sumOf { it.addedCount },
+        )
+        return summary to updated
     }
 
     private fun notify(results: List<BookRepository.RemoteUpdateResult>) {

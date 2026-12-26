@@ -38,6 +38,7 @@ data class PreferencesSnapshot(
     val shelfListView: Boolean = false,
     val readingFontSize: Float = 17f,
     val updateCheckEnabled: Boolean = true,
+    val updateCheckIntervalHours: Int? = null,
     val downloadWifiOnly: Boolean? = null,
     val downloadSaveText: Boolean? = null,
     val musicLyricFontSize: Int? = null,
@@ -71,6 +72,7 @@ class UserPreferencesRepository @Inject constructor(
         val PLAYBACK_ERROR_POLICY = stringPreferencesKey("playback_error_policy")
         val ONLINE_SEARCH_HISTORY = stringPreferencesKey("online_search_history")
         val UPDATE_CHECK_ENABLED = booleanPreferencesKey("update_check_enabled")
+        val UPDATE_CHECK_INTERVAL_HOURS = intPreferencesKey("update_check_interval_hours")
         val LAST_UPDATE_SWEEP_AT = androidx.datastore.preferences.core.longPreferencesKey("last_update_sweep_at")
         val XIMALAYA_HISTORY_SYNC = booleanPreferencesKey("ximalaya_history_sync")
         val SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled")
@@ -224,6 +226,19 @@ class UserPreferencesRepository @Inject constructor(
         context.dataStore.edit { it[Keys.UPDATE_CHECK_ENABLED] = enabled }
     }
 
+    /** Minimum interval (in hours) between automatic serial audiobook update checks. */
+    val updateCheckIntervalHours: Flow<Int> = preferencesFlow.map { prefs ->
+        sanitizeUpdateCheckIntervalHours(
+            prefs[Keys.UPDATE_CHECK_INTERVAL_HOURS] ?: DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
+        )
+    }
+
+    suspend fun setUpdateCheckIntervalHours(hours: Int) {
+        context.dataStore.edit {
+            it[Keys.UPDATE_CHECK_INTERVAL_HOURS] = sanitizeUpdateCheckIntervalHours(hours)
+        }
+    }
+
     val lastUpdateSweepAt: Flow<Long> = preferencesFlow.map { prefs ->
         prefs[Keys.LAST_UPDATE_SWEEP_AT] ?: 0L
     }
@@ -332,6 +347,9 @@ class UserPreferencesRepository @Inject constructor(
             shelfListView = prefs[Keys.SHELF_LIST_VIEW] ?: false,
             readingFontSize = (prefs[Keys.READING_FONT_SIZE] ?: 17f).coerceIn(12f, 26f),
             updateCheckEnabled = prefs[Keys.UPDATE_CHECK_ENABLED] ?: true,
+            updateCheckIntervalHours = sanitizeUpdateCheckIntervalHours(
+                prefs[Keys.UPDATE_CHECK_INTERVAL_HOURS] ?: DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
+            ),
             downloadWifiOnly = mediaPreferences.wifiOnly.value,
             downloadSaveText = mediaPreferences.saveText.value,
             musicLyricFontSize = mediaPreferences.lyricFontSize.value,
@@ -348,8 +366,20 @@ class UserPreferencesRepository @Inject constructor(
             it[Keys.SHELF_LIST_VIEW] = snapshot.shelfListView
             it[Keys.READING_FONT_SIZE] = snapshot.readingFontSize.coerceIn(12f, 26f)
             it[Keys.UPDATE_CHECK_ENABLED] = snapshot.updateCheckEnabled
+            snapshot.updateCheckIntervalHours?.let { hours ->
+                it[Keys.UPDATE_CHECK_INTERVAL_HOURS] = sanitizeUpdateCheckIntervalHours(hours)
+            }
             it.remove(Keys.DARK_THEME)
         }
         mediaPreferences.restore(snapshot)
+    }
+
+    companion object {
+        const val DEFAULT_UPDATE_CHECK_INTERVAL_HOURS = 6
+        val UPDATE_CHECK_INTERVAL_OPTIONS = listOf(1, 3, 6, 12, 24)
+
+        fun sanitizeUpdateCheckIntervalHours(hours: Int): Int =
+            UPDATE_CHECK_INTERVAL_OPTIONS.minByOrNull { kotlin.math.abs(it - hours) }
+                ?: DEFAULT_UPDATE_CHECK_INTERVAL_HOURS
     }
 }

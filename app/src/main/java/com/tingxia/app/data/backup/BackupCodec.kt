@@ -6,6 +6,7 @@ import com.tingxia.app.data.policy.OnlineMetaSyncPolicy
 import com.tingxia.app.data.repo.PlaybackErrorPolicy
 import com.tingxia.app.data.repo.PreferencesSnapshot
 import com.tingxia.app.data.repo.ThemeMode
+import com.tingxia.app.data.repo.UserPreferencesRepository
 import com.tingxia.app.music.data.MusicListenDaily
 import com.tingxia.app.music.data.MusicTrackEntity
 import java.io.BufferedReader
@@ -196,6 +197,7 @@ object BackupCodec {
         field("shelfListView", settings.shelfListView)
         field("readingFontSize", settings.readingFontSize)
         field("updateCheckEnabled", settings.updateCheckEnabled)
+        settings.updateCheckIntervalHours?.let { field("updateCheckIntervalHours", it) }
         settings.downloadWifiOnly?.let { field("downloadWifiOnly", it) }
         settings.downloadSaveText?.let { field("downloadSaveText", it) }
         settings.musicLyricFontSize?.let { field("musicLyricFontSize", it) }
@@ -276,6 +278,7 @@ object BackupCodec {
         var shelfListView = false
         var readingFontSize: Double? = null
         var updateCheckEnabled = true
+        var updateCheckIntervalHours: Int? = null
         var downloadWifiOnly: Boolean? = null
         var downloadSaveText: Boolean? = null
         var musicLyricFontSize: Double? = null
@@ -290,6 +293,7 @@ object BackupCodec {
                 "shelfListView" -> shelfListView = jr.nextBooleanOrNull() ?: false
                 "readingFontSize" -> readingFontSize = jr.nextDoubleOrNull()
                 "updateCheckEnabled" -> updateCheckEnabled = jr.nextBooleanOrNull() ?: true
+                "updateCheckIntervalHours" -> updateCheckIntervalHours = jr.nextIntOrNull()
                 "downloadWifiOnly" -> downloadWifiOnly = jr.nextBooleanOrNull()
                 "downloadSaveText" -> downloadSaveText = jr.nextBooleanOrNull()
                 "musicLyricFontSize" -> musicLyricFontSize = jr.nextDoubleOrNull()
@@ -306,6 +310,9 @@ object BackupCodec {
             shelfListView = shelfListView,
             readingFontSize = (readingFontSize?.toFloat() ?: 17f).coerceIn(12f, 26f),
             updateCheckEnabled = updateCheckEnabled,
+            updateCheckIntervalHours = updateCheckIntervalHours?.let(
+                UserPreferencesRepository::sanitizeUpdateCheckIntervalHours,
+            ),
             downloadWifiOnly = downloadWifiOnly,
             downloadSaveText = downloadSaveText,
             musicLyricFontSize = musicLyricFontSize?.coerceIn(18.0, 28.0)?.toInt(),

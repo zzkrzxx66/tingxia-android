@@ -113,27 +113,40 @@ fun BooksShelfTabScreen(
                 add(ShelfFilter.NEEDS_REAUTH to stringResource(R.string.needs_reauthorization))
             }
         }
+        val showFilters = books.isNotEmpty() || shelfFilter != ShelfFilter.ALL || shelfSearchOpen || shelfQuery.isNotBlank()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(52.dp)
                 .padding(start = 20.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items(filterOptions, key = { it.first.name }) { (value, label) ->
-                    EditorialHeaderTab(
-                        label = label,
-                        selected = shelfFilter == value,
-                        onClick = { shelfViewModel.setFilter(value) },
-                    )
+            if (showFilters) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(filterOptions, key = { it.first.name }) { (value, label) ->
+                        EditorialHeaderTab(
+                            label = label,
+                            selected = shelfFilter == value,
+                            onClick = { shelfViewModel.setFilter(value) },
+                        )
+                    }
                 }
+            } else {
+                Text(
+                    text = "听书",
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                    letterSpacing = (-0.45).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
+                )
             }
-            if (books.isNotEmpty() || shelfFilter != ShelfFilter.ALL || shelfSearchOpen || shelfQuery.isNotBlank()) {
+            if (showFilters) {
                 IconButton(onClick = {
                     shelfSearchOpen = !shelfSearchOpen
                     if (!shelfSearchOpen) shelfViewModel.setQuery("")
@@ -268,8 +281,8 @@ fun BookStoreTabScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
-                    .padding(horizontal = 20.dp),
+                    .height(52.dp)
+                    .padding(start = 20.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -294,9 +307,15 @@ fun BookStoreTabScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .background(
+                            if (activeSearchOpen) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                        )
                         .clickable(role = Role.Button) {
                             if (pagerState.currentPage == 0) {
                                 if (ximalayaSearchOpen || ximalayaState.hasSearched) {
@@ -395,9 +414,9 @@ internal fun EditorialHeaderTab(
     ) {
         Text(
             text = label,
-            fontSize = if (selected) 19.sp else 15.5.sp,
-            lineHeight = 24.sp,
-            letterSpacing = if (selected) (-0.35).sp else (-0.1).sp,
+            fontSize = if (selected) 20.sp else 15.5.sp,
+            lineHeight = 25.sp,
+            letterSpacing = if (selected) (-0.4).sp else (-0.1).sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = textColor,
         )

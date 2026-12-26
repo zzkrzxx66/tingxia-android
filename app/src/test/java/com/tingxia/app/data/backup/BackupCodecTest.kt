@@ -18,6 +18,7 @@ class BackupCodecTest {
         val settings = PreferencesSnapshot(ThemeMode.SYSTEM, 1f, ShelfSort.RECENT, ShelfFilter.ALL, PlaybackErrorPolicy.STOP)
         for (version in 1..3) {
             val decoded = BackupCodec.decode(BackupCodec.encode(BackupDocument(version, 1L, settings, emptyList())))
+            assertNull(decoded.settings.updateCheckIntervalHours)
             assertNull(decoded.settings.downloadWifiOnly)
             assertNull(decoded.settings.downloadSaveText)
             assertNull(decoded.settings.musicLyricFontSize)
@@ -38,6 +39,7 @@ class BackupCodecTest {
                 readingFontSize = 22f,
                 shelfListView = true,
                 updateCheckEnabled = false,
+                updateCheckIntervalHours = 12,
                 downloadWifiOnly = true,
                 downloadSaveText = false,
                 musicLyricFontSize = 26,
