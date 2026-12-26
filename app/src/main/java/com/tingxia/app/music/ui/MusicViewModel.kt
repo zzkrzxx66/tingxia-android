@@ -155,10 +155,14 @@ class MusicViewModel @Inject constructor(
     }
     fun playShuffled(rows: List<MusicTrackSummary>) = play(rows, index = 0, shuffle = true)
     fun playItems(items: List<MusicItem>, index: Int = 0, shuffle: Boolean = false) = work {
-        val rows = items.distinctBy { it.stableId }.take(MusicQueueSnapshot.MAX_ENTRIES)
-        if (rows.isNotEmpty()) {
-            repository.saveSongs(rows)
-            playIds(rows.map { it.stableId }, index.coerceIn(rows.indices), shuffle = shuffle)
+        val targetId = items.getOrNull(index)?.stableId
+        val deduped = items.distinctBy { it.stableId }
+        if (deduped.isNotEmpty()) {
+            val targetIndex = targetId?.let { id -> deduped.indexOfFirst { it.stableId == id } }
+                ?.takeIf { it >= 0 } ?: index.coerceIn(deduped.indices)
+            val (slice, playIndex) = selectMusicQueue(deduped, targetIndex, shuffle)
+            playTransientItems(slice, playIndex, shuffle = shuffle)
+            if (deduped.size > MusicQueueSnapshot.MAX_ENTRIES) message.value = "本次队列已加入 500 首歌曲"
         }
     }
     fun saveItems(items: List<MusicItem>) = work { repository.saveSongs(items); message.value = "已保存到我的音乐" }
@@ -183,6 +187,24 @@ class MusicViewModel @Inject constructor(
             putBoolean("shuffle", shuffle)
         })) { "播放服务暂时不可用" }
     }
+    private suspend fun playTransientItems(items: List<MusicItem>, index: Int, position: Long = 0, shuffle: Boolean = false) {
+        val token = store.stageItems(items)
+        val ok = try {
+            controller.musicQueueCommand("playItems", Bundle().apply {
+                putString("token", token)
+                putInt("index", index)
+                putLong("position", position)
+                putBoolean("shuffle", shuffle)
+            })
+        } catch (error: Throwable) {
+            store.discardItems(token)
+            throw error
+        }
+        if (!ok) {
+            store.discardItems(token)
+            error("播放服务暂时不可用")
+        }
+    }
     fun resume() = command("resume")
     fun toggle() = work { controller.toggleMusic() }
     fun retry() = work { controller.refreshMusic() }
@@ -194,8 +216,17 @@ class MusicViewModel @Inject constructor(
     fun remove(entry: String) = command("remove", bundleOf("id" to entry))
     fun move(entry: String, delta: Int) = command("move", bundleOf("id" to entry, "delta" to delta))
     fun enqueue(item: MusicItem, next: Boolean) = work {
-        repository.save(item)
-        check(controller.musicQueueCommand("enqueue", bundleOf("id" to item.stableId, "next" to next))) { "播放服务暂时不可用" }
+        val token = store.stageItems(listOf(item))
+        val ok = try {
+            controller.musicQueueCommand("enqueueItem", bundleOf("token" to token, "next" to next))
+        } catch (error: Throwable) {
+            store.discardItems(token)
+            throw error
+        }
+        if (!ok) {
+            store.discardItems(token)
+            error("播放服务暂时不可用")
+        }
         message.value = if (next) "已加入下一首" else "已加入队列末尾"
     }
     fun cycleRepeat() = command("modes", bundleOf("repeat" to when (playback.value.repeatMode) { 0 -> 2; 2 -> 1; else -> 0 }, "shuffle" to playback.value.shuffleEnabled))

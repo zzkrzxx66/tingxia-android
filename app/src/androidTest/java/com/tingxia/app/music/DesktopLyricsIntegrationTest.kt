@@ -11,8 +11,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.tingxia.app.data.db.TingXiaDatabase
 import com.tingxia.app.music.audio.*
 import com.tingxia.app.music.data.entity
+import com.tingxia.app.music.lyrics.MusicMetadataRepository
 import com.tingxia.app.music.model.*
 import com.tingxia.app.music.playback.*
+import com.tingxia.app.music.provider.MusicHttp
+import com.tingxia.app.music.provider.MusicMetadataProvider
+import com.tingxia.app.music.provider.MusicPluginRepository
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -35,6 +39,7 @@ class DesktopLyricsIntegrationTest {
         }
         val db = Room.inMemoryDatabaseBuilder(context, TingXiaDatabase::class.java).build()
         val settings = MusicAudioSettings(context); val store = MusicPlaybackStore()
+        val metadata = MusicMetadataRepository(db, db.musicDao(), MusicMetadataProvider(MusicHttp()), MusicPluginRepository(context), store)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         var controller: DesktopLyricsController? = null
         fun view(): LinearLayout? = controller?.let { owner -> owner.javaClass.getDeclaredField("view").apply { isAccessible = true }.get(owner) as? LinearLayout }
@@ -48,7 +53,7 @@ class DesktopLyricsIntegrationTest {
             withContext(Dispatchers.Main) {
                 MusicAppVisibility.visible.value = false
                 store.update { it.copy(item = item, hasMedia = true, isPlaying = true, positionMs = 1500) }
-                controller = DesktopLyricsController(context, settings, store, db.musicDao(), scope)
+                controller = DesktopLyricsController(context, settings, store, metadata, scope)
             }
             awaitShown(true)
             withContext(Dispatchers.Main) { val text = (view()!!.getChildAt(0) as TextView).text.toString(); assertTrue(text.contains("Second")); assertTrue(text.contains("第二句")) }

@@ -14,7 +14,13 @@ import io.github.marckuku.listentime.core.plugin.guardEngineCloseCancellation
 import io.github.marckuku.listentime.core.plugin.parseLrc
 import io.github.marckuku.listentime.core.plugin.resolveSongQualityUrl
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.nio.charset.Charset
 import java.security.MessageDigest
 import java.util.Base64
@@ -111,6 +117,90 @@ class MusicPluginSecurityTest {
         assertTrue(PluginHttp.isBlockedHost("router.local", allowLoopback = false))
         assertTrue(PluginHttp.isBlockedHost("0x7f000001", allowLoopback = false))
         assertFalse(PluginHttp.isBlockedHost("hebijunge.github.io", allowLoopback = false))
+    }
+
+    @Test
+    fun pluginHttpAllowsPublicDomainsThroughLocalHttpProxyWhileStillBlockingLocalTargetsAndRedirects(): Unit = runBlocking {
+        MockWebServer().use { proxyServer ->
+            proxyServer.enqueue(MockResponse().setBody("proxied-ok"))
+            proxyServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", "http://127.0.0.1:${proxyServer.port}/secret"),
+            )
+            proxyServer.enqueue(MockResponse().setBody("should-never-be-fetched"))
+
+            // Simulate Android VpnService.setHttpProxy("127.0.0.1", port) returning an unresolved loopback proxy.
+            val selector = object : ProxySelector() {
+                override fun select(uri: URI?): List<Proxy> = listOf(
+                    Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", proxyServer.port)),
+                )
+                override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) = Unit
+            }
+            val baseClient = OkHttpClient.Builder().proxySelector(selector).build()
+            try {
+                val strictHttp = PluginHttp(baseClient, allowLoopback = false)
+
+                // 1. Public domain routed through 127.0.0.1 HTTP proxy must succeed.
+                val okReply = strictHttp.execute(
+                    buildJsonObject {
+                        put("method", "GET")
+                        put("url", "http://music.example.com/song")
+                    }.toString(),
+                )
+                val okJson = Json.parseToJsonElement(okReply).jsonObject
+                assertEquals(200, okJson["status"]?.jsonPrimitive?.content?.toInt())
+                assertEquals("proxied-ok", okJson["body"]?.jsonPrimitive?.content)
+                assertEquals(1, proxyServer.requestCount)
+
+                // 2. Direct request to loopback/private host must STILL be blocked without contacting the proxy.
+                val blockedLocal = strictHttp.execute(
+                    buildJsonObject {
+                        put("method", "GET")
+                        put("url", "http://127.0.0.1:${proxyServer.port}/secret")
+                    }.toString(),
+                )
+                assertEquals("network", Json.parseToJsonElement(blockedLocal).jsonObject["error"]?.jsonPrimitive?.content)
+                assertEquals("Proxy must not receive requests for blocked local targets", 1, proxyServer.requestCount)
+
+                // 3. Redirect from a public domain to loopback/private host must STILL be blocked before reaching proxy.
+                val blockedRedirect = strictHttp.execute(
+                    buildJsonObject {
+                        put("method", "GET")
+                        put("url", "http://music.example.com/redirect")
+                    }.toString(),
+                )
+                assertEquals("network", Json.parseToJsonElement(blockedRedirect).jsonObject["error"]?.jsonPrimitive?.content)
+                assertEquals("Proxy must not receive redirected request to 127.0.0.1", 2, proxyServer.requestCount)
+            } finally {
+                baseClient.connectionPool.evictAll()
+                baseClient.dispatcher.executorService.shutdownNow()
+            }
+        }
+        // Also verify explicit OkHttpClient.Builder().proxy(...) and double-wrapping idempotency.
+        MockWebServer().use { proxyServer ->
+            proxyServer.enqueue(MockResponse().setBody("explicit-proxy-ok"))
+            val explicitClient = OkHttpClient.Builder()
+                .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyServer.port)))
+                .build()
+            try {
+                val doubleWrapped = PluginHttp(PluginHttp.safeClient(explicitClient, allowLoopback = false), allowLoopback = false)
+                val reply = doubleWrapped.execute(
+                    buildJsonObject {
+                        put("method", "GET")
+                        put("url", "http://music.example.com/explicit")
+                    }.toString(),
+                )
+                val json = Json.parseToJsonElement(reply).jsonObject
+                assertEquals(200, json["status"]?.jsonPrimitive?.content?.toInt())
+                assertEquals("explicit-proxy-ok", json["body"]?.jsonPrimitive?.content)
+                assertEquals(1, proxyServer.requestCount)
+            } finally {
+                explicitClient.connectionPool.evictAll()
+                explicitClient.dispatcher.executorService.shutdownNow()
+            }
+        }
+        Unit
     }
 
     @Test

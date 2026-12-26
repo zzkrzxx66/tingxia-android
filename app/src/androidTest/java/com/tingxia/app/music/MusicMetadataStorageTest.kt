@@ -138,4 +138,19 @@ class MusicMetadataStorageTest {
         assertNotNull(dao.track(item.stableId))
         assertEquals(item.stableId, dao.tracks(MusicLibraryRepository.LIKES_ID).single().id)
     }
+
+    @Test fun summariesByIdsAndTransientListeningPreserveLibraryIsolation() = runBlocking {
+        val dao = database.musicDao()
+        val unsaved = item.copy(partId = "999", title = "Unsaved online track")
+        val found = dao.summariesByIds(listOf(item.stableId, unsaved.stableId))
+        assertEquals(listOf(item.stableId), found.map { it.id })
+
+        dao.recordListening(MusicListenDaily(unsaved.stableId, 1000L, 5000L))
+        assertEquals(0L, dao.totalListeningMs())
+
+        dao.recordTransientListening(MusicListenDaily(unsaved.stableId, 1000L, 4000L))
+        dao.recordTransientListening(MusicListenDaily(unsaved.stableId, 1000L, 3000L))
+        assertEquals(7000L, dao.totalListeningMs())
+        assertNull(dao.track(unsaved.stableId))
+    }
 }

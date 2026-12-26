@@ -30,9 +30,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.tingxia.app.R
-import com.tingxia.app.music.data.MusicDao
 import com.tingxia.app.music.lyrics.LrcParser
 import com.tingxia.app.music.lyrics.Lyrics
+import com.tingxia.app.music.lyrics.MusicMetadataRepository
 import com.tingxia.app.music.playback.MusicPlaybackState
 import com.tingxia.app.music.playback.MusicPlaybackStore
 import kotlinx.coroutines.CoroutineScope
@@ -195,7 +195,7 @@ class DesktopLyricsController(
     private val context: Context,
     private val settings: MusicAudioSettings,
     store: MusicPlaybackStore,
-    dao: MusicDao,
+    metadata: MusicMetadataRepository,
     private val scope: CoroutineScope,
 ) {
     private data class GateInput(
@@ -268,7 +268,7 @@ class DesktopLyricsController(
         val parsedTracks = store.state
             .map { it.item?.stableId }
             .distinctUntilChanged()
-            .flatMapLatest { id -> if (id == null) flowOf(null) else dao.observeTrack(id) }
+            .flatMapLatest { id -> if (id == null) flowOf(null) else metadata.observe(id) }
             .map { track ->
                 ParsedTrackLyrics(
                     lyrics = parseLyricsCached(track?.lyrics),

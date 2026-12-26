@@ -78,6 +78,7 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var musicDao: com.tingxia.app.music.data.MusicDao
     @Inject lateinit var musicResume: MusicResumeRepository
     @Inject lateinit var musicLibrary: com.tingxia.app.music.data.MusicLibraryRepository
+    @Inject lateinit var musicMetadata: com.tingxia.app.music.lyrics.MusicMetadataRepository
     @Inject lateinit var musicAudioSettings: com.tingxia.app.music.audio.MusicAudioSettings
     private var musicAudioController: com.tingxia.app.music.audio.MusicAudioController? = null
     private var desktopLyrics: com.tingxia.app.music.audio.DesktopLyricsController? = null
@@ -262,7 +263,7 @@ class PlaybackService : MediaSessionService() {
         }
         observePlaybackPreferences(player)
         musicAudioController = com.tingxia.app.music.audio.MusicAudioController(this, player, musicAudioSettings, serviceScope)
-        desktopLyrics = com.tingxia.app.music.audio.DesktopLyricsController(this, musicAudioSettings, musicStore, musicDao, serviceScope)
+        desktopLyrics = com.tingxia.app.music.audio.DesktopLyricsController(this, musicAudioSettings, musicStore, musicMetadata, serviceScope)
         serviceScope.launch {
             fqPlayInfoResolver.loudnessUpdates.collect { updatedKey ->
                 val active = player.currentMediaItem ?: return@collect
@@ -483,8 +484,29 @@ class PlaybackService : MediaSessionService() {
                             args.getLong("position"),
                             args.getBoolean("shuffle", false),
                         )
+                        "playItems" -> {
+                            val items = musicStore.takeItems(args.getString("token").orEmpty())
+                            if (!items.isNullOrEmpty()) {
+                                music.playItems(
+                                    items = items,
+                                    start = args.getInt("index"),
+                                    position = args.getLong("position"),
+                                    shuffle = args.getBoolean("shuffle", false),
+                                )
+                            } else {
+                                musicStore.update { it.copy(error = "播放列表已失效，请重新点击播放") }
+                            }
+                        }
                         "resume" -> music.continueQueue()
                         "enqueue" -> music.enqueue(args.getString("id").orEmpty(), args.getBoolean("next"))
+                        "enqueueItem" -> {
+                            val item = musicStore.takeItems(args.getString("token").orEmpty())?.firstOrNull()
+                            if (item != null) {
+                                music.enqueueItem(item, args.getBoolean("next"))
+                            } else {
+                                musicStore.update { it.copy(error = "加入队列已失效，请重试") }
+                            }
+                        }
                         "select" -> music.select(args.getString("id").orEmpty())
                         "remove" -> music.remove(args.getString("id").orEmpty())
                         "delete" -> {
@@ -492,6 +514,7 @@ class PlaybackService : MediaSessionService() {
                             serviceScope.launch {
                                 try {
                                     val id = args.getString("id").orEmpty()
+                                    musicMetadata.evictTransient(id)
                                     music.removeFromLibrary(id) { musicLibrary.deleteTrack(id) }.await()
                                     future.set(SessionResult(SessionResult.RESULT_SUCCESS))
                                 } catch (error: Exception) {

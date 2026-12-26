@@ -3,6 +3,11 @@ package io.github.marckuku.listentime.core.plugin
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.net.UnknownHostException
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -181,16 +186,27 @@ class PluginHttp private constructor(
         private const val MaxRequestBase64Chars = ((MaxRequestBodyBytes + 2) / 3) * 4 + 16
 
         /**
-         * Wraps [base] with DNS-level and network-hop SSRF validation so every request and every redirect hop is
-         * checked against private, loopback, link-local, unspecified, multicast, and IPv6 ULA addresses.
+         * Wraps [base] with request-, proxy-, DNS-, and network-hop SSRF validation so every request and every
+         * redirect hop is checked against private, loopback, link-local, unspecified, multicast, and IPv6 ULA targets,
+         * while still allowing requests to route through user-configured system/VPN HTTP or SOCKS proxies (such as
+         * Android `VpnService.setHttpProxy(127.0.0.1:port)` or LAN `192.168.x.x:port`).
          */
         fun safeClient(base: OkHttpClient, allowLoopback: Boolean = false): OkHttpClient {
             val baseDns = (base.dns as? SafeDns)?.delegate ?: base.dns
-            val builder = base.newBuilder().dns(SafeDns(baseDns, allowLoopback))
-            val hasGuard = base.networkInterceptors.any { it is SsrfNetworkInterceptor && it.allowLoopback == allowLoopback }
-            if (!hasGuard) {
-                builder.addNetworkInterceptor(SsrfNetworkInterceptor(allowLoopback))
+            val baseProxySelector = when {
+                base.proxy != null -> FixedProxySelector(base.proxy!!)
+                base.proxySelector is SafeProxySelector -> (base.proxySelector as SafeProxySelector).delegate
+                else -> base.proxySelector
             }
+            val proxyContext = ProxyResolutionContext()
+            val builder = base.newBuilder()
+                .proxy(null)
+                .proxySelector(SafeProxySelector(baseProxySelector, allowLoopback, proxyContext))
+                .dns(SafeDns(baseDns, allowLoopback, proxyContext))
+            builder.interceptors().removeAll { it is SsrfRequestInterceptor }
+            builder.addInterceptor(SsrfRequestInterceptor(allowLoopback, proxyContext))
+            builder.networkInterceptors().removeAll { it is SsrfNetworkInterceptor }
+            builder.addNetworkInterceptor(SsrfNetworkInterceptor(allowLoopback))
             return builder.build()
         }
 
@@ -302,11 +318,76 @@ class PluginHttp private constructor(
     }
 }
 
+internal fun normalizeHost(rawHost: String): String =
+    rawHost.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+
+private class ProxyResolutionContext {
+    private val allowedProxyHosts = ThreadLocal<Set<String>>()
+
+    fun set(hosts: Set<String>) {
+        if (hosts.isEmpty()) allowedProxyHosts.remove()
+        else allowedProxyHosts.set(hosts)
+    }
+
+    fun contains(hostname: String): Boolean =
+        allowedProxyHosts.get()?.contains(normalizeHost(hostname)) == true
+
+    fun clear() {
+        allowedProxyHosts.remove()
+    }
+}
+
+private class FixedProxySelector(private val proxy: Proxy) : ProxySelector() {
+    override fun select(uri: URI?): List<Proxy> = listOf(proxy)
+    override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) = Unit
+}
+
+/**
+ * Validates target URL hostnames before proxy selection on both initial requests and redirect hops.
+ * For allowed public hosts, records the system/VPN proxy's own host so [SafeDns] can resolve the
+ * local/LAN proxy address (e.g. `127.0.0.1:7890` or `192.168.x.x:7890`) without permitting direct
+ * requests to local/private targets.
+ */
+private class SafeProxySelector(
+    val delegate: ProxySelector,
+    private val allowLoopback: Boolean,
+    private val proxyContext: ProxyResolutionContext,
+) : ProxySelector() {
+    override fun select(uri: URI?): List<Proxy> {
+        val targetHost = uri?.host.orEmpty()
+        if (PluginHttp.isBlockedHost(targetHost, allowLoopback)) {
+            proxyContext.clear()
+            return listOf(Proxy.NO_PROXY)
+        }
+        val selected = runCatching { delegate.select(uri) }.getOrNull().orEmpty().ifEmpty { listOf(Proxy.NO_PROXY) }
+        val proxyHosts = buildSet {
+            for (proxy in selected) {
+                if (proxy.type() == Proxy.Type.DIRECT) continue
+                val socketAddress = proxy.address() as? InetSocketAddress ?: continue
+                socketAddress.hostString?.takeIf { it.isNotBlank() }?.let { add(normalizeHost(it)) }
+                socketAddress.address?.hostAddress?.takeIf { it.isNotBlank() }?.let { add(normalizeHost(it)) }
+            }
+        }
+        proxyContext.set(proxyHosts)
+        return selected
+    }
+
+    override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
+        delegate.connectFailed(uri, sa, ioe)
+    }
+}
+
 private class SafeDns(
     val delegate: Dns,
     private val allowLoopback: Boolean,
+    private val proxyContext: ProxyResolutionContext,
 ) : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
+        if (proxyContext.contains(hostname)) {
+            val proxyAddresses = delegate.lookup(hostname)
+            if (proxyAddresses.isEmpty()) throw UnknownHostException("No addresses for proxy $hostname")
+            return proxyAddresses
+        }
         if (PluginHttp.isBlockedHost(hostname, allowLoopback)) {
             throw UnknownHostException("Blocked private or local host: $hostname")
         }
@@ -321,6 +402,27 @@ private class SafeDns(
     }
 }
 
+private class SsrfRequestInterceptor(
+    val allowLoopback: Boolean,
+    private val proxyContext: ProxyResolutionContext,
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val scheme = request.url.scheme
+        if (scheme != "http" && scheme != "https") {
+            throw IOException("Unsupported URL scheme: $scheme")
+        }
+        if (PluginHttp.isBlockedHost(request.url.host, allowLoopback)) {
+            throw IOException("Blocked private or local host: ${request.url.host}")
+        }
+        return try {
+            chain.proceed(request)
+        } finally {
+            proxyContext.clear()
+        }
+    }
+}
+
 private class SsrfNetworkInterceptor(val allowLoopback: Boolean) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -331,8 +433,10 @@ private class SsrfNetworkInterceptor(val allowLoopback: Boolean) : Interceptor {
         if (PluginHttp.isBlockedHost(request.url.host, allowLoopback)) {
             throw IOException("Blocked private or local host: ${request.url.host}")
         }
+        val route = chain.connection()?.route()
+        val isProxied = route != null && route.proxy.type() != Proxy.Type.DIRECT
         val remoteAddress = chain.connection()?.socket()?.inetAddress
-        if (remoteAddress != null && PluginHttp.isBlockedResolvedAddress(request.url.host, remoteAddress, allowLoopback)) {
+        if (!isProxied && remoteAddress != null && PluginHttp.isBlockedResolvedAddress(request.url.host, remoteAddress, allowLoopback)) {
             throw IOException("Blocked private or local address: ${request.url.host}")
         }
         return chain.proceed(request)

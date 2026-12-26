@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.Flow
 interface MusicDao {
     @Query("SELECT " + MUSIC_SUMMARY_COLUMNS + " FROM music_tracks t ORDER BY t.lastPlayedAt DESC, t.title")
     fun observeSummaries(): Flow<List<MusicTrackSummary>>
+    @Query("SELECT " + MUSIC_SUMMARY_COLUMNS + " FROM music_tracks t WHERE t.id IN (:ids)")
+    suspend fun summariesByIds(ids: List<String>): List<MusicTrackSummary>
     @Query("SELECT " + MUSIC_SUMMARY_COLUMNS + " FROM music_tracks t INNER JOIN music_playlist_entries e ON e.trackId=t.id WHERE e.playlistId=:id AND e.hidden=0 ORDER BY e.position,t.id")
     fun observePlaylistSummaries(id: Long): Flow<List<MusicTrackSummary>>
 
@@ -54,6 +56,13 @@ interface MusicDao {
     @Transaction
     suspend fun recordListening(entry: MusicListenDaily) {
         if (track(entry.trackId) == null) return
+        insertListening(entry.copy(listenedMs = 0))
+        addListening(entry.trackId, entry.dayStartMs, entry.listenedMs)
+    }
+
+    /** Records listening duration for transient online tracks that are not stored in music_tracks. */
+    @Transaction
+    suspend fun recordTransientListening(entry: MusicListenDaily) {
         insertListening(entry.copy(listenedMs = 0))
         addListening(entry.trackId, entry.dayStartMs, entry.listenedMs)
     }

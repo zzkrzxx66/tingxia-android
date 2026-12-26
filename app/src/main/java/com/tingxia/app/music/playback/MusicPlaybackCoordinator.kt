@@ -78,6 +78,7 @@ class MusicPlaybackCoordinator(
     private var prefetchedId: String? = null
     private val failedEntries = mutableSetOf<String>()
     private val autoFallbackTried = mutableMapOf<String, MutableSet<String>>()
+    private val recentlyDeletedTrackIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         scope.launch {
@@ -270,11 +271,35 @@ class MusicPlaybackCoordinator(
 
     fun playTracks(ids: List<String>, start: Int, position: Long, shuffle: Boolean = false) = launchRequest {
         require(ids.size in 1..MusicQueueSnapshot.MAX_ENTRIES) { "一次最多播放 500 首歌曲" }
+        recentlyDeletedTrackIds.removeAll(ids.toSet())
         val entries = withContext(Dispatchers.IO) {
             ids.map { id ->
                 val entity = dao.track(id) ?: throw MusicException(MusicFailure.UNAVAILABLE, "歌曲已从资料库移除")
                 MusicQueueEntry(item = entity.item())
             }
+        }
+        require(start in entries.indices)
+        val startId = entries[start].id
+        val order = if (shuffle) {
+            listOf(startId) + entries.map { it.id }.filterNot { it == startId }.shuffled()
+        } else {
+            entries.map { it.id }
+        }
+        replace(MusicQueueSnapshot(entries, startId, position, shuffleEnabled = shuffle, shuffleOrder = order))
+    }
+
+    /**
+     * Plays an ordered list of tracks (such as an online playlist from 乐馆) without writing
+     * non-library tracks into music_tracks. Existing library tracks retain their custom overrides.
+     */
+    fun playItems(items: List<MusicItem>, start: Int, position: Long = 0L, shuffle: Boolean = false) = launchRequest {
+        require(items.size in 1..MusicQueueSnapshot.MAX_ENTRIES) { "一次最多播放 500 首歌曲" }
+        items.forEach(MusicIdentity::validate)
+        val ids = items.map { it.stableId }.distinct()
+        recentlyDeletedTrackIds.removeAll(ids.toSet())
+        val entries = withContext(Dispatchers.IO) {
+            val saved = dao.summariesByIds(ids).associateBy { it.id }
+            items.map { item -> MusicQueueEntry(item = saved[item.stableId]?.item() ?: item) }
         }
         require(start in entries.indices)
         val startId = entries[start].id
@@ -312,15 +337,33 @@ class MusicPlaybackCoordinator(
     }
 
     fun enqueue(id: String, next: Boolean) {
+        enqueueWith(next) {
+            recentlyDeletedTrackIds.remove(id)
+            withContext(Dispatchers.IO) {
+                (dao.track(id) ?: throw MusicException(MusicFailure.UNAVAILABLE, "歌曲已从资料库移除")).item()
+            }
+        }
+    }
+
+    /** Enqueues a track without inserting it into music_tracks; preserves overrides if already saved. */
+    fun enqueueItem(item: MusicItem, next: Boolean) {
+        MusicIdentity.validate(item)
+        enqueueWith(next) {
+            recentlyDeletedTrackIds.remove(item.stableId)
+            withContext(Dispatchers.IO) {
+                dao.summariesByIds(listOf(item.stableId)).firstOrNull()?.item() ?: item
+            }
+        }
+    }
+
+    private fun enqueueWith(next: Boolean, resolveItem: suspend () -> MusicItem) {
         check(!libraryMutation) { "正在移除歌曲，请稍后重试" }
         // Serialize enqueue operations without cancelling prior enqueues or disturbing book playback UI.
         scope.launch {
             enqueueMutex.withLock {
                 try {
                     withTimeout(30_000) {
-                        val item = withContext(Dispatchers.IO) {
-                            (dao.track(id) ?: throw MusicException(MusicFailure.UNAVAILABLE, "歌曲已从资料库移除")).item()
-                        }
+                        val item = resolveItem()
                         val entry = MusicQueueEntry(item = item)
                         val current = snapshot()
                         if (current == null) {
@@ -400,6 +443,7 @@ class MusicPlaybackCoordinator(
         require(trackId.isNotBlank())
         cancelPending()
         libraryMutation = true
+        recentlyDeletedTrackIds.add(trackId)
         return scope.async {
             try {
                 val current = snapshot()
@@ -427,6 +471,9 @@ class MusicPlaybackCoordinator(
                     sync(); persist()
                 }
                 resume.mutateLibrary(delete)
+            } catch (error: Throwable) {
+                recentlyDeletedTrackIds.remove(trackId)
+                throw error
             } finally { libraryMutation = false }
         }
     }
@@ -671,9 +718,18 @@ class MusicPlaybackCoordinator(
         tickAt = now
         listeningId = MusicMediaItems.item(player.currentMediaItem)?.stableId?.takeIf { player.isPlaying }
         // Uses dedicated IO scope so PlaybackService.onDestroy cancelling serviceScope never drops final listening time.
-        if (previous != null && elapsed > 0) listeningScope.launch {
-            val day = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            runCatching { dao.recordListening(MusicListenDaily(previous, day, elapsed)) }
+        if (previous != null && elapsed > 0) {
+            val inLibrary = previous in libraryMetadata
+            listeningScope.launch {
+                val day = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                runCatching {
+                    if (inLibrary) {
+                        dao.recordListening(MusicListenDaily(previous, day, elapsed))
+                    } else if (previous !in recentlyDeletedTrackIds) {
+                        dao.recordTransientListening(MusicListenDaily(previous, day, elapsed))
+                    }
+                }
+            }
         }
     }
     private fun traceOnce(key: String, message: String) {

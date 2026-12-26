@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.update
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -147,6 +150,28 @@ class MusicPlaybackStore @Inject constructor() {
     private var traceStarted = 0L
     private val sourceQualities = linkedMapOf<Pair<String, Uri?>, String>()
     private var selectedSource: Pair<String, Uri?>? = null
+    private val stagedPayloads = ConcurrentHashMap<String, List<MusicItem>>()
+    private val stagedOrder = ConcurrentLinkedQueue<String>()
+
+    /**
+     * Stages transient playback payloads in-process and hands off only a compact token via MediaSession
+     * extras, avoiding Binder TransactionTooLargeException on 500-song playlists with plugin metadata.
+     */
+    internal fun stageItems(items: List<MusicItem>): String {
+        val token = UUID.randomUUID().toString()
+        stagedPayloads[token] = items
+        stagedOrder.add(token)
+        while (stagedOrder.size > MAX_STAGED_PAYLOADS) {
+            stagedOrder.poll()?.let(stagedPayloads::remove)
+        }
+        return token
+    }
+
+    internal fun takeItems(token: String): List<MusicItem>? = stagedPayloads.remove(token)
+
+    internal fun discardItems(token: String) {
+        stagedPayloads.remove(token)
+    }
 
     private fun sourceKey(media: MediaItem) = media.mediaId to media.localConfiguration?.uri
     internal fun activateSource(media: MediaItem?) { selectedSource = media?.let(::sourceKey) }
@@ -173,5 +198,9 @@ class MusicPlaybackStore @Inject constructor() {
         lines.update { existing ->
             (existing.lineSequence().filter { it.isNotBlank() }.toList() + entry).takeLast(100).joinToString("\n")
         }
+    }
+
+    private companion object {
+        const val MAX_STAGED_PAYLOADS = 16
     }
 }
