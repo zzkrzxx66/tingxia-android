@@ -214,50 +214,79 @@ def download(url: str, target: pathlib.Path) -> None:
             output.write(chunk)
 
 
+# Serialize directory reconciliation separately from the short-lived chapter lease lock.
+_cache_guard = threading.Lock()
+_cache_root = None
+_cache_sizes: dict[pathlib.Path, int] = {}
+_cache_bytes = 0
+_last_scan = 0.0
+
+
+def _refresh_cache_index() -> None:
+    global _cache_root, _cache_sizes, _cache_bytes, _last_scan
+    sizes = {}
+    now = time.time()
+    for path in CACHE_DIR.iterdir():
+        try:
+            if path.name.startswith("fq-audio-") and path.is_dir():
+                if now - path.stat().st_mtime > ORPHAN_TMP_AGE_SECONDS:
+                    shutil.rmtree(path, ignore_errors=True)
+            elif path.suffix in CONTENT_TYPES and path.is_file():
+                sizes[path] = path.stat().st_size
+        except FileNotFoundError:
+            continue
+    _cache_root, _cache_sizes = CACHE_DIR, sizes
+    _cache_bytes, _last_scan = sum(sizes.values()), time.monotonic()
+
+
+def _cache_stale() -> bool:
+    return _cache_root != CACHE_DIR or time.monotonic() - _last_scan >= 60
+
+
 def enforce_cache_budget(keep: pathlib.Path | None = None) -> None:
-    """Drop the least recently used chapters once the cache exceeds its budget."""
+    """Account for one new file, reconciling on startup, periodically and on explicit cleanup."""
+    global _cache_bytes
     if MAX_CACHE_BYTES <= 0:
         return
     try:
-        with locks_guard:
-            _enforce_cache_budget(keep)
-    except OSError as exc:
-        logging.warning("cache housekeeping failed: %s", exc)
-
-
-def _enforce_cache_budget(keep: pathlib.Path | None) -> None:
-    try:
-        active_stems = {"_".join(key.split("/")) for key in locks}
-        entries = []
-        total = 0
-        now = time.time()
-        for path in CACHE_DIR.iterdir():
-            if path.is_dir() and path.name.startswith("fq-audio-"):
+        with _cache_guard:
+            if keep is None or _cache_stale():
+                _refresh_cache_index()
+            elif keep is not None:
+                size = keep.stat().st_size
+                _cache_bytes += size - _cache_sizes.get(keep, 0)
+                _cache_sizes[keep] = size
+            if _cache_bytes <= MAX_CACHE_BYTES:
+                return
+            entries = []
+            for path, size in list(_cache_sizes.items()):
+                if path == keep:
+                    continue
                 try:
-                    if now - path.stat().st_mtime > ORPHAN_TMP_AGE_SECONDS:
-                        shutil.rmtree(path, ignore_errors=True)
-                except OSError:
-                    pass
-                continue
-            if not path.is_file() or path.suffix not in CONTENT_TYPES:
-                continue
-            info = path.stat()
-            total += info.st_size
-            if path != keep and path.stem not in active_stems:
-                entries.append((max(info.st_atime, info.st_mtime), info.st_size, path))
-        if total <= MAX_CACHE_BYTES:
-            return
-        entries.sort(key=lambda entry: entry[0])
-        for _, size, path in entries:
-            if total <= MAX_CACHE_BYTES:
-                break
-            try:
-                path.unlink()
-            except OSError:
-                continue
-            total -= size
-            bump("evicted")
-            logging.info("evicted %s (%d bytes)", path.name, size)
+                    info = path.stat()
+                except FileNotFoundError:
+                    _cache_bytes -= _cache_sizes.pop(path)
+                    continue
+                entries.append((max(info.st_atime_ns, info.st_mtime_ns), path, info.st_ino))
+            for _, path, inode in sorted(entries):
+                if _cache_bytes <= MAX_CACHE_BYTES:
+                    break
+                with locks_guard:
+                    if path.stem.replace("_", "/") in locks:
+                        continue
+                    try:
+                        if path.stat().st_ino != inode:
+                            continue
+                        path.unlink()
+                    except FileNotFoundError:
+                        _cache_bytes -= _cache_sizes.pop(path)
+                        continue
+                    except OSError:
+                        continue
+                size = _cache_sizes.pop(path)
+                _cache_bytes -= size
+                bump("evicted")
+                logging.info("evicted %s (%d bytes)", path.name, size)
     except OSError as exc:
         logging.warning("cache housekeeping failed: %s", exc)
 
@@ -349,16 +378,13 @@ def warm_chapter(audio_book_id: str, item_id: str, tone_id: str) -> str:
 
 
 def cache_usage() -> tuple[int, int]:
-    files = 0
-    total = 0
-    try:
-        for path in CACHE_DIR.iterdir():
-            if path.is_file() and path.suffix in CONTENT_TYPES:
-                files += 1
-                total += path.stat().st_size
-    except OSError:
-        pass
-    return files, total
+    with _cache_guard:
+        if _cache_stale():
+            try:
+                _refresh_cache_index()
+            except OSError:
+                return 0, 0
+        return len(_cache_sizes), _cache_bytes
 
 
 def parse_range(header: str | None, size: int) -> tuple[int, int]:
@@ -481,7 +507,15 @@ class Handler(BaseHTTPRequestHandler):
         self._headers_sent = False
         try:
             with chapter_lease(f"{audio_book_id}/{tone_id}/{item_id}"):
-                path = prepare_chapter(audio_book_id, item_id, tone_id)
+                try:
+                    path = prepare_chapter(audio_book_id, item_id, tone_id)
+                except (socket.timeout, subprocess.TimeoutExpired, urllib.error.URLError) as exc:
+                    if isinstance(exc, urllib.error.URLError) and not isinstance(exc.reason, socket.timeout):
+                        raise
+                    bump("failures")
+                    logging.warning("audio preparation timed out for %s/%s", audio_book_id, item_id)
+                    self.send_json_error(HTTPStatus.GATEWAY_TIMEOUT, "audio preparation timed out")
+                    return
                 self.serve_file(path, send_body)
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
             # Media players routinely cancel probe/range requests after learning

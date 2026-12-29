@@ -60,7 +60,7 @@ jobs:
           TINGXIA_RELEASE_STORE_PASSWORD: ${{ secrets.TINGXIA_RELEASE_STORE_PASSWORD }}
           TINGXIA_RELEASE_KEY_ALIAS: ${{ secrets.TINGXIA_RELEASE_KEY_ALIAS }}
           TINGXIA_RELEASE_KEY_PASSWORD: ${{ secrets.TINGXIA_RELEASE_KEY_PASSWORD }}
-        run: ./gradlew testReleaseUnitTest lintRelease assembleRelease bundleRelease --stacktrace
+        run: ./gradlew testReleaseUnitTest :core:ximalaya-account:test :core:ximalaya-protocol:test lintRelease assembleRelease bundleRelease --stacktrace
 
       - name: Verify and package artifacts
         run: |

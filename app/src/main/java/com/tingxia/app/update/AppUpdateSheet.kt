@@ -46,7 +46,8 @@ import com.tingxia.app.BuildConfig
 import com.tingxia.app.ui.designsystem.TxModalSheet
 import com.tingxia.app.ui.designsystem.TxPillAction
 import com.tingxia.app.ui.designsystem.TxSheetHeader
-import java.io.File
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,14 +63,28 @@ fun AppUpdateHostSheet(
     var installError by remember { mutableStateOf<String?>(null) }
     var pendingInstallPath by remember { mutableStateOf<String?>(null) }
 
+    val scope = rememberCoroutineScope()
+    fun installVerified(path: String) {
+        scope.launch {
+            val file = repository.verifiedInstallFile(path)
+            if (file == null) {
+                installError = "安装包已失效，请重新下载"
+                return@launch
+            }
+            AppUpdateInstaller.launchApkInstall(context, file).onFailure {
+                repository.openSheet()
+                installError = it.message ?: "无法调起系统安装器"
+            }
+        }
+    }
+
     val unknownSourcesLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
         val path = pendingInstallPath
         pendingInstallPath = null
         if (path != null && AppUpdateInstaller.canRequestPackageInstalls(context)) {
-            AppUpdateInstaller.launchApkInstall(context, File(path))
-                .onFailure { installError = it.message ?: "无法调起系统安装器" }
+            installVerified(path)
         } else if (path != null) {
             installError = "未授予“安装未知应用”权限，请开启后再点击安装"
         }
@@ -87,8 +102,7 @@ fun AppUpdateHostSheet(
             }
             return
         }
-        AppUpdateInstaller.launchApkInstall(context, File(apkPath))
-            .onFailure { installError = it.message ?: "无法调起系统安装器" }
+        installVerified(apkPath)
     }
 
     val release = when (val s = state) {
@@ -337,11 +351,7 @@ fun AppUpdateHostSheet(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = if (current.sha256Verified) {
-                                "已通过官方 SHA-256 完整性校验，可直接覆盖安装"
-                            } else {
-                                "安装包已下载完成，点击即可调起系统安装器"
-                            },
+                            text = "已通过 SHA-256 完整性校验，可直接覆盖安装",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.primary,
                         )
@@ -390,7 +400,7 @@ fun AppUpdateHostSheet(
                             icon = Icons.Outlined.Refresh,
                             onClick = {
                                 val rel = current.release
-                                if (rel != null) {
+                                if (rel?.sha256SumsUrl != null) {
                                     repository.startDownload(rel)
                                 } else {
                                     repository.checkForUpdate(manual = true)

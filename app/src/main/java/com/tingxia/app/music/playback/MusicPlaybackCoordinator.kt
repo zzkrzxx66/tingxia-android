@@ -273,8 +273,9 @@ class MusicPlaybackCoordinator(
         require(ids.size in 1..MusicQueueSnapshot.MAX_ENTRIES) { "一次最多播放 500 首歌曲" }
         recentlyDeletedTrackIds.removeAll(ids.toSet())
         val entries = withContext(Dispatchers.IO) {
+            val byId = dao.summariesByIds(ids.distinct()).associateBy { it.id }
             ids.map { id ->
-                val entity = dao.track(id) ?: throw MusicException(MusicFailure.UNAVAILABLE, "歌曲已从资料库移除")
+                val entity = byId[id] ?: throw MusicException(MusicFailure.UNAVAILABLE, "歌曲已从资料库移除")
                 MusicQueueEntry(item = entity.item())
             }
         }
@@ -292,7 +293,7 @@ class MusicPlaybackCoordinator(
      * Plays an ordered list of tracks (such as an online playlist from 乐馆) without writing
      * non-library tracks into music_tracks. Existing library tracks retain their custom overrides.
      */
-    fun playItems(items: List<MusicItem>, start: Int, position: Long = 0L, shuffle: Boolean = false) = launchRequest {
+    fun playItems(items: List<MusicItem>, start: Int, position: Long = 0L, shuffle: Boolean = false, downloadQuality: String? = null) = launchRequest {
         require(items.size in 1..MusicQueueSnapshot.MAX_ENTRIES) { "一次最多播放 500 首歌曲" }
         items.forEach(MusicIdentity::validate)
         val ids = items.map { it.stableId }.distinct()
@@ -308,7 +309,7 @@ class MusicPlaybackCoordinator(
         } else {
             entries.map { it.id }
         }
-        replace(MusicQueueSnapshot(entries, startId, position, shuffleEnabled = shuffle, shuffleOrder = order))
+        replace(MusicQueueSnapshot(entries, startId, position, shuffleEnabled = shuffle, shuffleOrder = order), downloadQuality)
     }
 
     fun continueQueue() = launchRequest {
@@ -316,7 +317,7 @@ class MusicPlaybackCoordinator(
         replace(saved.copy(active = true))
     }
 
-    private suspend fun replace(snapshot: MusicQueueSnapshot) {
+    private suspend fun replace(snapshot: MusicQueueSnapshot, downloadQuality: String? = null) {
         snapshot.validate()
         persist()
         resume.flush()
@@ -326,7 +327,14 @@ class MusicPlaybackCoordinator(
         replacing = true
         notifyTransition()
         try {
-            player.setMediaItems(snapshot.entries.map(MusicMediaItems::create), snapshot.index, snapshot.positionMs)
+            val media = snapshot.entries.map { entry ->
+                val base = MusicMediaItems.create(entry)
+                if (entry.id == snapshot.currentId && downloadQuality != null) {
+                    val uri = requireNotNull(base.localConfiguration).uri.buildUpon().appendQueryParameter("quality", downloadQuality).build()
+                    base.buildUpon().setUri(uri).build()
+                } else base
+            }
+            player.setMediaItems(media, snapshot.index, snapshot.positionMs)
             applyModes(snapshot)
         } finally {
             replacing = false
@@ -336,8 +344,8 @@ class MusicPlaybackCoordinator(
         player.prepare(); player.play(); sync(); persist()
     }
 
-    fun enqueue(id: String, next: Boolean) {
-        enqueueWith(next) {
+    fun enqueue(id: String, next: Boolean): Deferred<Boolean> {
+        return enqueueWith(next) {
             recentlyDeletedTrackIds.remove(id)
             withContext(Dispatchers.IO) {
                 (dao.track(id) ?: throw MusicException(MusicFailure.UNAVAILABLE, "歌曲已从资料库移除")).item()
@@ -346,9 +354,9 @@ class MusicPlaybackCoordinator(
     }
 
     /** Enqueues a track without inserting it into music_tracks; preserves overrides if already saved. */
-    fun enqueueItem(item: MusicItem, next: Boolean) {
-        MusicIdentity.validate(item)
-        enqueueWith(next) {
+    fun enqueueItem(item: MusicItem, next: Boolean): Deferred<Boolean> {
+        return enqueueWith(next) {
+            MusicIdentity.validate(item)
             recentlyDeletedTrackIds.remove(item.stableId)
             withContext(Dispatchers.IO) {
                 dao.summariesByIds(listOf(item.stableId)).firstOrNull()?.item() ?: item
@@ -356,12 +364,11 @@ class MusicPlaybackCoordinator(
         }
     }
 
-    private fun enqueueWith(next: Boolean, resolveItem: suspend () -> MusicItem) {
-        check(!libraryMutation) { "正在移除歌曲，请稍后重试" }
-        // Serialize enqueue operations without cancelling prior enqueues or disturbing book playback UI.
-        scope.launch {
+    private fun enqueueWith(next: Boolean, resolveItem: suspend () -> MusicItem): Deferred<Boolean> =
+        scope.async {
             enqueueMutex.withLock {
                 try {
+                    check(!libraryMutation) { "正在移除歌曲，请稍后重试" }
                     withTimeout(30_000) {
                         val item = resolveItem()
                         val entry = MusicQueueEntry(item = item)
@@ -387,23 +394,24 @@ class MusicPlaybackCoordinator(
                             }
                             sync(); persist()
                         }
+                        resume.flush()
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
+                    true
                 } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
                     store.update {
                         it.copy(
-                            error = if (error is MusicException || error is IllegalArgumentException) {
+                            error = if (error is MusicException || error is IllegalArgumentException || error is IllegalStateException) {
                                 error.message
                             } else {
                                 "加入队列未完成，请重试"
                             },
                         )
                     }
+                    false
                 }
             }
         }
-    }
 
     fun select(id: String) = select(id, startPlayback = true)
 

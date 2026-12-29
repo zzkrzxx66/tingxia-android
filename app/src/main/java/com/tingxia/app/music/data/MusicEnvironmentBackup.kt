@@ -32,6 +32,7 @@ class MusicEnvironmentBackup @Inject constructor(@ApplicationContext private val
             } }))
             put("subscriptions", JsonArray(plugins.manager.subscriptions.value.map { buildJsonObject { put("name", it.name); put("url", it.url) } }))
             put("favorites", JsonArray(catalog.favorites.value.map { it.toJson() }))
+            put("cellularQuality", preferences.cellularPluginQuality.value)
             put("playQuality", preferences.pluginQuality.value); put("downloadQuality", downloads.quality.value)
             put("wifiOnly", downloads.wifiOnly.value); put("cacheLimit", downloads.audio.limit)
             put("builtinSeeded", context.getSharedPreferences("builtin-music-sources", Context.MODE_PRIVATE).getBoolean("common-v1", false))
@@ -68,6 +69,7 @@ class MusicEnvironmentBackup @Inject constructor(@ApplicationContext private val
         plugins.manager.setSubscriptions((plugins.manager.subscriptions.value + subs).distinctBy { it.url })
         catalog.restore(root["favorites"]!!.jsonArray.mapNotNull { collectionFromJson(it.jsonObject) })
         root["audio"]?.jsonPrimitive?.content?.let { audio.restore(it) }
+        root["cellularQuality"]?.jsonPrimitive?.content?.let { preferences.setCellularPluginQuality(it) }
         root["playQuality"]?.jsonPrimitive?.content?.let { preferences.setPluginQuality(it) }
         root["downloadQuality"]?.jsonPrimitive?.content?.let { downloads.setQuality(it) }
         root["wifiOnly"]?.jsonPrimitive?.boolean?.let { downloads.setWifiOnly(it) }
@@ -104,6 +106,9 @@ class MusicEnvironmentBackup @Inject constructor(@ApplicationContext private val
             val favorites = root["favorites"]!!.jsonArray
             require(favorites.size <= 100)
             favorites.forEach { require(collectionFromJson(it.jsonObject) != null && it.toString().toByteArray().size <= 128 * 1024) }
+            root["cellularQuality"]?.jsonPrimitive?.content?.let { value ->
+                require(com.tingxia.app.music.model.MusicQuality.entries.any { it.key == value })
+            }
             listOf("playQuality", "downloadQuality").forEach { key -> require(com.tingxia.app.music.model.MusicQuality.fromKey(root.getValue(key).jsonPrimitive.content) != null) }
             require(root.getValue("cacheLimit").jsonPrimitive.long in com.tingxia.app.music.playback.MusicAudioStore.limits)
         }

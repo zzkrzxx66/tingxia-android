@@ -225,7 +225,7 @@ fun MusicDownloadsScreen(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         MusicAlbumCover(row.song.title, row.song.cover, Modifier.size(56.dp), corner = 8.dp)
                         Column(Modifier.weight(1f).clickable(enabled = row.state == MusicDownloadState.Completed) {
-                            startPlayback { viewModel.playItems(listOf(row.song)); onOpenPlayer() }
+                            startPlayback { viewModel.playDownload(row.song, row.quality); onOpenPlayer() }
                         }) {
                             Text(row.song.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${row.song.artist} · ${MusicQuality.fromKey(row.quality)?.label ?: row.quality}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

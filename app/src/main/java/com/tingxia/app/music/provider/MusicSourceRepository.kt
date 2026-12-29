@@ -39,11 +39,16 @@ class MusicSourceRepository @Inject constructor(
     suspend fun resolve(item: MusicItem): ResolvedMusicAudio {
         if (item.platform == MusicPlatform.LOCAL) return resolve(item, "standard")
         val requested = effectivePreferredQuality()
+        // Source metadata can be stale. Look for local files before any plugin call, even
+        // when the song has no advertised qualities or the plugin is currently disabled.
+        if (item.platform == MusicPlatform.MUSICFREE) {
+            val order = (listOf(requested) + fallbackQualities(requested, item.advertisedQualities()) +
+                MusicQuality.entries.sortedByDescending { it.rank }.map { it.key }).distinct()
+            for (quality in order) local(item, quality)?.let { return it }
+        }
         val enrichedItem = enrichItemForPlayback(item)
         val advertised = enrichedItem.advertisedQualities()
         val baseOrder = fallbackQualities(requested, advertised)
-        // Fully cached and downloaded music needs no network or enabled plugin.
-        for (quality in baseOrder) local(enrichedItem, quality)?.let { return it }
         // Short-lived in-memory URL cache avoids re-querying plugins on quick replays or prefetched tracks.
         for (quality in baseOrder) recentSource(enrichedItem, quality)?.let { return it }
         val order = prioritizeHealthyTiers(enrichedItem.partId, baseOrder)

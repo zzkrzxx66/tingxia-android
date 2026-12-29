@@ -76,7 +76,9 @@ import com.tingxia.app.ui.stats.StatsViewModel
 import com.tingxia.app.ui.theme.TxSwitchEmerald
 import com.tingxia.app.update.AppUpdateState
 import com.tingxia.app.update.AppUpdateViewModel
+import com.tingxia.app.ximalaya.VisibleQuotaEffect
 import io.github.marckuku.listentime.core.account.AccountsState
+import io.github.marckuku.listentime.core.model.Quota
 
 /**
  * Personal Hub ("我的"):
@@ -120,6 +122,7 @@ fun ProfileScreen(
     val readyAccounts = (xmlyAccounts as? AccountsState.Ready)?.accounts.orEmpty()
     val xmlyPrimary = readyAccounts.firstOrNull { it.primary }
     val xmlyAvatar = xmlyPrimary?.let { xmlyAvatars[it.identity] }
+    VisibleQuotaEffect(xmlyPrimary?.takeUnless { it.expired }?.identity, ximalayaCatalogViewModel::refreshVisibleQuota)
 
     val hasPendingAppUpdate = appUpdateState is AppUpdateState.Available ||
         appUpdateState is AppUpdateState.ReadyToInstall ||
@@ -662,7 +665,7 @@ private fun ProfileAccountCard(
                         if (primaryAccount.quota.newDevice && primaryAccount.quota.remainingSeconds <= 0L) {
                             1f
                         } else {
-                            (primaryAccount.quota.remainingSeconds.toFloat() / (20f * 3600f))
+                            (primaryAccount.quota.remainingSeconds.toFloat() / Quota.FREE_DAY_THRESHOLD_SECONDS)
                                 .coerceIn(0.03f, 1f)
                         }
                     }
@@ -997,7 +1000,7 @@ internal fun formatProfileQuotaDisplay(
     }
     return ProfileQuotaDisplay(
         durationText = duration,
-        unlimitedToday = hours >= 20L,
+        unlimitedToday = Quota.isFreeDay(remainingSeconds),
     )
 }
 

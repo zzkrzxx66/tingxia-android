@@ -492,20 +492,31 @@ class PlaybackService : MediaSessionService() {
                                     start = args.getInt("index"),
                                     position = args.getLong("position"),
                                     shuffle = args.getBoolean("shuffle", false),
+                                    downloadQuality = args.getString("downloadQuality"),
                                 )
                             } else {
                                 musicStore.update { it.copy(error = "播放列表已失效，请重新点击播放") }
                             }
                         }
                         "resume" -> music.continueQueue()
-                        "enqueue" -> music.enqueue(args.getString("id").orEmpty(), args.getBoolean("next"))
-                        "enqueueItem" -> {
-                            val item = musicStore.takeItems(args.getString("token").orEmpty())?.firstOrNull()
-                            if (item != null) {
-                                music.enqueueItem(item, args.getBoolean("next"))
-                            } else {
-                                musicStore.update { it.copy(error = "加入队列已失效，请重试") }
+                        "enqueue", "enqueueItem" -> {
+                            val future = SettableFuture.create<SessionResult>()
+                            val next = args.getBoolean("next")
+                            serviceScope.launch {
+                                val accepted = try {
+                                    if (args.getString("action") == "enqueue") {
+                                        music.enqueue(args.getString("id").orEmpty(), next).await()
+                                    } else {
+                                        val item = musicStore.takeItems(args.getString("token").orEmpty())?.firstOrNull()
+                                        if (item == null) {
+                                            musicStore.update { it.copy(error = "加入队列已失效，请重试") }
+                                            false
+                                        } else music.enqueueItem(item, next).await()
+                                    }
+                                } catch (_: Exception) { false }
+                                future.set(SessionResult(if (accepted) SessionResult.RESULT_SUCCESS else SessionError.ERROR_UNKNOWN))
                             }
+                            return future
                         }
                         "select" -> music.select(args.getString("id").orEmpty())
                         "remove" -> music.remove(args.getString("id").orEmpty())

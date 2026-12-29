@@ -105,6 +105,10 @@ class ProfileAndSettingsHelpersTest {
         )
         assertEquals(
             ProfileQuotaDisplay(durationText = "20 小时", unlimitedToday = true),
+            formatProfileQuotaDisplay(remainingSeconds = 20 * 3600L + 1, newDevice = false),
+        )
+        assertEquals(
+            ProfileQuotaDisplay(durationText = "20 小时", unlimitedToday = false),
             formatProfileQuotaDisplay(remainingSeconds = 20 * 3600L, newDevice = false),
         )
         assertEquals(

@@ -35,7 +35,7 @@ jobs:
         run: python3 -m unittest discover -s services/fqnovel-stream -p 'test_*.py' -v
 
       - name: Unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: ./gradlew testDebugUnitTest :core:ximalaya-account:test :core:ximalaya-protocol:test --stacktrace
 
       - name: Lint
         run: ./gradlew lintDebug --stacktrace

@@ -138,23 +138,25 @@ class AccountRepository(
         }
     }
 
-    suspend fun refreshQuota(identity: String) = mutex.withLock {
-        val before = loaded()
-        val record = active(identity)
-        if (identity in expired) throw XmlyException("login_expired", definitive = true)
+    suspend fun refreshQuota(identity: String) = locks.withLock(identity) {
+        val credentials = mutex.withLock {
+            val record = active(identity)
+            if (identity in expired) throw XmlyException("login_expired", definitive = true)
+            requireNotNull(record.credentials)
+        }
+        // Keep the account store available for playback saves during the network read.
         val quota = try {
-            quotaReader.query(requireNotNull(record.credentials))
+            quotaReader.query(credentials)
         } catch (failure: XmlyException) {
-            if (failure.code == "login_expired") {
-                expired.add(identity)
-                publish(before)
-            }
+            if (failure.code == "login_expired") markExpired(identity, credentials.cacheIdentity)
             throw failure
         }
-        currentCoroutineContext().ensureActive()
-        commit(before.copy(records = before.records.map {
-            if (it.identity == identity) it.copy(quota = quota) else it
-        }), clearExpiry = identity)
+        mutex.withLock {
+            if (active(identity).credentials?.cacheIdentity != credentials.cacheIdentity) {
+                throw XmlyException("account_mismatch", definitive = true)
+            }
+            commit(loaded().withQuota(identity, quota))
+        }
     }
 
     override val identities: List<String> get() = snapshot?.records?.map { it.identity }.orEmpty()
@@ -163,13 +165,25 @@ class AccountRepository(
 
     override fun credentials(identity: String): Credentials? = snapshot?.records?.firstOrNull { it.identity == identity }?.credentials
 
-    override suspend fun updateUsage(identity: String, update: (UsageState) -> UsageState) = mutex.withLock {
+    override suspend fun updateUsage(
+        identity: String,
+        quota: Quota?,
+        expectedCacheIdentity: String?,
+        update: (UsageState) -> UsageState,
+    ) = mutex.withLock {
         val before = loaded()
         val record = before.records.firstOrNull { it.identity == identity } ?: throw XmlyException("missing_account", definitive = true)
         val next = update(record.usage)
-        if (next != record.usage) {
-            commit(before.copy(records = before.records.map { if (it.identity == identity) it.copy(usage = next) else it }))
-        }
+        // A renewed login may have a newer balance. Always finish the journal, even for a stale reply.
+        val confirmed = quota?.takeIf {
+            record.credentials != null && record.credentials.cacheIdentity == expectedCacheIdentity &&
+                !it.checkedAt.isBefore(record.quota.checkedAt)
+        } ?: record.quota
+        // Avoid rewriting the encrypted file on each unchanged pre-flight balance check.
+        if (next == record.usage && confirmed.remainingSeconds == record.quota.remainingSeconds &&
+            confirmed.newDevice == record.quota.newDevice) return@withLock
+        val updated = record.copy(usage = next, quota = confirmed)
+        commit(before.copy(records = before.records.map { if (it.identity == identity) updated else it }))
     }
 
     suspend fun setAutoClaim(enabled: Boolean) = mutex.withLock {
@@ -341,7 +355,9 @@ class AccountRepository(
         copy(records = records.map { if (it.identity == identity) it.copy(rewardPaused = paused) else it })
 
     private fun AccountSnapshot.withQuota(identity: String, quota: Quota) =
-        copy(records = records.map { if (it.identity == identity) it.copy(quota = quota) else it })
+        copy(records = records.map {
+            if (it.identity == identity && !quota.checkedAt.isBefore(it.quota.checkedAt)) it.copy(quota = quota) else it
+        })
 
     private fun loaded() = snapshot ?: throw XmlyException("account_read_failed")
 

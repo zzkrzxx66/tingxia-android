@@ -201,6 +201,8 @@ class XimalayaCatalogViewModel @Inject constructor(
     private val _state = MutableStateFlow(XimalayaCatalogUiState())
     val state: StateFlow<XimalayaCatalogUiState> = _state.asStateFlow()
 
+    suspend fun refreshVisibleQuota(identity: String) = session.refreshVisibleQuota(identity)
+
     val accountsState: StateFlow<AccountsState> = session.accountsState
     val accountAvatars: StateFlow<Map<String, String>> = session.avatars
 

@@ -57,6 +57,14 @@ object BackupCodec {
     }
 
     fun encode(document: BackupDocument, output: JavaWriter) {
+        // Mirror the cumulative budgets enforced by the streaming reader before writing any bytes.
+        val books = document.books
+        require(books.size <= MAX_BOOKS) { "备份书籍数量过多，最多 $MAX_BOOKS 本" }
+        require(books.sumOf { it.chapters.size.toLong() } <= MAX_CHAPTERS_TOTAL) { "备份章节总数过多" }
+        require(books.sumOf { it.bookmarks.size.toLong() } <= MAX_BOOKMARKS_TOTAL) { "备份书签总数过多" }
+        require(books.sumOf { it.listening.size.toLong() } <= MAX_BOOK_LISTENING_TOTAL) { "备份听书记录过多" }
+        require(document.music.listening.size <= MAX_MUSIC_LISTENING_TOTAL) { "备份听歌记录过多" }
+        require(document.music.playlists.sumOf { it.trackIds.size.toLong() } <= MAX_PLAYLIST_TRACK_IDS_TOTAL) { "备份歌单歌曲总数过多" }
         require(document.formatVersion >= 4 || document.music.tracks.none { it.platform == "MUSICFREE" }) { "插件曲目需要 v4 备份格式" }
         require(document.formatVersion >= 5 || document.music.environment == null) { "音乐源设置需要 v5 备份格式" }
         require(document.formatVersion >= 6 || (document.music.tracks.none { it.platform == "LOCAL" } && document.music.playlists.none { it.remoteCollection != null })) { "本地音乐和歌单订阅需要 v6 备份格式" }
@@ -179,13 +187,18 @@ object BackupCodec {
                 }
             }
         }
-        field("listening") {
-            array(music.listening) { row ->
+        // Older v6 readers require every row in "listening" to reference a library track.
+        val ids = music.tracks.mapTo(hashSetOf()) { it.id }
+        val (saved, transient) = music.listening.partition { it.trackId in ids }
+        fun writeRows(name: String, rows: List<MusicListenDaily>) = field(name) {
+            array(rows) { row ->
                 obj {
                     field("trackId", row.trackId); field("dayStartMs", row.dayStartMs); field("listenedMs", row.listenedMs)
                 }
             }
         }
+        writeRows("listening", saved)
+        if (transient.isNotEmpty()) writeRows("transientListening", transient)
     }
 
     private fun JsonStreamWriter.settings(settings: PreferencesSnapshot) = obj {
@@ -201,6 +214,16 @@ object BackupCodec {
         settings.downloadWifiOnly?.let { field("downloadWifiOnly", it) }
         settings.downloadSaveText?.let { field("downloadSaveText", it) }
         settings.musicLyricFontSize?.let { field("musicLyricFontSize", it) }
+        settings.appTextScale?.let { field("appTextScale", it) }
+        settings.bookAudioEnhanceMode?.let { field("bookAudioEnhanceMode", it) }
+        settings.bookNavigationAutoPause?.let { field("bookNavigationAutoPause", it) }
+        settings.headsetSkipSeekMode?.let { field("headsetSkipSeekMode", it) }
+        settings.sleepShakeToExtend?.let { field("sleepShakeToExtend", it) }
+        settings.sleepFadeOutEnabled?.let { field("sleepFadeOutEnabled", it) }
+        settings.seekForwardSeconds?.let { field("seekForwardSeconds", it) }
+        settings.seekBackwardSeconds?.let { field("seekBackwardSeconds", it) }
+        settings.skipSilenceEnabled?.let { field("skipSilenceEnabled", it) }
+        settings.smartRewindEnabled?.let { field("smartRewindEnabled", it) }
     }
 
     private fun JsonStreamWriter.book(book: BackupBook) = obj {
@@ -282,6 +305,16 @@ object BackupCodec {
         var downloadWifiOnly: Boolean? = null
         var downloadSaveText: Boolean? = null
         var musicLyricFontSize: Double? = null
+        var appTextScale: Float? = null
+        var bookAudioEnhanceMode: String? = null
+        var bookNavigationAutoPause: Boolean? = null
+        var headsetSkipSeekMode: Boolean? = null
+        var sleepShakeToExtend: Boolean? = null
+        var sleepFadeOutEnabled: Boolean? = null
+        var seekForwardSeconds: Int? = null
+        var seekBackwardSeconds: Int? = null
+        var skipSilenceEnabled: Boolean? = null
+        var smartRewindEnabled: Boolean? = null
 
         jr.readObject { key ->
             when (key) {
@@ -297,6 +330,16 @@ object BackupCodec {
                 "downloadWifiOnly" -> downloadWifiOnly = jr.nextBooleanOrNull()
                 "downloadSaveText" -> downloadSaveText = jr.nextBooleanOrNull()
                 "musicLyricFontSize" -> musicLyricFontSize = jr.nextDoubleOrNull()
+                "appTextScale" -> appTextScale = jr.nextDoubleOrNull()?.toFloat()
+                "bookAudioEnhanceMode" -> bookAudioEnhanceMode = jr.nextStringOrNull()
+                "bookNavigationAutoPause" -> bookNavigationAutoPause = jr.nextBooleanOrNull()
+                "headsetSkipSeekMode" -> headsetSkipSeekMode = jr.nextBooleanOrNull()
+                "sleepShakeToExtend" -> sleepShakeToExtend = jr.nextBooleanOrNull()
+                "sleepFadeOutEnabled" -> sleepFadeOutEnabled = jr.nextBooleanOrNull()
+                "seekForwardSeconds" -> seekForwardSeconds = jr.nextIntOrNull()
+                "seekBackwardSeconds" -> seekBackwardSeconds = jr.nextIntOrNull()
+                "skipSilenceEnabled" -> skipSilenceEnabled = jr.nextBooleanOrNull()
+                "smartRewindEnabled" -> smartRewindEnabled = jr.nextBooleanOrNull()
                 else -> jr.skipValue()
             }
         }
@@ -316,6 +359,16 @@ object BackupCodec {
             downloadWifiOnly = downloadWifiOnly,
             downloadSaveText = downloadSaveText,
             musicLyricFontSize = musicLyricFontSize?.coerceIn(18.0, 28.0)?.toInt(),
+            appTextScale = appTextScale,
+            bookAudioEnhanceMode = bookAudioEnhanceMode,
+            bookNavigationAutoPause = bookNavigationAutoPause,
+            headsetSkipSeekMode = headsetSkipSeekMode,
+            sleepShakeToExtend = sleepShakeToExtend,
+            sleepFadeOutEnabled = sleepFadeOutEnabled,
+            seekForwardSeconds = seekForwardSeconds,
+            seekBackwardSeconds = seekBackwardSeconds,
+            skipSilenceEnabled = skipSilenceEnabled,
+            smartRewindEnabled = smartRewindEnabled,
         )
     }
 
@@ -323,7 +376,7 @@ object BackupCodec {
         var tracks: List<MusicTrackEntity>? = null
         var playlists: List<BackupMusicPlaylist>? = null
         var environment: String? = null
-        var listening: List<MusicListenDaily> = emptyList()
+        val listening = mutableListOf<MusicListenDaily>()
 
         jr.readObject { key ->
             when (key) {
@@ -344,16 +397,14 @@ object BackupCodec {
                     playlists = list
                 }
                 "environment" -> environment = jr.nextStringOrNull()
-                "listening" -> {
+                "listening", "transientListening" -> {
                     if (jr.peekNull()) {
                         jr.nextNull()
                     } else {
-                        val list = mutableListOf<MusicListenDaily>()
                         jr.readArray {
                             require(++budget.musicListening <= MAX_MUSIC_LISTENING_TOTAL) { "备份听歌记录过多" }
-                            list += readMusicListening(jr)
+                            listening += readMusicListening(jr)
                         }
-                        listening = list
                     }
                 }
                 else -> jr.skipValue()

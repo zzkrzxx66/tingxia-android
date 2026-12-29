@@ -36,7 +36,11 @@ data class BackupMusic(
             it.remoteCollection?.let(com.tingxia.app.music.sync.MusicPlaylistSyncRepository::validateCollection)
             com.tingxia.app.music.sync.MusicPlaylistSyncRepository.parseSeen(it.remoteSeen)
         }
-        require(listening.all { it.trackId in ids && it.dayStartMs >= 0 && it.listenedMs >= 0 })
+        require(listening.all { row ->
+            val transient = row.trackId.length <= 6400 && row.trackId.startsWith("MUSICFREE:") &&
+                row.trackId.substringAfter(':').split(':').let { it.size == 2 && it.all(String::isNotBlank) }
+            (row.trackId in ids || transient) && row.dayStartMs >= 0 && row.listenedMs >= 0
+        })
         return this
     }
 }

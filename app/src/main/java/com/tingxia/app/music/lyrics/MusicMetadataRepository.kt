@@ -128,6 +128,13 @@ class MusicMetadataRepository private constructor(
             coverSource = saved.coverSource ?: transient.coverSource,
         )
 
+    /** Called inside the same Room transaction as the initial insert. A rollback keeps the edits. */
+    internal fun forLibrary(item: MusicItem): MusicTrackEntity {
+        val row = item.entity()
+        val pending = transientTracks.value[row.id] ?: return row
+        return mergeTransientIntoSaved(row, pending).copy(metadataRevision = pending.metadataRevision)
+    }
+
     private suspend fun resolveTrack(id: String): Pair<MusicTrackEntity, Boolean>? {
         val saved = dao.track(id)
         if (saved != null) {
@@ -256,21 +263,21 @@ class MusicMetadataRepository private constructor(
     private suspend fun edit(id: String, change: (MusicTrackEntity) -> MusicTrackEntity) {
         generation(id).incrementAndGet()
         val persisted = inTransaction {
-            val track = dao.track(id) ?: return@inTransaction false
+            val track = dao.track(id) ?: run {
+                // Serialize a transient edit with promotion by a like, playlist or download.
+                synchronized(transientLock) {
+                    val current = transientTracks.value[id] ?: playbackItemFor(id)?.entity() ?: return@synchronized
+                    putTransientLocked(change(current).copy(metadataRevision = current.metadataRevision + 1))
+                }
+                return@inTransaction false
+            }
             val base = transientTracks.value[id]?.takeIf { track.metadataRevision == 0L }
                 ?.let { mergeTransientIntoSaved(track, it) }
                 ?: track
             dao.updateTrack(change(base).copy(metadataRevision = track.metadataRevision + 1))
             true
         }
-        if (persisted) {
-            evictTransient(id)
-        } else {
-            synchronized(transientLock) {
-                val current = transientTracks.value[id] ?: playbackItemFor(id)?.entity() ?: return@synchronized
-                putTransientLocked(change(current).copy(metadataRevision = current.metadataRevision + 1))
-            }
-        }
+        if (persisted) evictTransient(id)
     }
     suspend fun chooseLyrics(id: String, candidate: LyricCandidate) {
         require(candidate.content != null || candidate.instrumental) { "此候选没有可用歌词" }

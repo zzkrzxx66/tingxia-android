@@ -117,7 +117,10 @@ internal object XimalayaAutoClaimPolicy {
         lowThresholdSeconds: Long = LOW_QUOTA_SECONDS,
         staleAfterMs: Long = IDLE_QUOTA_STALE_MS,
     ): Boolean {
-        if (remainingSeconds < lowThresholdSeconds) return false
+        return remainingSeconds >= lowThresholdSeconds && isQuotaFresh(checkedAtMs, nowMs, staleAfterMs)
+    }
+
+    fun isQuotaFresh(checkedAtMs: Long, nowMs: Long, staleAfterMs: Long = IDLE_QUOTA_STALE_MS): Boolean {
         if (beijingDayKey(checkedAtMs) != beijingDayKey(nowMs)) return false
         val age = nowMs - checkedAtMs
         return age in 0L until staleAfterMs
@@ -191,6 +194,7 @@ class XimalayaSessionManager @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initMutex = Mutex()
+    private val visibleQuotaMutex = Mutex()
     @Volatile private var initialized = false
 
     private data class CachedAuthorization(
@@ -313,6 +317,23 @@ class XimalayaSessionManager @Inject constructor(
     suspend fun primaryCredentials(): Credentials? {
         ensureReady()
         return accountRepository.primaryCredentials()
+    }
+
+    /** Visible pages can refresh an old balance even when the user has disabled automatic rewards. */
+    suspend fun refreshVisibleQuota(identity: String) = visibleQuotaMutex.withLock {
+        val state = accountsState.value as? AccountsState.Ready ?: return@withLock
+        val account = state.accounts.firstOrNull { it.identity == identity && it.primary && !it.expired }
+            ?: return@withLock
+        if (XimalayaAutoClaimPolicy.isQuotaFresh(account.quota.checkedAt.toEpochMilli(), System.currentTimeMillis())) {
+            return@withLock
+        }
+        try {
+            withContext(ReadPolicy(rateLimitRetries = 0)) { accountRepository.refreshQuota(identity) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Retain the last confirmed balance and timestamp while offline. Manual refresh surfaces errors.
+        }
     }
 
     fun isSignedInSync(): Boolean {

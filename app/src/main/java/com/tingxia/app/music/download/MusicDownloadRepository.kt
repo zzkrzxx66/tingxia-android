@@ -33,7 +33,9 @@ data class MusicDownloadTask(val key: String, val song: MusicItem, val quality: 
 
 @Singleton
 class MusicDownloadRepository @Inject constructor(@ApplicationContext private val context: Context,
-    val audio: MusicAudioStore, private val plugins: MusicPluginRepository, private val dao: MusicDao) {
+    val audio: MusicAudioStore, private val plugins: MusicPluginRepository, private val dao: MusicDao,
+    private val metadata: com.tingxia.app.music.lyrics.MusicMetadataRepository? = null,
+) {
     private val prefs = context.getSharedPreferences("music_download_settings", Context.MODE_PRIVATE)
     private val file = AtomicFile(File(context.filesDir, "music-downloads.json"))
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -88,17 +90,20 @@ class MusicDownloadRepository @Inject constructor(@ApplicationContext private va
     suspend fun enqueue(songs: List<MusicItem>, requested: String = quality.value, scheduleWork: Boolean = true) {
         start(); require(MusicQuality.fromKey(requested) != null)
         require(songs.size <= 1000); songs.forEach(MusicIdentity::validate)
-        songs.forEach { if (dao.track(it.stableId) == null) dao.insertTrack(it.entity()) }
-        mutate { old ->
-            val rows = old.associateBy { it.key }.toMutableMap()
-            songs.distinctBy { it.stableId }.forEach { song ->
+        val unique = songs.distinctBy { it.stableId }
+        withContext(Dispatchers.IO) { lock.withLock {
+            val rows = tasks.value.associateBy { it.key }.toMutableMap()
+            unique.forEach { song ->
                 val key = audio.key(song, requested)
                 val existing = rows[key]
                 if (existing?.state != MusicDownloadState.Completed || audio.downloaded(song, requested) == null)
                     rows[key] = existing?.copy(state = MusicDownloadState.Queued, error = null) ?: MusicDownloadTask(key, song, requested)
             }
-            require(rows.size <= 1000) { "下载记录已达上限，请先清理" }; rows.values.toList()
-        }
+            require(rows.size <= 1000) { "下载记录已达上限，请先清理" }
+            val next = rows.values.toList()
+            dao.saveDownloadTracks({ unique.map { metadata?.forLibrary(it) ?: it.entity() } }) { persist(next) }
+            mutableTasks.value = next
+        } }
         if (scheduleWork) schedule()
     }
     suspend fun pause(key: String? = null) {
@@ -307,12 +312,12 @@ class MusicDownloadRepository @Inject constructor(@ApplicationContext private va
     }
     private suspend fun update(key: String, block: (MusicDownloadTask) -> MusicDownloadTask) = mutate { rows -> rows.map { if (it.key == key) block(it) else it } }
     private suspend fun mutate(block: (List<MusicDownloadTask>) -> List<MusicDownloadTask>) = withContext(Dispatchers.IO) { lock.withLock {
-        val before = mutableTasks.value
-        mutableTasks.value = block(before)
-        try { persist() } catch (error: Exception) { mutableTasks.value = before; throw error }
+        val next = block(mutableTasks.value)
+        persist(next)
+        mutableTasks.value = next
     } }
-    private fun persist() {
-        val json = JSONArray(tasks.value.map { row -> JSONObject().apply {
+    private fun persist(rows: List<MusicDownloadTask> = tasks.value) {
+        val json = JSONArray(rows.map { row -> JSONObject().apply {
             put("song", MusicResumeCodec.encode(MusicResumeSnapshot(row.song, 0))); put("quality", row.quality)
             put("state", row.state.name); put("bytes", row.bytes); put("total", row.total); put("file", row.file); put("error", row.error); put("etag", row.etag)
         } })

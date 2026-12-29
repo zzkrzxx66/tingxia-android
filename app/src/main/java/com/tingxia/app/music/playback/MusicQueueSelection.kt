@@ -7,6 +7,8 @@ internal fun <T> selectMusicQueue(rows: List<T>, index: Int, shuffle: Boolean, r
     if (rows.isEmpty()) return emptyList<T>() to 0
     if (shuffle) return rows.shuffled(random).take(MusicQueueSnapshot.MAX_ENTRIES) to 0
     val safe = index.coerceIn(rows.indices)
-    val start = (safe - MusicQueueSnapshot.MAX_ENTRIES + 1).coerceAtLeast(0)
+    // Retain both neighbours, filling the window near either edge.
+    val start = (safe - MusicQueueSnapshot.MAX_ENTRIES / 2)
+        .coerceIn(0, (rows.size - MusicQueueSnapshot.MAX_ENTRIES).coerceAtLeast(0))
     return rows.drop(start).take(MusicQueueSnapshot.MAX_ENTRIES) to (safe - start)
 }

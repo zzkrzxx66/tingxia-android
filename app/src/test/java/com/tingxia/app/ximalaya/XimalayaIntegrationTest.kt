@@ -123,7 +123,12 @@ class XimalayaIntegrationTest {
             override val identities: List<String> get() = states.keys.toList()
             override fun usage(identity: String): UsageState? = states[identity]
             override fun credentials(identity: String): Credentials? = if (identity == creds.identity) creds else null
-            override suspend fun updateUsage(identity: String, update: (UsageState) -> UsageState) {
+            override suspend fun updateUsage(
+                identity: String,
+                quota: Quota?,
+                expectedCacheIdentity: String?,
+                update: (UsageState) -> UsageState,
+            ) {
                 states[identity] = update(states[identity] ?: UsageState())
             }
         }
@@ -199,6 +204,8 @@ class XimalayaIntegrationTest {
         assertTrue(XimalayaErrorMapper.messageFor(XmlyException("login_expired")).contains("失效"))
         assertEquals("1 小时 30 分钟", XimalayaErrorMapper.formatQuotaSeconds(5400L, newDevice = false))
         assertEquals("新设备畅听", XimalayaErrorMapper.formatQuotaSeconds(0L, newDevice = true))
+        assertEquals("20 小时", XimalayaErrorMapper.formatQuotaSeconds(72_000L, newDevice = false))
+        assertTrue(XimalayaErrorMapper.formatQuotaSeconds(72_001L, newDevice = false).contains("今日畅听"))
     }
 
     @Test
@@ -300,6 +307,11 @@ class XimalayaIntegrationTest {
         assertTrue(XimalayaAutoClaimPolicy.isNoGrowthBackedOff(recordedDay, untilMs, beforeMidnightMs + 5_000L))
         val afterMidnightMs = java.time.ZonedDateTime.of(2026, 12, 26, 0, 0, 1, 0, zone).toInstant().toEpochMilli()
         assertFalse(XimalayaAutoClaimPolicy.isNoGrowthBackedOff(recordedDay, untilMs, afterMidnightMs))
+
+        assertTrue(XimalayaAutoClaimPolicy.isQuotaFresh(beforeMidnightMs - 1_000L, beforeMidnightMs))
+        assertFalse(XimalayaAutoClaimPolicy.isQuotaFresh(beforeMidnightMs, afterMidnightMs))
+        assertFalse(XimalayaAutoClaimPolicy.isQuotaFresh(beforeMidnightMs - 30 * 60_000L, beforeMidnightMs))
+        assertFalse(XimalayaAutoClaimPolicy.isQuotaFresh(beforeMidnightMs + 1_000L, beforeMidnightMs))
 
         // Idle check skips fresh same-day balance >= 2h, but wakes when < 2h, stale, or after midnight rollover.
         assertTrue(

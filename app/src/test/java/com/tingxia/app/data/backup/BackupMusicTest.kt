@@ -18,6 +18,13 @@ class BackupMusicTest {
         BackupMusicPlaylist("我喜欢", 0, true, listOf(track.id)), BackupMusicPlaylist("散步", 50, false, listOf(track.id))),
         listOf(MusicListenDaily(track.id, 0, 15_000)))
 
+    @Test fun transientListeningSurvivesWithoutCreatingALibrarySong() {
+        val row = MusicListenDaily("MUSICFREE:test:001", 0, 7000)
+        val source = BackupDocument(6, 99, settings, emptyList(), music.copy(listening = music.listening + row))
+        val encoded = BackupCodec.encode(source)
+        assertTrue(encoded.contains("transientListening"))
+        assertEquals(source, BackupCodec.decode(encoded))
+    }
     @Test fun v3RoundTripPreservesSongsLikesPlaylistsCorrectionsAndListening() {
         val source = BackupDocument(3, 99, settings, emptyList(), music)
         assertEquals(source, BackupCodec.decode(BackupCodec.encode(source)))

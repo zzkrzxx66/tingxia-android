@@ -47,7 +47,11 @@ class MusicResumeRepository @Inject constructor(private val dao: MusicDao) {
     fun save(queue: MusicQueueSnapshot) {
         writes.trySend {
             if (lastQueue == queue && writeFailure == null) return@trySend
-            dao.putQueue(MusicQueueEntity(payload = MusicQueueCodec.encode(queue), updatedAt = System.currentTimeMillis()))
+            if (writeFailure == null && lastQueue?.copy(positionMs = queue.positionMs) == queue) {
+                dao.updateQueuePosition(queue.positionMs)
+            } else {
+                dao.putQueue(MusicQueueEntity(payload = MusicQueueCodec.encode(queue), updatedAt = System.currentTimeMillis()))
+            }
             lastQueue = queue
             writeFailure = null
         }

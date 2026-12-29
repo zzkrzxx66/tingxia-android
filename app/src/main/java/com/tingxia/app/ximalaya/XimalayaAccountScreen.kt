@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,7 +62,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.tingxia.app.ui.designsystem.TxAlertDialog
 import com.tingxia.app.ui.designsystem.TxCheckCircle
@@ -84,7 +88,9 @@ import com.tingxia.app.ui.designsystem.TxTextField
 import com.tingxia.app.ui.designsystem.softScrollEdges
 import io.github.marckuku.listentime.core.account.AccountSummary
 import io.github.marckuku.listentime.core.account.AccountsState
+import io.github.marckuku.listentime.core.model.Quota
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.text.DateFormat
 import java.util.Date
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -96,6 +102,24 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
+
+/** Only check while the balance is visible, including when this screen stays open past midnight. */
+@Composable
+internal fun VisibleQuotaEffect(identity: String?, refresh: suspend (String) -> Unit) {
+    if (identity == null) return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val currentRefresh by rememberUpdatedState(refresh)
+    LaunchedEffect(lifecycle, identity) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                val next = XimalayaAutoClaimPolicy.nextBeijingMidnightMs(now) + XimalayaAutoClaimPolicy.MIDNIGHT_MIN_OFFSET_MS
+                currentRefresh(identity)
+                delay((next - System.currentTimeMillis()).coerceAtLeast(1_000L))
+            }
+        }
+    }
+}
 
 private enum class XmlyAccountPage { LIST, PHONE_LOGIN, IMPORT }
 private enum class RewardConfirmKind { AUTO_CLAIM, CLAIM_ONCE, RESUME }
@@ -121,6 +145,10 @@ fun XimalayaAccountScreen(
     var recoveryIdentity by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
 
+    if (page == XmlyAccountPage.LIST) {
+        val primary = (accountsState as? AccountsState.Ready)?.accounts?.firstOrNull { it.primary && !it.expired }
+        VisibleQuotaEffect(primary?.identity, viewModel::refreshVisibleQuota)
+    }
     LaunchedEffect(message) {
         message?.let {
             snackbar.showSnackbar(it)
@@ -736,7 +764,7 @@ private fun OpenPrimaryQuotaHero(
         if (account.quota.newDevice && account.quota.remainingSeconds <= 0L) {
             1f
         } else {
-            (account.quota.remainingSeconds.toFloat() / (20f * 3600f)).coerceIn(0.03f, 1f)
+            (account.quota.remainingSeconds.toFloat() / Quota.FREE_DAY_THRESHOLD_SECONDS).coerceIn(0.03f, 1f)
         }
     }
 
@@ -844,6 +872,20 @@ private fun OpenPrimaryQuotaHero(
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = if (account.expired || account.rewardPaused) scheme.error else scheme.onSurfaceVariant,
         )
+
+        if (!account.expired) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = when {
+                    Quota.isFreeDay(account.quota.remainingSeconds) ||
+                        (account.quota.newDevice && account.quota.remainingSeconds == 0L) ->
+                        "畅听期间，剩余听时可能保持不变。"
+                    else -> "需要听时的章节约每 2 分钟结算一次，暂停或切换章节时也会结算。免费和已授权章节不消耗听时。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
 
         Spacer(Modifier.height(16.dp))
 

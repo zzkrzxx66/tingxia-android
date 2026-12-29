@@ -13,7 +13,6 @@ import com.tingxia.app.data.db.ChapterEntity
 import com.tingxia.app.data.db.ListenSessionDao
 import com.tingxia.app.data.db.ListenSessionEntity
 import com.tingxia.app.data.db.TingXiaDatabase
-import com.tingxia.app.data.importer.ChapterIdentity
 import com.tingxia.app.data.model.toModel
 import com.tingxia.app.data.repo.UserPreferencesRepository
 import com.tingxia.app.music.data.MusicLibraryRepository
@@ -45,6 +44,7 @@ class BackupRepository @Inject constructor(
     private val cacheManager: com.tingxia.app.player.CacheManager,
     private val musicEnvironment: com.tingxia.app.music.data.MusicEnvironmentBackup,
     private val listenSessionDao: ListenSessionDao,
+    private val playlistSync: com.tingxia.app.music.sync.MusicPlaylistSyncRepository,
 ) {
     private data class ExportSnapshot(
         val books: List<BookEntity>,
@@ -57,12 +57,13 @@ class BackupRepository @Inject constructor(
     suspend fun exportTo(uri: Uri, includeCovers: Boolean = false) = withContext(Dispatchers.IO) {
         // Keep the DB transaction read-only & fast: batch-load all tables with zero N+1 queries
         // and zero disk/bitmap cover encoding inside the transaction lock.
+        val environment = musicEnvironment.export()
         val snapshot = database.withTransaction {
             val books = bookDao.getAll()
             val chaptersByBook = chapterDao.getAll().groupBy { it.bookId }
             val bookmarksByBook = bookmarkDao.getAll().groupBy { it.bookId }
             val listeningByBook = listenSessionDao.getAll().groupBy { it.bookId }
-            val music = exportMusic()
+            val music = exportMusic(environment)
             ExportSnapshot(
                 books = books,
                 chaptersByBook = chaptersByBook,
@@ -160,12 +161,43 @@ class BackupRepository @Inject constructor(
             },
         )
 
-        val output = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
-            ?: context.contentResolver.openOutputStream(uri)
-            ?: throw IOException("无法打开备份目标")
-        output.use { stream ->
-            BackupCodec.encode(document, stream, MAX_BACKUP_BYTES)
+        // Perform all fallible encoding and validation before opening a user document for writing.
+        val staged = java.io.File.createTempFile("backup-", ".json", context.cacheDir)
+        try {
+            staged.outputStream().use { BackupCodec.encode(document, it, MAX_BACKUP_BYTES) }
+            readFrom(Uri.fromFile(staged))
+            publishBackup(uri, staged)
+        } finally {
+            staged.delete()
         }
+    }
+
+    private fun publishBackup(uri: Uri, staged: java.io.File) {
+        if (uri.scheme == "file") {
+            val target = android.util.AtomicFile(java.io.File(requireNotNull(uri.path)))
+            val stream = target.startWrite()
+            try {
+                staged.inputStream().use { it.copyTo(stream) }
+                target.finishWrite(stream)
+            } catch (error: Throwable) {
+                target.failWrite(stream)
+                throw error
+            }
+            return
+        }
+        // CreateDocument normally returns a new file. A provider may offer an existing target
+        // instead. Do not truncate an earlier backup when replacement cannot be atomic.
+        val resolver = context.contentResolver
+        resolver.openAssetFileDescriptor(uri, "r")?.use { existing ->
+            val occupied = when (existing.length) {
+                0L -> false
+                -1L -> existing.createInputStream().use { it.read() != -1 }
+                else -> true
+            }
+            if (occupied) throw IOException("目标文件已有内容，请另选新文件以保留原备份")
+        }
+        val output = resolver.openOutputStream(uri, "w") ?: throw IOException("无法打开备份目标")
+        output.use { stream -> staged.inputStream().use { it.copyTo(stream) } }
     }
 
     suspend fun readFrom(uri: Uri): BackupDocument = withContext(Dispatchers.IO) {
@@ -232,6 +264,8 @@ class BackupRepository @Inject constructor(
                                     0,
                                     document.music.tracks.size,
                                     document.music.playlists.size,
+                                    warnings = (document.books.sumOf { it.chapters.size } - restoredChapters)
+                                        .takeIf { it > 0 }?.let { listOf("有 $it 章未能唯一匹配，已跳过相关进度和书签。") }.orEmpty(),
                                 )
                             }.also {
                                 if (replacedCovers.isNotEmpty()) {
@@ -273,6 +307,14 @@ class BackupRepository @Inject constructor(
                     },
                 )
             }
+            val syncWarning = if (document.music.playlists.any { it.remoteCollection != null && !it.syncPaused }) {
+                try {
+                    playlistSync.schedule()
+                    emptyList()
+                } catch (_: Exception) {
+                    listOf("订阅已恢复，未能启动定期同步，请重新打开音乐工具。")
+                }
+            } else emptyList()
             val networkApplied = if (outcome.settingsRestored) {
                 withContext(NonCancellable) {
                     try {
@@ -287,7 +329,7 @@ class BackupRepository @Inject constructor(
             }
             outcome.data.copy(
                 settingsRestored = outcome.settingsRestored && networkApplied,
-                warnings = outcome.warnings + if (outcome.settingsRestored && !networkApplied) {
+                warnings = outcome.data.warnings + outcome.warnings + syncWarning + if (outcome.settingsRestored && !networkApplied) {
                     listOf("设置已保存，下载网络调度未更新，可单独重试设置。")
                 } else {
                     emptyList()
@@ -296,10 +338,9 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    private suspend fun exportMusic(): BackupMusic {
+    private suspend fun exportMusic(environment: String): BackupMusic {
         val dao = database.musicDao()
         val tracks = dao.allTracks()
-        val ids = tracks.mapTo(HashSet(tracks.size)) { it.id }
         val entriesByPlaylist = dao.allEntries().groupBy { it.playlistId }
         val playlists = dao.playlists().map { playlist ->
             BackupMusicPlaylist(
@@ -319,8 +360,8 @@ class BackupRepository @Inject constructor(
         return BackupMusic(
             tracks = tracks,
             playlists = playlists,
-            listening = dao.listening().filter { it.trackId in ids },
-            environment = musicEnvironment.export(),
+            listening = dao.listening(),
+            environment = environment,
         )
     }
 
@@ -480,19 +521,15 @@ class BackupRepository @Inject constructor(
 
     private suspend fun restoreExistingBook(existing: BookEntity, backup: BackupBook): Pair<Int, Int> {
         val current = chapterDao.getForBook(existing.id)
-        val byKey = current.associateBy { chapterKey(it) }
-        val byRemoteItem = current.filter { it.remoteItemId != null }.associateBy { it.remoteItemId }
         var nextIndex = (current.maxOfOrNull { it.index } ?: -1) + 1
-        val byPath = current.associateBy { ChapterIdentity.normalizeRelativePath(it.relativePath.ifBlank { it.fileName }) }
+        val matches = matchBackupChapters(current, backup.chapters, existing.sourceType == "LOCAL")
         var restoredChapters = 0
         val keyToCurrentId = mutableMapOf<String, Long>()
         val chaptersToUpdate = mutableListOf<ChapterEntity>()
         val chaptersToInsert = mutableListOf<Pair<String, ChapterEntity>>()
 
         backup.chapters.forEach { backupChapter ->
-            val target = byKey[backupChapter.key]
-                ?: backupChapter.remoteItemId?.let { byRemoteItem[it] }
-                ?: byPath[ChapterIdentity.normalizeRelativePath(backupChapter.relativePath)]
+            val target = matches[backupChapter.key]
             if (target != null) {
                 chaptersToUpdate += target.copy(
                     title = backupChapter.title,
@@ -594,10 +631,6 @@ class BackupRepository @Inject constructor(
             }
         }
     }
-
-    private fun chapterKey(chapter: ChapterEntity): String =
-        chapter.stableKey?.takeIf { it.isNotBlank() }
-            ?: "path:${ChapterIdentity.normalizeRelativePath(chapter.relativePath.ifBlank { chapter.fileName })}"
 
     private fun BackupChapter.toEntity(bookId: Long) = ChapterEntity(
         bookId = bookId,

@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.tingxia.app.data.db.TingXiaDatabase
 import com.tingxia.app.music.model.*
 import com.tingxia.app.music.playback.MusicQueueCodec
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -18,13 +19,24 @@ class MusicLibraryRepository @Inject constructor(
     private val dao: MusicDao,
     private val sources: com.tingxia.app.music.provider.MusicSourceRepository,
     @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context? = null,
+    private val metadata: com.tingxia.app.music.lyrics.MusicMetadataRepository? = null,
 ) {
     val tracks = dao.observeSummaries()
     val playlists = dao.observePlaylists()
     val liked = dao.observePlaylistSummaries(LIKES_ID)
     fun playlistTracks(id: Long) = dao.observePlaylistSummaries(id)
     fun playlistEntries() = dao.observeAllPlaylistEntries()
-    val savedQueue = dao.observeQueue()
+    // Position ticks invalidate the table but need not decode the playlist again.
+    val savedQueue = combine(
+        dao.observeQueueRevision().distinctUntilChanged().map { revision ->
+            if (revision == null) null else dao.queue()?.let { row ->
+                runCatching { MusicQueueCodec.decode(row.payload) }.getOrNull()
+            }
+        },
+        dao.observeQueuePosition().distinctUntilChanged(),
+    ) { queue, position ->
+        position?.toLongOrNull()?.let { queue?.copy(positionMs = it) } ?: queue
+    }.flowOn(Dispatchers.IO)
     suspend fun search(query: String, page: Int, source: String) = sources.search(query, page, source)
     suspend fun qualityInfo(item: MusicItem) = sources.plugins.qualityInfo(item)
     fun observeTrack(id: String) = dao.observeTrack(id)
@@ -32,7 +44,7 @@ class MusicLibraryRepository @Inject constructor(
     suspend fun save(item: MusicItem, refreshSource: Boolean = false, partialSource: Boolean = false) = database.withTransaction {
         MusicIdentity.validate(item)
         val old = dao.track(item.stableId)
-        if (old == null) dao.insertTrack(item.entity())
+        if (old == null) dao.insertTrack(metadata?.forLibrary(item) ?: item.entity())
         else if (refreshSource) {
             // Queue/library actions pass display metadata. Only a fresh provider preview may refresh source fields.
             // A part-only response can fill gaps, but cannot erase previously fetched video metadata.

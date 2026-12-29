@@ -56,22 +56,30 @@ class MusicAudioStore @Inject constructor(@ApplicationContext private val contex
     }
     suspend fun cached(item: MusicItem, quality: String): ResolvedMusicAudio? = withContext(Dispatchers.IO) {
         val key = key(item, quality)
-        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        val metadata = cache.getContentMetadata(key)
+        val length = ContentMetadata.getContentLength(metadata)
         if (length <= 0 || !cache.isCached(key, 0, length)) return@withContext null
-        val raw = synchronized(prefs) { runCatching { JSONObject(prefs.getString("sources", "{}")!!).optJSONObject(key) }.getOrNull() } ?: return@withContext null
+        val raw = metadata.get(SOURCE_METADATA, "")?.takeIf { it.isNotEmpty() }?.let {
+            runCatching { JSONObject(it) }.getOrNull()
+        } ?: synchronized(prefs) {
+            // Pre-upgrade entries move into Media3 metadata when replayed.
+            runCatching { JSONObject(prefs.getString("sources", "{}")!!).optJSONObject(key) }.getOrNull()
+        } ?: return@withContext null
         val url = raw.optString("url").takeIf { it.isNotBlank() } ?: return@withContext null
         val headers = raw.optJSONObject("headers")?.let { json -> json.keys().asSequence().associateWith { json.getString(it) } }.orEmpty()
         ResolvedMusicAudio(url, null, headers, requestedQuality = quality)
     }
     fun remember(item: MusicItem, audio: ResolvedMusicAudio) {
         if (!cacheable(audio)) return
-        synchronized(prefs) {
-            val all = runCatching { JSONObject(prefs.getString("sources", "{}")!!) }.getOrDefault(JSONObject())
-            val key = key(item, audio.requestedQuality ?: "standard")
-            all.remove(key)
-            if (all.length() >= 300) all.keys().asSequence().take(150).toList().forEach(all::remove)
-            all.put(key, JSONObject().put("url", audio.url).put("headers", JSONObject(audio.headers)))
-            prefs.edit().putString("sources", all.toString()).apply()
+        val key = key(item, audio.requestedQuality ?: "standard")
+        val source = JSONObject().put("url", audio.url).put("headers", JSONObject(audio.headers)).toString()
+        // Evict the lookup data with its audio, independently of how many other songs were played.
+        try {
+            if (cache.getContentMetadata(key).get(SOURCE_METADATA, "") != source) {
+                cache.applyContentMetadataMutations(key, ContentMetadataMutations().set(SOURCE_METADATA, source))
+            }
+        } catch (_: Cache.CacheException) {
+            // A failed cache write must not stop streaming.
         }
     }
     fun evict(item: MusicItem, quality: String? = null) {
@@ -124,5 +132,8 @@ class MusicAudioStore @Inject constructor(@ApplicationContext private val contex
             runCatching { source.close() }
         }
     }
-    companion object { val limits = listOf(256_000_000L, 512_000_000L, 1_000_000_000L, 2_000_000_000L, 4_000_000_000L) }
+    companion object {
+        private const val SOURCE_METADATA = "custom_tingxia_source"
+        val limits = listOf(256_000_000L, 512_000_000L, 1_000_000_000L, 2_000_000_000L, 4_000_000_000L)
+    }
 }

@@ -8,7 +8,6 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.floor
-import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -23,7 +22,13 @@ interface UsageStore {
     /** Null when there is no such account. */
     fun usage(identity: String): UsageState?
     fun credentials(identity: String): Credentials?
-    suspend fun updateUsage(identity: String, update: (UsageState) -> UsageState)
+    /** Commit a confirmed balance with the journal update in the same account snapshot. */
+    suspend fun updateUsage(
+        identity: String,
+        quota: Quota? = null,
+        expectedCacheIdentity: String? = null,
+        update: (UsageState) -> UsageState,
+    )
 }
 
 /** The two server calls billing needs. */
@@ -338,11 +343,12 @@ class UsageLedger(
      */
     private suspend fun submit(identity: String, operation: DebitEntry, online: Boolean) {
         write(identity) { if (online) it.copy(pending = operation, uncertain = true) else it.copy(receipts = it.receipts + operation) }
-        // While the balance is above 20 hours the day is free and the report endpoint is unavailable.
-        val freeDay = operation.balanceBefore > FreeDaySeconds
-        val balanceAfter = try {
-            if (freeDay) operation.balanceBefore
-            else service.debit(credentialsFor(identity), operation.seconds, quotas[identity]?.newDevice ?: false).remainingSeconds
+        val before = quotas.getValue(identity)
+        val credentials: Credentials
+        val after = try {
+            credentials = credentialsFor(identity)
+            if (Quota.isFreeDay(operation.balanceBefore)) before
+            else service.debit(credentials, operation.seconds, before.newDevice)
         } catch (failure: Throwable) {
             if (failure is XmlyException && failure.definitive) {
                 try {
@@ -365,10 +371,10 @@ class UsageLedger(
                 throw refreshFailure
             }
         }
-        val confirmed = operation.copy(balanceAfter = balanceAfter)
-        quotas[identity] = Quota(balanceAfter, quotas[identity]?.newDevice ?: false, Instant.ofEpochMilli(clock()))
+        val confirmed = operation.copy(balanceAfter = after.remainingSeconds)
+        quotas[identity] = after
         try {
-            finish(identity, confirmed, online, DebitState.Confirmed)
+            finish(identity, confirmed, online, DebitState.Confirmed, after, credentials.cacheIdentity)
         } catch (failure: Exception) {
             // The durable "submitting" entry stays authoritative even when the disk stays unavailable.
             markUncertain(identity, operation, online)
@@ -376,8 +382,15 @@ class UsageLedger(
         }
     }
 
-    private suspend fun finish(identity: String, operation: DebitEntry, online: Boolean, state: DebitState) {
-        write(identity) { ledger ->
+    private suspend fun finish(
+        identity: String,
+        operation: DebitEntry,
+        online: Boolean,
+        state: DebitState,
+        quota: Quota? = null,
+        expectedCacheIdentity: String? = null,
+    ) {
+        store.updateUsage(identity, quota, expectedCacheIdentity) { ledger ->
             if (online) {
                 val debt = if (state == DebitState.Confirmed) maxOf(0.0, ledger.debtSeconds - operation.seconds) else ledger.debtSeconds
                 ledger.copy(debtSeconds = debt, pending = null, uncertain = false)
@@ -503,11 +516,12 @@ class UsageLedger(
         val quota = service.quota(credentials)
         // A login renewed during the read may belong to a different device: do not mix the two.
         if (credentialsFor(identity).cacheIdentity != credentials.cacheIdentity) throw XmlyException("account_mismatch", definitive = true)
+        store.updateUsage(identity, quota, credentials.cacheIdentity) { it }
         quotas[identity] = quota
         return quota
     }
 
-    private suspend fun write(identity: String, update: (UsageState) -> UsageState) = store.updateUsage(identity, update)
+    private suspend fun write(identity: String, update: (UsageState) -> UsageState) = store.updateUsage(identity, update = update)
 
     private fun state(identity: String): UsageState = store.usage(identity) ?: throw XmlyException("missing_account", definitive = true)
 
@@ -531,7 +545,6 @@ class UsageLedger(
     private companion object {
         const val Anonymous = "anonymous"
         const val ReportFactor = 1.0
-        const val FreeDaySeconds = 20 * 3600L
         const val MaxPrepayRetries = 4
         const val NanosPerSecond = 1_000_000_000.0
         const val SettleEveryNanos = 120L * 1_000_000_000

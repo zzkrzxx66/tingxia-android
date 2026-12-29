@@ -422,6 +422,7 @@ fun SettingsScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val rootScrollState = rememberScrollState()
             AnimatedContent(
                 targetState = currentSection,
                 transitionSpec = {
@@ -439,7 +440,7 @@ fun SettingsScreen(
                     .widthIn(max = TxLayout.ContentWidth)
                     .fillMaxSize(),
             ) { section ->
-                val scrollState = rememberScrollState()
+                val scrollState = if (section == SettingsSection.ROOT) rootScrollState else rememberScrollState()
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1023,7 +1024,7 @@ fun SettingsScreen(
 
                             TxSplicedSettingsGroup(
                                 title = "更新策略",
-                                footer = "安装包均直接通过 GitHub Releases 官方 SHA-256 摘要校验，确保来源完整可信。",
+                                footer = "应用内安装前会核对发布页的 SHA-256 校验值，未通过时可重试或打开发布页。",
                             ) {
                                 item { shape ->
                                     TxSplicedSettingsRow(
@@ -1073,7 +1074,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "可选填支持 GitHub Releases 的 https:// 镜像前缀（例如 https://gh-proxy.com/），留空则使用官方直连。安装包均通过官方 SHA-256 校验。",
+                        text = "可选填支持 GitHub Releases 的 https:// 镜像前缀（例如 https://gh-proxy.com/），留空则使用官方直连。应用内安装前需通过 SHA-256 校验。",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )

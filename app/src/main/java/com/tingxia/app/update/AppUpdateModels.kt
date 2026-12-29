@@ -38,7 +38,7 @@ sealed interface AppUpdateState {
     data class ReadyToInstall(
         val release: AppReleaseInfo,
         val apkPath: String,
-        val sha256Verified: Boolean,
+        val verifiedDigest: String,
     ) : AppUpdateState
     data class Error(
         val message: String,

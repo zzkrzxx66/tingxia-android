@@ -109,6 +109,13 @@ class MusicResumeOrderingTest {
             when (method.name) {
                 "queue" -> row.get()
                 "putQueue" -> { beforeWrite(); row.set(args!![0] as MusicQueueEntity); Unit }
+                "updateQueuePosition" -> {
+                    beforeWrite()
+                    val previous = row.get()!!
+                    val updated = MusicQueueCodec.decode(previous.payload).copy(positionMs = args!![0] as Long)
+                    row.set(previous.copy(payload = MusicQueueCodec.encode(updated)))
+                    Unit
+                }
                 "clearQueue" -> { row.set(null); Unit }
                 else -> error("Unexpected DAO call: ${method.name}")
             }

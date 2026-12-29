@@ -29,6 +29,8 @@ class XimalayaAccountViewModel @Inject constructor(
     private val preferences: UserPreferencesRepository,
 ) : ViewModel() {
 
+    suspend fun refreshVisibleQuota(identity: String) = session.refreshVisibleQuota(identity)
+
     val accountsState: StateFlow<AccountsState> = session.accountsState
     val avatars: StateFlow<Map<String, String>> = session.avatars
     val autoClaimStatus: StateFlow<AutoClaimRuntimeStatus> = session.autoClaimStatus

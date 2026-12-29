@@ -11,6 +11,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnlineUpdateAndTextCacheTest {
+    @Test fun twoBoundedSweepsFillADeepGapAndPreserveExistingIds() = runTest {
+        val known = mutableSetOf("1")
+        val episodes = (2002 downTo 1).map { Track(id = it.toString(), orderNo = it) }
+        var cursor = 0
+        repeat(2) {
+            var calls = 0
+            val batch = OnlineUpdateChecker.collectXimalayaUpdateTracks(known, resumePage = cursor, onPending = { cursor = it }) { page ->
+                calls++
+                Page(episodes.drop((page - 1) * 200).take(200), page, 200, episodes.size)
+            }
+            assertTrue(calls <= 10)
+            known += batch.map { it.id }
+        }
+        assertEquals(2002, known.size)
+        assertEquals(0, cursor)
+        val rows = listOf("1", "3", "4", "2").mapIndexed { index, id ->
+            com.tingxia.app.data.db.ChapterEntity(id = index + 10L, bookId = 1, title = id, uri = id, fileName = id, index = index, remoteItemId = id)
+        }
+        assertEquals(listOf(10L, 13L, 11L, 12L), mergeEpisodeOrder(rows, mapOf("1" to 1, "2" to 2, "4" to 4)).map { it.id })
+    }
+
 
     @Test
     fun collectXimalayaUpdateTracks_pagesUntilKnownTrackEncountered() = runTest {

@@ -15,6 +15,14 @@ class MusicQueueSelectionTest {
         val (queue, index) = selectMusicQueue((0 until 2000).toList(), 1789, false)
         assertEquals(1789, queue[index]); assertEquals(queue.sorted(), queue); assertEquals(500, queue.size)
     }
+    @Test fun middleSelectionKeepsBothNeighboursEvenBeyondFiveHundred() {
+        for (song in listOf(499, 500, 600, 999, 1000)) {
+            val (queue, index) = selectMusicQueue((1..1000).toList(), song - 1, false)
+            assertEquals(song, queue[index])
+            assertEquals(song - 1, queue[index - 1])
+            assertEquals((song + 1).takeIf { it <= 1000 }, queue.getOrNull(index + 1))
+        }
+    }
     @Test fun emptyAndSmallLibrariesKeepValidIndices() {
         assertEquals(emptyList<Int>() to 0, selectMusicQueue(emptyList<Int>(), 9, false))
         assertEquals(listOf(1, 2) to 1, selectMusicQueue(listOf(1, 2), 9, false))

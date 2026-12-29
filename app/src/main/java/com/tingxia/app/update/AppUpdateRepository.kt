@@ -72,7 +72,23 @@ class AppUpdateRepository @Inject constructor(
     private var downloadJob: Job? = null
 
     fun openSheet() {
+        val ready = _state.value as? AppUpdateState.ReadyToInstall
+        if (ready != null && !hasApkMagic(File(ready.apkPath))) {
+            _state.compareAndSet(ready, AppUpdateState.Available(ready.release, manual = true))
+        }
         _sheetVisible.value = true
+    }
+
+    /** The cache may have been cleared while the system permission screen was visible. */
+    suspend fun verifiedInstallFile(path: String): File? = withContext(Dispatchers.IO) {
+        val ready = _state.value as? AppUpdateState.ReadyToInstall ?: return@withContext null
+        if (path != ready.apkPath) return@withContext null
+        val file = File(path)
+        if (!matchesUpdateDigest(file, ready.verifiedDigest)) {
+            _state.compareAndSet(ready, AppUpdateState.Available(ready.release, manual = true))
+            return@withContext null
+        }
+        file.takeIf { _state.value == ready }
     }
 
     fun dismissSheet() {
@@ -110,11 +126,8 @@ class AppUpdateRepository @Inject constructor(
             return
         }
         if (currentState is AppUpdateState.ReadyToInstall && manual) {
-            val file = File(currentState.apkPath)
-            if (file.isFile && file.length() > 0L) {
-                _sheetVisible.value = true
-                return
-            }
+            openSheet()
+            return
         }
         if (checkJob?.isActive == true) {
             if (manual) _sheetVisible.value = true
@@ -151,17 +164,17 @@ class AppUpdateRepository @Inject constructor(
                 }
 
                 val cachedApk = apkFileFor(release.versionName)
-                if (cachedApk.isFile && cachedApk.length() > 0L && hasApkMagic(cachedApk)) {
-                    val savedDigest = cachePrefs.getString(KEY_VERIFIED_APK_VERSION, null)
-                    val verified = savedDigest == release.versionName
-                    _state.value = AppUpdateState.ReadyToInstall(
-                        release = release,
-                        apkPath = cachedApk.absolutePath,
-                        sha256Verified = verified,
-                    )
-                } else {
-                    _state.value = AppUpdateState.Available(release = release, manual = manual)
-                }
+                _state.value = if (hasApkMagic(cachedApk)) {
+                    val expected = expectedDigest(release, mirrorPrefix)
+                    if (expected != null && matchesUpdateDigest(cachedApk, expected)) {
+                        AppUpdateState.ReadyToInstall(release, cachedApk.absolutePath, expected)
+                    } else if (expected == null) {
+                        AppUpdateState.Error(UNVERIFIED_MESSAGE, release, manual)
+                    } else {
+                        cachedApk.delete()
+                        AppUpdateState.Available(release, manual)
+                    }
+                } else AppUpdateState.Available(release, manual)
                 _sheetVisible.value = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -196,6 +209,11 @@ class AppUpdateRepository @Inject constructor(
                 )
 
                 val mirrorPrefix = preferences.appUpdateMirrorPrefix.first()
+                val expected = expectedDigest(release, mirrorPrefix) ?: throw IOException(UNVERIFIED_MESSAGE)
+                if (hasApkMagic(targetApk) && matchesUpdateDigest(targetApk, expected)) {
+                    _state.value = AppUpdateState.ReadyToInstall(release, targetApk.absolutePath, expected)
+                    return@launch
+                }
                 val candidates = buildDownloadCandidates(release.apkDownloadUrl, mirrorPrefix)
                 var lastError: Exception? = null
                 var downloaded = false
@@ -222,20 +240,19 @@ class AppUpdateRepository @Inject constructor(
                     throw IOException("下载的文件不是有效的 Android 安装包，请重试或改用浏览器下载")
                 }
 
-                val sha256Verified = verifySha256IfAvailable(release, mirrorPrefix, partFile)
+                if (!matchesUpdateDigest(partFile, expected)) {
+                    throw IOException("安装包完整性校验失败（SHA-256 不匹配），请重新下载")
+                }
                 if (targetApk.exists()) targetApk.delete()
                 if (!partFile.renameTo(targetApk)) {
                     partFile.copyTo(targetApk, overwrite = true)
                     partFile.delete()
                 }
-                cachePrefs.edit()
-                    .putString(KEY_VERIFIED_APK_VERSION, if (sha256Verified) release.versionName else "")
-                    .apply()
 
                 _state.value = AppUpdateState.ReadyToInstall(
                     release = release,
                     apkPath = targetApk.absolutePath,
-                    sha256Verified = sha256Verified,
+                    verifiedDigest = expected,
                 )
             } catch (cancelled: CancellationException) {
                 partFile.delete()
@@ -415,21 +432,8 @@ class AppUpdateRepository @Inject constructor(
         }
     }
 
-    private suspend fun verifySha256IfAvailable(
-        release: AppReleaseInfo,
-        mirrorPrefix: String,
-        apkFile: File,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val sumsUrl = release.sha256SumsUrl ?: return@withContext false
-        val expectedHash = fetchExpectedSha256(sumsUrl, mirrorPrefix, release.apkName)
-            ?: return@withContext false
-        val actualHash = sha256File(apkFile)
-        if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-            apkFile.delete()
-            throw IOException("安装包完整性校验失败（SHA-256 不匹配），已自动删除，请重新下载")
-        }
-        true
-    }
+    private suspend fun expectedDigest(release: AppReleaseInfo, mirrorPrefix: String): String? =
+        release.sha256SumsUrl?.let { fetchExpectedSha256(it, mirrorPrefix, release.apkName) }
 
     private suspend fun fetchExpectedSha256(
         sumsUrl: String,
@@ -493,19 +497,6 @@ class AppUpdateRepository @Inject constructor(
             header[3] == 0x04.toByte()
     }.getOrDefault(false)
 
-    private fun sha256File(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(16 * 1024)
-        FileInputStream(file).use { input ->
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                if (n > 0) digest.update(buffer, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
     private fun friendlyErrorMessage(err: Exception): String {
         val raw = err.message.orEmpty()
         return when {
@@ -521,7 +512,7 @@ class AppUpdateRepository @Inject constructor(
         private const val PREFS_NAME = "app_update_cache"
         private const val KEY_ETAG = "latest_etag"
         private const val KEY_CACHED_RELEASE_JSON = "latest_release_json"
-        private const val KEY_VERIFIED_APK_VERSION = "verified_apk_version"
+        private const val UNVERIFIED_MESSAGE = "未取得此安装包的 SHA-256 校验值，请重试或打开发布页"
         private const val UPDATES_DIR_NAME = "app-updates"
         const val RELEASES_PAGE_URL = "https://github.com/zzkrzxx66/tingxia-android/releases"
         private const val LATEST_RELEASE_API_URL =
@@ -530,4 +521,26 @@ class AppUpdateRepository @Inject constructor(
         private const val PROGRESS_EMIT_INTERVAL_MS = 150L
         private const val MAX_APK_BYTES = 120L * 1024L * 1024L
     }
+}
+
+internal fun matchesUpdateDigest(file: File, expected: String?): Boolean {
+    if (expected.isNullOrBlank() || !file.isFile || file.length() == 0L) return false
+    return try {
+        sha256File(file).equals(expected, ignoreCase = true)
+    } catch (_: IOException) {
+        false
+    }
+}
+
+private fun sha256File(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(16 * 1024)
+    FileInputStream(file).use { input ->
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            if (n > 0) digest.update(buffer, 0, n)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }

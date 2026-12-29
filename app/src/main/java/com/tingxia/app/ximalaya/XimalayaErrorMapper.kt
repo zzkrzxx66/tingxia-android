@@ -103,7 +103,7 @@ object XimalayaErrorMapper {
         val mins = (seconds % 3600L) / 60L
         val secs = seconds % 60L
         return when {
-            hours >= 20L -> "${hours} 小时 ${mins} 分钟（今日畅听）"
+            Quota.isFreeDay(seconds) -> "${hours} 小时 ${mins} 分钟（今日畅听）"
             hours > 0L && mins > 0L -> "${hours} 小时 ${mins} 分钟"
             hours > 0L -> "${hours} 小时"
             mins > 0L -> "${mins} 分钟"

@@ -68,16 +68,17 @@ class MusicViewModel @Inject constructor(
         tracks, playlists,
     ) { entries, allTracks, allPlaylists ->
         val byId = allTracks.associateBy { it.id }
-        entries.groupBy { it.playlistId }.mapValues { (_, list) ->
+        val byPlaylist = allPlaylists.associateBy { it.id }
+        entries.groupBy { it.playlistId }.mapValues { (playlistId, list) ->
             val resolved = list.mapNotNull { byId[it.trackId] }
             PlaylistVisualSummary(
                 count = resolved.size,
-                covers = allPlaylists.firstOrNull { it.id == list.firstOrNull()?.playlistId }?.customCover?.let { listOf(it) } ?: resolved.map { it.displayCover }.filter { it.isNotBlank() }.distinct().take(4),
+                covers = byPlaylist[playlistId]?.customCover?.let { listOf(it) } ?: resolved.map { it.displayCover }.filter { it.isNotBlank() }.distinct().take(4),
                 totalDurationMs = resolved.sumOf { it.durationMs.coerceAtLeast(0L) },
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
-    val savedQueue = repository.savedQueue.map { row -> row?.let { runCatching { MusicQueueCodec.decode(it.payload) }.getOrNull() } }
+    val savedQueue = repository.savedQueue
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val selectedPlaylist = MutableStateFlow<Long?>(null)
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -138,7 +139,7 @@ class MusicViewModel @Inject constructor(
                 repository.save(item, refreshSource = true, partialSource = state.preview.notice != null)
                 when (action) {
                     "play" -> { playIds(listOf(item.stableId), 0, state.preview.startMs); onPlayed() }
-                    "next" -> check(controller.musicQueueCommand("enqueue", bundleOf("id" to item.stableId, "next" to true))) { "播放服务暂时不可用" }
+                    "next" -> check(controller.musicQueueCommand("enqueue", bundleOf("id" to item.stableId, "next" to true))) { store.state.value.error ?: "加入队列失败，请重试" }
                     "playlist" -> repository.addToPlaylist(requireNotNull(playlistId), item)
                 }
                 if (epoch == importGeneration) closeImport()
@@ -165,6 +166,9 @@ class MusicViewModel @Inject constructor(
             if (deduped.size > MusicQueueSnapshot.MAX_ENTRIES) message.value = "本次队列已加入 500 首歌曲"
         }
     }
+    fun playDownload(item: MusicItem, quality: String) = work {
+        playTransientItems(listOf(item), 0, downloadQuality = quality)
+    }
     fun saveItems(items: List<MusicItem>) = work { repository.saveSongs(items); message.value = "已保存到我的音乐" }
     fun downloadSongs(items: List<MusicItem>, quality: String = downloads.quality.value) = work {
         downloads.enqueue(items, quality); message.value = "已加入音乐下载队列"
@@ -187,11 +191,12 @@ class MusicViewModel @Inject constructor(
             putBoolean("shuffle", shuffle)
         })) { "播放服务暂时不可用" }
     }
-    private suspend fun playTransientItems(items: List<MusicItem>, index: Int, position: Long = 0, shuffle: Boolean = false) {
+    private suspend fun playTransientItems(items: List<MusicItem>, index: Int, position: Long = 0, shuffle: Boolean = false, downloadQuality: String? = null) {
         val token = store.stageItems(items)
         val ok = try {
             controller.musicQueueCommand("playItems", Bundle().apply {
                 putString("token", token)
+                downloadQuality?.let { putString("downloadQuality", it) }
                 putInt("index", index)
                 putLong("position", position)
                 putBoolean("shuffle", shuffle)
@@ -225,7 +230,7 @@ class MusicViewModel @Inject constructor(
         }
         if (!ok) {
             store.discardItems(token)
-            error("播放服务暂时不可用")
+            error(store.state.value.error ?: "加入队列失败，请重试")
         }
         message.value = if (next) "已加入下一首" else "已加入队列末尾"
     }

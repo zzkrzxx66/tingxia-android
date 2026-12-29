@@ -299,6 +299,16 @@ class BookRepository @Inject constructor(
                     ximalayaChapterEntityFor(bookId, book.remoteAudioBookId, nextIndex++, track)
                 },
             )
+            // Only backfills require reindexing. Keep chapter IDs, progress and custom metadata.
+            if (fresh.any { (it.orderNo ?: Int.MAX_VALUE) <= known.size }) {
+                val current = chapterDao.getForBook(bookId)
+                val order = orderedTracks.mapNotNull { track -> track.orderNo?.let { track.id to it } }.toMap()
+                val merged = mergeEpisodeOrder(current, order)
+                val changed = merged.withIndex().filter { (index, row) -> row.index != index }
+                // The unique (bookId, index) constraint also applies inside this transaction.
+                changed.forEach { (index, row) -> chapterDao.updateIndex(row.id, -1 - index) }
+                changed.forEach { (index, row) -> chapterDao.updateIndex(row.id, index) }
+            }
             bookDao.addNewChapterCount(bookId, fresh.size)
             val newTotal = chapterDao.totalDuration(bookId)
             if (newTotal > 0L) bookDao.updateTotalDuration(bookId, newTotal)
@@ -1457,5 +1467,19 @@ private object ProgressCalculatorSafe {
         return com.tingxia.app.data.model.ProgressCalculator.linearPositionMs(
             chapters, currentChapterId, positionMs,
         )
+    }
+}
+
+/** Episode positions are one-based. Preserve the relative order of untouched pages. */
+internal fun mergeEpisodeOrder(rows: List<ChapterEntity>, positions: Map<String, Int>): List<ChapterEntity> {
+    val (located, others) = rows.partition { positions.containsKey(it.remoteItemId) }
+    val pending = ArrayDeque(others)
+    return buildList {
+        for (row in located.sortedBy { positions[it.remoteItemId] }) {
+            val index = positions.getValue(requireNotNull(row.remoteItemId)) - 1
+            while (size < index && pending.isNotEmpty()) add(pending.removeFirst())
+            add(row)
+        }
+        addAll(pending)
     }
 }

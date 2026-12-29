@@ -13,6 +13,32 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
 class BackupCodecTest {
+    @Test fun overLimitExportStopsBeforeWritingAnything() {
+        val books = List(10001) { i -> BackupBook("Book", null, "content://tree/book$i", 0, 0, null, 0, 0,
+            1, null, true, 1, null, emptyList(), emptyList()) }
+        val settings = PreferencesSnapshot(ThemeMode.SYSTEM, 1f, ShelfSort.RECENT, ShelfFilter.ALL, PlaybackErrorPolicy.STOP)
+        val out = ByteArrayOutputStream()
+        val error = runCatching { BackupCodec.encode(BackupDocument(6, 1, settings, books), out) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertEquals(0, out.size())
+    }
+
+    @Test fun embeddedChaptersMatchByClipAfterRetagAndSkipAmbiguousLegacyEntries() {
+        val current = List(2) { i -> com.tingxia.app.data.db.ChapterEntity(
+            id = i + 1L, bookId = 1, title = "Part $i", uri = "content://book/1", index = i,
+            fileName = "book.m4b", fileSize = 110000, stableKey = "new$i",
+            clipStartMs = i * 10000L, clipEndMs = (i + 1) * 10000L,
+        ) }
+        val previous = current.map { row ->
+            BackupChapter("old" + row.id, row.title, row.uri, row.relativePath, row.fileName, 100000, null, null, 10000,
+                row.index, null, 0, null, clipStartMs = row.clipStartMs, clipEndMs = row.clipEndMs)
+        }
+        val matched = matchBackupChapters(current.reversed(), previous, true)
+        assertEquals(1L, matched["old1"]?.id)
+        assertEquals(2L, matched["old2"]?.id)
+        assertTrue(matchBackupChapters(current, previous.map { it.copy(clipStartMs = null, clipEndMs = null) }, true).isEmpty())
+    }
+
     @Test
     fun olderBackupWithoutNewPreferencesDecodesAsUnspecified() {
         val settings = PreferencesSnapshot(ThemeMode.SYSTEM, 1f, ShelfSort.RECENT, ShelfFilter.ALL, PlaybackErrorPolicy.STOP)
@@ -22,6 +48,9 @@ class BackupCodecTest {
             assertNull(decoded.settings.downloadWifiOnly)
             assertNull(decoded.settings.downloadSaveText)
             assertNull(decoded.settings.musicLyricFontSize)
+            assertNull(decoded.settings.smartRewindEnabled)
+            assertNull(decoded.settings.seekForwardSeconds)
+            assertNull(decoded.settings.appTextScale)
         }
     }
 
@@ -43,6 +72,16 @@ class BackupCodecTest {
                 downloadWifiOnly = true,
                 downloadSaveText = false,
                 musicLyricFontSize = 26,
+                smartRewindEnabled = false,
+                skipSilenceEnabled = true,
+                appTextScale = 1.3f,
+                seekForwardSeconds = 30,
+                seekBackwardSeconds = 15,
+                sleepFadeOutEnabled = false,
+                sleepShakeToExtend = false,
+                headsetSkipSeekMode = true,
+                bookNavigationAutoPause = true,
+                bookAudioEnhanceMode = "voice",
             ),
             books = listOf(
                 BackupBook(

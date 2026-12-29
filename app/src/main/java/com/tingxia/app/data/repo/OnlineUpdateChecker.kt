@@ -46,6 +46,8 @@ class OnlineUpdateChecker @Inject constructor(
     private val preferences: UserPreferencesRepository,
 ) {
 
+    private val backfills by lazy { context.getSharedPreferences("xmly_backfill", Context.MODE_PRIVATE) }
+    private fun cursorKey(book: Book) = book.id.toString() + ":" + book.remoteAudioBookId
     private val sweepMutex = Mutex()
     private var retryAfterMs = 0L
 
@@ -59,9 +61,13 @@ class OnlineUpdateChecker @Inject constructor(
                     val creds = ximalayaSession.primaryCredentials()
                     val detail = ximalayaSession.album.detail(audioBookId)
                     val knownTrackIds = bookRepository.getRemoteItemIds(book.id)
+                    val key = cursorKey(book)
+                    var pending = 0
                     val fetched = collectXimalayaUpdateTracks(
                         knownTrackIds = knownTrackIds,
                         maxPages = MAX_XIMALAYA_UPDATE_PAGES,
+                        resumePage = backfills.getInt(key, 0),
+                        onPending = { pending = it },
                     ) { page ->
                         ximalayaSession.album.episodePage(
                             albumId = audioBookId,
@@ -72,7 +78,14 @@ class OnlineUpdateChecker @Inject constructor(
                         )
                     }
                     if (fetched.isEmpty()) return null
-                    bookRepository.applyXimalayaCoreUpdate(book.id, detail, fetched.reversed(), includePaid = true)
+                    // Advance the cursor only after the chapter transaction commits.
+                    bookRepository.applyXimalayaCoreUpdate(book.id, detail, fetched.reversed(), includePaid = true).also {
+                        if (it.checked) {
+                            val edit = backfills.edit()
+                            if (pending > 0) edit.putInt(key, pending) else edit.remove(key)
+                            edit.apply()
+                        }
+                    }
                 }
                 BookSourceType.FQNOVEL -> {
                     val meta = if (book.isTtsVoice) fqNovelApi.novelMeta(audioBookId) else fqNovelApi.audioMeta(audioBookId)
@@ -126,7 +139,9 @@ class OnlineUpdateChecker @Inject constructor(
     private suspend fun runSweepLocked(
         now: Long,
     ): Pair<SweepSummary, List<BookRepository.RemoteUpdateResult>> {
-        val books = bookRepository.getRemoteBooks().filter { it.remoteFinished != true }
+        val books = bookRepository.getRemoteBooks().filter {
+            it.remoteFinished != true || (it.sourceType == BookSourceType.XIMALAYA && backfills.contains(cursorKey(it)))
+        }
         val semaphore = Semaphore(SWEEP_CONCURRENCY)
         val checked = coroutineScope {
             books.map { book ->
@@ -201,37 +216,48 @@ class OnlineUpdateChecker @Inject constructor(
         internal const val MAX_XIMALAYA_UPDATE_PAGES = 10
         const val DEFAULT_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000L
 
-        /**
-         * Pages through descending (newest-first) Ximalaya episode pages until any already-known
-         * track id is encountered, the server has no more pages, or [maxPages] is reached.
-         */
+        /** Check the newest page first. When the prefix is known but the count is short,
+         * fill gaps from the oldest end, keeping a cursor for the next bounded sweep. */
         internal suspend fun collectXimalayaUpdateTracks(
             knownTrackIds: Set<String>,
             maxPages: Int = MAX_XIMALAYA_UPDATE_PAGES,
+            resumePage: Int = 0,
+            onPending: (Int) -> Unit = {},
             fetchPage: suspend (page: Int) -> Page<Track>,
         ): List<Track> {
-            val seen = HashSet<String>()
-            val collected = ArrayList<Track>()
+            val seen = linkedMapOf<String, Track>()
             var page = 1
-            val limit = maxPages.coerceAtLeast(1)
-            while (page <= limit) {
+            var newCount = 0
+            var backfill = resumePage > 1
+            var remaining = maxPages.coerceAtLeast(1)
+            var pending = 0
+            while (remaining-- > 0) {
                 val response = fetchPage(page)
-                if (response.items.isEmpty()) break
-                var hitKnown = false
-                var addedOnPage = 0
+                val before = seen.size
                 for (track in response.items) {
-                    if (seen.add(track.id)) {
-                        collected += track
-                        addedOnPage++
-                    }
-                    if (track.id in knownTrackIds) {
-                        hitKnown = true
-                    }
+                    if (seen.putIfAbsent(track.id, track) == null && track.id !in knownTrackIds) newCount++
                 }
-                if (hitKnown || !response.hasMore || addedOnPage == 0) break
-                page++
+                if (knownTrackIds.size + newCount >= response.total || response.maxPage <= 1) {
+                    pending = 0
+                    break
+                }
+                if (page == 1 && (backfill || response.items.any { it.id in knownTrackIds })) {
+                    backfill = true
+                    page = resumePage.takeIf { it in 2..response.maxPage } ?: response.maxPage
+                } else if (backfill) {
+                    page--
+                } else {
+                    page++
+                }
+                if (page !in 2..response.maxPage) {
+                    pending = 0
+                    break
+                }
+                pending = if (backfill) page else response.maxPage
+                if (before == seen.size) break
             }
-            return collected
+            onPending(pending)
+            return seen.values.toList()
         }
 
         /**

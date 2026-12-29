@@ -87,6 +87,7 @@ import com.tingxia.app.ui.theme.LocalAppDarkTheme
 import com.tingxia.app.ui.theme.TxHeartRed
 import com.tingxia.app.ui.theme.bookCoverShape
 import com.tingxia.app.ui.theme.rememberCoverAccent
+import com.tingxia.app.ximalaya.VisibleQuotaEffect
 import com.tingxia.app.ximalaya.XimalayaErrorMapper
 import io.github.marckuku.listentime.core.account.AccountsState
 import io.github.marckuku.listentime.core.model.Album
@@ -165,6 +166,10 @@ fun XimalayaCatalogScreen(
         state.anchor != null -> XmlyStage.ANCHOR
         state.album != null -> XmlyStage.ALBUM
         else -> XmlyStage.BROWSE
+    }
+
+    if (active && stage == XmlyStage.BROWSE) {
+        VisibleQuotaEffect(signedInAccount?.identity, viewModel::refreshVisibleQuota)
     }
 
     val playExternalTrack: (albumId: String, trackId: String) -> Unit = { albumId, trackId ->

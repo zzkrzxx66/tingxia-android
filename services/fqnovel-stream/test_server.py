@@ -24,6 +24,35 @@ class StreamServerTest(unittest.TestCase):
             item.stop()
         self.temp.cleanup()
 
+    def test_preparation_timeout_and_player_disconnect_are_distinct(self):
+        handler = object.__new__(server.Handler)
+        handler.command, handler.headers, handler.wfile = 'GET', {}, io.BytesIO()
+        statuses = []
+        handler.send_response = statuses.append
+        handler.send_header = lambda *args: None
+        handler.end_headers = lambda: None
+        before = server.stats['failures']
+        for exc in (server.socket.timeout(), server.urllib.error.URLError(server.socket.timeout())):
+            with patch.object(server, 'prepare_chapter', side_effect=exc):
+                handler.handle_audio('1', '3', {}, True)
+        with patch.object(server, 'prepare_chapter'), patch.object(handler, 'serve_file', side_effect=server.socket.timeout()):
+            handler.handle_audio('1', '3', {}, True)
+        self.assertEqual([504, 504], statuses)
+        self.assertEqual(before + 2, server.stats['failures'])
+
+    def test_health_and_new_chapters_share_the_cache_index(self):
+        self.assertEqual((0, 0), server.cache_usage())
+        with patch.object(pathlib.Path, 'iterdir', side_effect=AssertionError('unexpected rescan')):
+            for i in range(3):
+                path = self.cache / f'1_0_{i}.m4a'
+                path.write_bytes(b'ab')
+                server.enforce_cache_budget(path)
+            self.assertEqual((2, 4), server.cache_usage())
+        for path in self.cache.iterdir():
+            path.unlink()
+        with patch.object(server, '_last_scan', -60):
+            self.assertEqual((0, 0), server.cache_usage())
+
     def test_cache_probe_racing_with_cleanup_is_a_miss(self):
         with patch.object(pathlib.Path, 'is_file', return_value=True), \
                 patch.object(pathlib.Path, 'stat', side_effect=FileNotFoundError):

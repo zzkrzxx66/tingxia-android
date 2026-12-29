@@ -42,6 +42,16 @@ data class PreferencesSnapshot(
     val downloadWifiOnly: Boolean? = null,
     val downloadSaveText: Boolean? = null,
     val musicLyricFontSize: Int? = null,
+    val appTextScale: Float? = null,
+    val bookAudioEnhanceMode: String? = null,
+    val bookNavigationAutoPause: Boolean? = null,
+    val headsetSkipSeekMode: Boolean? = null,
+    val sleepShakeToExtend: Boolean? = null,
+    val sleepFadeOutEnabled: Boolean? = null,
+    val seekForwardSeconds: Int? = null,
+    val seekBackwardSeconds: Int? = null,
+    val skipSilenceEnabled: Boolean? = null,
+    val smartRewindEnabled: Boolean? = null,
 )
 
 @Singleton
@@ -353,6 +363,16 @@ class UserPreferencesRepository @Inject constructor(
             downloadWifiOnly = mediaPreferences.wifiOnly.value,
             downloadSaveText = mediaPreferences.saveText.value,
             musicLyricFontSize = mediaPreferences.lyricFontSize.value,
+            appTextScale = prefs[Keys.APP_TEXT_SCALE] ?: 1.0f,
+            bookAudioEnhanceMode = BookAudioEnhanceMode.fromKey(prefs[Keys.BOOK_AUDIO_ENHANCE_MODE]).key,
+            bookNavigationAutoPause = prefs[Keys.BOOK_NAVIGATION_AUTO_PAUSE] ?: false,
+            headsetSkipSeekMode = prefs[Keys.HEADSET_SKIP_SEEK_MODE] ?: false,
+            sleepShakeToExtend = prefs[Keys.SLEEP_SHAKE_TO_EXTEND] ?: true,
+            sleepFadeOutEnabled = prefs[Keys.SLEEP_FADE_OUT_ENABLED] ?: true,
+            seekForwardSeconds = prefs[Keys.SEEK_FORWARD_SECONDS] ?: SeekOffsets.DEFAULT_FORWARD_SECONDS,
+            seekBackwardSeconds = prefs[Keys.SEEK_BACKWARD_SECONDS] ?: SeekOffsets.DEFAULT_BACKWARD_SECONDS,
+            skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED] ?: false,
+            smartRewindEnabled = prefs[Keys.SMART_REWIND_ENABLED] ?: true,
         )
     }
 
@@ -366,6 +386,16 @@ class UserPreferencesRepository @Inject constructor(
             it[Keys.SHELF_LIST_VIEW] = snapshot.shelfListView
             it[Keys.READING_FONT_SIZE] = snapshot.readingFontSize.coerceIn(12f, 26f)
             it[Keys.UPDATE_CHECK_ENABLED] = snapshot.updateCheckEnabled
+            snapshot.appTextScale?.let { value -> it[Keys.APP_TEXT_SCALE] = value.coerceIn(0.85f, 1.30f) }
+            snapshot.bookAudioEnhanceMode?.let { value -> it[Keys.BOOK_AUDIO_ENHANCE_MODE] = BookAudioEnhanceMode.fromKey(value).key }
+            snapshot.bookNavigationAutoPause?.let { value -> it[Keys.BOOK_NAVIGATION_AUTO_PAUSE] = value }
+            snapshot.headsetSkipSeekMode?.let { value -> it[Keys.HEADSET_SKIP_SEEK_MODE] = value }
+            snapshot.sleepShakeToExtend?.let { value -> it[Keys.SLEEP_SHAKE_TO_EXTEND] = value }
+            snapshot.sleepFadeOutEnabled?.let { value -> it[Keys.SLEEP_FADE_OUT_ENABLED] = value }
+            snapshot.seekForwardSeconds?.let { value -> it[Keys.SEEK_FORWARD_SECONDS] = SeekOffsets.clampSeconds(value) }
+            snapshot.seekBackwardSeconds?.let { value -> it[Keys.SEEK_BACKWARD_SECONDS] = SeekOffsets.clampSeconds(value) }
+            snapshot.skipSilenceEnabled?.let { value -> it[Keys.SKIP_SILENCE_ENABLED] = value }
+            snapshot.smartRewindEnabled?.let { value -> it[Keys.SMART_REWIND_ENABLED] = value }
             snapshot.updateCheckIntervalHours?.let { hours ->
                 it[Keys.UPDATE_CHECK_INTERVAL_HOURS] = sanitizeUpdateCheckIntervalHours(hours)
             }
