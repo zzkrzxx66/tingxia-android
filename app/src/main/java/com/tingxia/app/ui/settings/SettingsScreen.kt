@@ -1032,7 +1032,7 @@ fun SettingsScreen(
                                         title = "自动检查应用更新",
                                         icon = Icons.Outlined.SystemUpdateAlt,
                                         tone = TxSettingsTone.Listen,
-                                        supporting = "启动时每 24 小时静默检查一次新版本",
+                                        supporting = "启动或回到前台时检查，每 24 小时一次；失败后前台自动重试",
                                         checked = appUpdateAutoCheck,
                                         onClick = { viewModel.setAppUpdateAutoCheck(!appUpdateAutoCheck) },
                                         trailing = { TxSwitch(checked = appUpdateAutoCheck, onCheckedChange = null) },

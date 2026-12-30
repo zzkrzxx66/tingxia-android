@@ -32,25 +32,38 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class AppUpdateRepository @Inject constructor(
-    @ApplicationContext private val context: Context,
+class AppUpdateRepository internal constructor(
+    private val context: Context,
     private val preferences: UserPreferencesRepository,
+    private val scope: CoroutineScope,
+    apiClientFactory: () -> OkHttpClient,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        preferences: UserPreferencesRepository,
+    ) : this(
+        context,
+        preferences,
+        CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .callTimeout(45, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(false)
+                .build()
+        },
+    )
+
     private val cachePrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val updatesDir: File by lazy {
         File(context.cacheDir, UPDATES_DIR_NAME).apply { mkdirs() }
     }
 
-    private val apiClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(false)
-            .build()
-    }
+    private val apiClient: OkHttpClient by lazy(apiClientFactory)
 
     private val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -70,6 +83,14 @@ class AppUpdateRepository @Inject constructor(
 
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
+
+    /** Collected only while the activity is in the foreground. */
+    suspend fun monitorAutomaticChecks() {
+        monitorAppUpdateChecks(
+            enabled = preferences.appUpdateAutoCheck,
+            mirrorPrefix = preferences.appUpdateMirrorPrefix,
+        ) { checkForUpdate(manual = false) }
+    }
 
     fun openSheet() {
         val ready = _state.value as? AppUpdateState.ReadyToInstall
@@ -139,16 +160,16 @@ class AppUpdateRepository @Inject constructor(
                     val autoEnabled = preferences.appUpdateAutoCheck.first()
                     if (!autoEnabled) return@launch
                     val lastChecked = preferences.appUpdateLastCheckedAt.first()
-                    if (System.currentTimeMillis() - lastChecked < AUTO_CHECK_INTERVAL_MS) return@launch
+                    if (!isAutomaticAppUpdateCheckDue(lastChecked, System.currentTimeMillis())) return@launch
                 }
 
                 _state.value = AppUpdateState.Checking(manual = manual)
                 val mirrorPrefix = preferences.appUpdateMirrorPrefix.first()
                 val release = fetchLatestRelease(mirrorPrefix)
                 val nowMs = System.currentTimeMillis()
-                preferences.setAppUpdateLastCheckedAt(nowMs)
 
-                if (release == null || !AppVersion.isNewer(release.versionName, BuildConfig.VERSION_NAME)) {
+                if (!AppVersion.isNewer(release.versionName, BuildConfig.VERSION_NAME)) {
+                    preferences.setAppUpdateLastCheckedAt(nowMs)
                     _state.value = AppUpdateState.UpToDate(
                         currentVersion = BuildConfig.VERSION_NAME,
                         checkedAtMs = nowMs,
@@ -159,12 +180,13 @@ class AppUpdateRepository @Inject constructor(
 
                 val ignored = preferences.appUpdateIgnoredVersion.first()
                 if (!manual && ignored.isNotBlank() && AppVersion.compare(release.versionName, ignored) <= 0) {
+                    preferences.setAppUpdateLastCheckedAt(nowMs)
                     _state.value = AppUpdateState.Idle
                     return@launch
                 }
 
                 val cachedApk = apkFileFor(release.versionName)
-                _state.value = if (hasApkMagic(cachedApk)) {
+                val nextState = if (hasApkMagic(cachedApk)) {
                     val expected = expectedDigest(release, mirrorPrefix)
                     if (expected != null && matchesUpdateDigest(cachedApk, expected)) {
                         AppUpdateState.ReadyToInstall(release, cachedApk.absolutePath, expected)
@@ -175,21 +197,22 @@ class AppUpdateRepository @Inject constructor(
                         AppUpdateState.Available(release, manual)
                     }
                 } else AppUpdateState.Available(release, manual)
-                _sheetVisible.value = true
+                // Only a complete check starts the daily interval. Digest fetch failures must remain retryable.
+                if (nextState !is AppUpdateState.Error) {
+                    preferences.setAppUpdateLastCheckedAt(System.currentTimeMillis())
+                }
+                _state.value = nextState
+                if (manual || nextState !is AppUpdateState.Error) _sheetVisible.value = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
                 Log.w(TAG, "App update check failed", err)
-                if (manual) {
-                    _state.value = AppUpdateState.Error(
-                        message = friendlyErrorMessage(err),
-                        release = null,
-                        manual = true,
-                    )
-                    _sheetVisible.value = true
-                } else {
-                    _state.value = AppUpdateState.Idle
-                }
+                _state.value = AppUpdateState.Error(
+                    message = friendlyErrorMessage(err),
+                    release = null,
+                    manual = manual,
+                )
+                if (manual) _sheetVisible.value = true
             }
         }
     }
@@ -293,9 +316,17 @@ class AppUpdateRepository @Inject constructor(
         return File(updatesDir, "tingxia-$safeVersion.apk")
     }
 
-    private suspend fun fetchLatestRelease(mirrorPrefix: String): AppReleaseInfo? = withContext(Dispatchers.IO) {
+    private suspend fun fetchLatestRelease(mirrorPrefix: String): AppReleaseInfo = withContext(Dispatchers.IO) {
         val cachedEtag = cachePrefs.getString(KEY_ETAG, null)
         val cachedBody = cachePrefs.getString(KEY_CACHED_RELEASE_JSON, null)
+        val cachedRelease = cachedBody?.let(AppVersion::parseReleaseJson)
+        if (cachedRelease == null && (cachedEtag != null || cachedBody != null)) {
+            // Drop both values before requesting fresh JSON so an invalid cache cannot keep receiving 304s.
+            cachePrefs.edit()
+                .remove(KEY_ETAG)
+                .remove(KEY_CACHED_RELEASE_JSON)
+                .apply()
+        }
         val urls = buildApiCandidates(mirrorPrefix)
         var lastError: Exception? = null
         for ((index, url) in urls.withIndex()) {
@@ -306,7 +337,7 @@ class AppUpdateRepository @Inject constructor(
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("User-Agent", "TingXia/${BuildConfig.VERSION_NAME} (Android)")
-            if (index == 0 && !cachedEtag.isNullOrBlank() && !cachedBody.isNullOrBlank()) {
+            if (index == 0 && !cachedEtag.isNullOrBlank() && cachedRelease != null) {
                 reqBuilder.header("If-None-Match", cachedEtag)
             }
             val call = apiClient.newCall(reqBuilder.build())
@@ -315,8 +346,9 @@ class AppUpdateRepository @Inject constructor(
             }
             try {
                 call.execute().use { response ->
-                    if (response.code == 304 && !cachedBody.isNullOrBlank()) {
-                        return@withContext AppVersion.parseReleaseJson(cachedBody)
+                    if (response.code == 304) {
+                        return@withContext cachedRelease
+                            ?: throw IOException("缓存的版本信息无效，请重试检查更新")
                     }
                     if (response.code == 403 || response.code == 429) {
                         throw IOException("GitHub API 请求受限（HTTP ${response.code}），请稍后再试或前往浏览器查看")
@@ -517,7 +549,6 @@ class AppUpdateRepository @Inject constructor(
         const val RELEASES_PAGE_URL = "https://github.com/zzkrzxx66/tingxia-android/releases"
         private const val LATEST_RELEASE_API_URL =
             "https://api.github.com/repos/zzkrzxx66/tingxia-android/releases/latest"
-        private const val AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1_000L
         private const val PROGRESS_EMIT_INTERVAL_MS = 150L
         private const val MAX_APK_BYTES = 120L * 1024L * 1024L
     }

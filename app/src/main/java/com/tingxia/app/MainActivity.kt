@@ -16,10 +16,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.tingxia.app.data.repo.OnlineUpdateChecker
 import com.tingxia.app.data.repo.UserPreferencesRepository
 import com.tingxia.app.data.repo.ThemeMode
@@ -28,7 +29,6 @@ import com.tingxia.app.ui.theme.TingXiaTheme
 import com.tingxia.app.update.AppUpdateHostSheet
 import com.tingxia.app.update.AppUpdateRepository
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -80,6 +80,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                appUpdateRepository.monitorAutomaticChecks()
+            }
+        }
         if (savedInstanceState == null) {
             appUpdateRepository.cleanupOldApks()
             if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
@@ -138,10 +143,6 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = androidx.compose.material3.MaterialTheme.colorScheme.background,
                 ) {
-                    LaunchedEffect(Unit) {
-                        delay(3_000L)
-                        appUpdateRepository.checkForUpdate(manual = false)
-                    }
                     val musicOpenRequest by musicOpenRequests.collectAsStateWithLifecycle()
                     val bookPlayerOpenRequest by bookPlayerOpenRequests.collectAsStateWithLifecycle()
                     val musicDownloadRequest by musicDownloadsOpenRequests.collectAsStateWithLifecycle()
